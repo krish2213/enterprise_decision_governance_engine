@@ -97,18 +97,18 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 ## System Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                  Frontend  (React 18 + Vite 5)                  │
-│   UploadStep  │  ClientInputStep  │  ExecutionDashboard          │
-│               │                   │  ResultsDashboard            │
-└───────────────────────────┬─────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                  Frontend  (React 18 + Vite 5)                                    │
+│   UploadStep  │  ClientInputStep  │  ExecutionDashboard  │  ResultsDashboard      │
+│               │                                                                   │
+└───────────────────────────┬───────────────────────────────────────────────────────┘
                             │  REST API
 ┌───────────────────────────▼─────────────────────────────────────┐
 │               Backend  (Flask 3.0 + CORS)                       │
 │   Pipeline Orchestrator · State Management · Error Recovery     │
 └──────────┬──────────────────────┬──────────────────┬────────────┘
            │                      │                  │
-    ┌──────▼───────┐   ┌──────────▼────────┐  ┌─────▼──────────┐
+    ┌──────▼───────┐   ┌──────────▼─────────┐  ┌─────▼──────────┐
     │  RAG Layer   │   │  Multi-Agent Core  │  │  Integrations  │
     │  LangChain   │   │  7 CrewAI Agents:  │  │  Serper API    │
     │  ChromaDB    │   │  · Analyst         │  │  NewsAPI       │
@@ -118,10 +118,10 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
     │  + AutoGen   │   │  · Auditor         │
     │    Debate    │   │  · Presenter       │
     │    Engine    │   │  · Outreach        │
-    └──────────────┘   └───────────────────┘
+    └──────────────┘   └────────────────────┘
 
-    ┌────────────────────────────────────────────────────────┐
-    │  Data Persistence                                      │
+    ┌───────────────────────────────────────────────────────┐
+    │  Data Persistence                                     │
     │  data/principal_company_docs/   →  TXT uploads        │
     │  data/target_client_docs/       →  TXT uploads        │
     │  rag/vector_store/              →  ChromaDB indices   │
@@ -130,7 +130,7 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
     │  steps_{org}.jsonl              →  Execution log      │
     │  toollog_{org}.jsonl            →  Audit trail        │
     │  error_log.json                 →  Error log          │
-    └────────────────────────────────────────────────────────┘
+    └───────────────────────────────────────────────────────┘
 ```
 
 ### Data Flow
