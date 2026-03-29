@@ -1,0 +1,74 @@
+from pydantic import BaseModel, Field
+from typing import Dict, Any
+
+
+class CompanyContext(BaseModel):
+    principal_problem_domain: str
+    principal_company_services: str
+    financial_stability_indicator: str
+    minimum_engagement_size: str
+    operational_scale_capacity: str
+    regulatory_exposure: str
+    risk_tolerance_profile: str
+    long_term_positioning: str
+
+
+class ClientContext(BaseModel):
+    target_priority_demands: str
+    target_financial_stability: str
+    target_size_fit: str
+    target_regulatory_constraints: str
+    target_risk_profile: str
+    target_long_term_potential: str
+
+
+class CompatibilityResult(BaseModel):
+    score: float
+    proceed: bool
+    reasoning_breakdown: Dict[str, Any]
+    decision_note: str
+
+
+class FinalCompatibilityReport(BaseModel):
+    principal_company_summary: str
+    target_client_summary: str
+    initial_score: float
+    reviewed_score: float
+    reviewed_classification: str
+    reviewed_dimensions: list[str]
+    suitability_statement: str
+    positioning_note: str
+    reasoning_breakdown: Dict[str, Any]
+    final_verdict: str
+    confidence_level: str
+    confidence_reasoning: str
+    primary_reason: str
+
+class AgentResponse(BaseModel):
+    base_score: float
+    reviewed_score: float
+    classification: str
+    adjustment_reason: str
+    reviewed_dimensions: list[str] = Field(default_factory=list)
+
+
+
+class OutreachEmail(BaseModel):
+    subject: str
+    body: str
+    email_type: str   # "intro" | "follow_up" | "soft_close"
+    email_number: int  # 1, 2, or 3
+
+
+class DecisionMakerOutreach(BaseModel):
+    role_title: str       # e.g. "VP of Supply Chain"
+    role_rationale: str   # why this role is the right decision-maker for this principal
+    emails: list[OutreachEmail]
+
+
+class OutreachReport(BaseModel):
+    org_name: str
+    principal_company_name: str
+    generated_at: str
+    decision_makers: list[DecisionMakerOutreach]
+    outreach_strategy: str  # 1-2 sentence framing note for the sales team
