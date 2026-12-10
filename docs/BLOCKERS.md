@@ -27,3 +27,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Create custom Lead fields with API names `EDGE_Score` (decimal), `EDGE_Verdict` (single line), `EDGE_Run_ID` (single line) before using `EDGE_CRM_MODE=zoho`.
 - Default applied: mock adapter everywhere; nothing was sent to Zoho.
 - Note: the CRM push still runs automatically at the end of a run; the approval step (`awaiting_approval`, approve/reject) is Phase 5.
+
+## B7 — Serper news endpoint and credit cost
+- Could not read Serper's docs offline. Assumed `POST https://google.serper.dev/news` with `{"q", "num"}` returning a `news` list (title, snippet, date, source), and 1 credit per request. Marked `# VERIFY endpoint` in `edge/search.py`.
+- Default applied: adapter coded behind `SearchClient`, tested with fakes only. Owner: confirm the endpoint, response shape and credit cost, then do one live call and compare.

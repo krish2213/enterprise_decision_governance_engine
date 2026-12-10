@@ -11,11 +11,13 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from edge.db import (
+    ApiCache,
+    ApiUsage,
     Run,
     RunArtifact,
     RunError,
@@ -300,6 +302,73 @@ class SqlRunRepository:
         with self._session() as s:
             rows = s.scalars(select(RunSource).where(RunSource.run_id == run_id))
             return {r.source_id: r.text for r in rows}
+
+    # ── external API cache and usage ────────────────────────────────────────
+    def cache_get(self, key: str) -> Any | None:
+        with self._session() as s:
+            row = s.get(ApiCache, key)
+            return json.loads(row.response_json) if row else None
+
+    def cache_put(self, key: str, provider: str, request: Any, response: Any) -> None:
+        with self._session() as s, s.begin():
+            row = s.get(ApiCache, key)
+            if row is None:
+                s.add(
+                    ApiCache(
+                        key=key,
+                        provider=provider,
+                        request_json=_dumps(request),
+                        response_json=_dumps(response),
+                    )
+                )
+
+    def record_usage(
+        self,
+        run_id: str | None,
+        provider: str,
+        node: str,
+        kind: str,
+        units: int,
+        cached: bool,
+    ) -> None:
+        with self._session() as s, s.begin():
+            s.add(
+                ApiUsage(
+                    run_id=run_id,
+                    provider=provider,
+                    node=node,
+                    kind=kind,
+                    units=units,
+                    cached=cached,
+                )
+            )
+
+    def usage_summary(self, run_id: str) -> dict:
+        """{provider: {"units": billed units, "calls": uncached calls,
+        "cache_hits": n, "by_node": {node: units}}}"""
+        out: dict = {}
+        with self._session() as s:
+            rows = s.scalars(select(ApiUsage).where(ApiUsage.run_id == run_id)).all()
+        for r in rows:
+            p = out.setdefault(r.provider, {"units": 0, "calls": 0, "cache_hits": 0, "by_node": {}})
+            if r.cached:
+                p["cache_hits"] += 1
+            else:
+                p["calls"] += 1
+                p["units"] += r.units
+                p["by_node"][r.node] = p["by_node"].get(r.node, 0) + r.units
+        return out
+
+    def usage_units_since(self, provider: str, since: datetime) -> int:
+        with self._session() as s:
+            total = s.scalar(
+                select(func.coalesce(func.sum(ApiUsage.units), 0)).where(
+                    ApiUsage.provider == provider,
+                    ApiUsage.cached.is_(False),
+                    ApiUsage.created_at >= since,
+                )
+            )
+            return int(total or 0)
 
     # ── uploads ─────────────────────────────────────────────────────────────
     def create_upload(

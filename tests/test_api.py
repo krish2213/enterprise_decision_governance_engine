@@ -103,3 +103,9 @@ def test_outreach_and_health(client, repo):
     assert client.get("/api/outreach/Acme").get_json() == {"decision_makers": []}
     h = client.get("/api/health").get_json()
     assert h["pipeline_running"] is True and h["current_org"] == "Acme"
+
+
+def test_status_includes_usage(client, repo):
+    run_id = repo.create_run("Acme")
+    repo.record_usage(run_id, "serper", "news_x", "news", 1, cached=False)
+    assert client.get(f"/api/runs/{run_id}").get_json()["usage"]["serper"]["units"] == 1

@@ -187,6 +187,7 @@ _EMPTY_STATUS = {
     "recovered_errors": [],
     "has_recovery": False,
     "error_message": None,
+    "usage": {},
 }
 
 
@@ -219,6 +220,7 @@ def _status_payload(run: dict) -> dict:
         "recovered_errors": recovered,
         "has_recovery": bool(recovered) and is_complete,
         "error_message": run["error_message"],
+        "usage": repo.usage_summary(run_id),
     }
 
 

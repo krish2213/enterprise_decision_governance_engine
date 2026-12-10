@@ -1,11 +1,11 @@
 import os
 
-import requests
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
 from edge.repository import get_repository
 from edge.scoring import score_contexts
+from edge.search import SerperClient
 from edge.sources import register_sources
 from error_handler import log_error
 from rag.doc_retriever import retrieve_client_context, retrieve_context
@@ -56,29 +56,40 @@ def retrieve_target_client_internal_docs():
         return {"sources": [], "error": f"{type(e).__name__}: {e}"}
 
 
+# ── Search client (Serper, cached, credits logged per run) ───────────────────
+
+
+def _search_client():
+    return SerperClient()
+
+
 # ── Tool: Fetch latest news signals for target client ─────────────────────────
 
 
 @mcp.tool()
 def fetch_target_client_latest_news(org_name: str):
     """
-    Fetch execution & risk news signals in JSON Format
+    Recent news about the target client: execution signals and risk signals.
+    Each article is a source item with a source_id to cite.
     """
-    # NewsAPI was removed: its free plan is development-only (CLAUDE.md rule 12).
-    # The Serper news adapter replaces it in Phase 2B. Until then this tool
-    # reports an explicit failure instead of silently returning nothing.
-    log_error(
-        "news",
-        "fetch_target_client_latest_news",
-        NotImplementedError("news adapter not configured"),
-        {"org_name": org_name},
-    )
-    return {
-        "organization": org_name,
-        "execution_signals": ["not_available"],
-        "risk_signals": ["not_available"],
-        "error": "news source not configured (NewsAPI removed; Serper news adapter pending)",
+    queries = {
+        "execution_signals": f'"{org_name}" launch OR partnership OR expansion OR investment',
+        "risk_signals": f'"{org_name}" lawsuit OR regulator OR investigation OR breach OR recall',
     }
+    out = {"organization": org_name}
+    try:
+        client = _search_client()
+        for key, q in queries.items():
+            data = client.search(q, kind="news", num=5, node=f"news_{key}")
+            texts = []
+            for a in data.get("news", []) or []:
+                parts = [a.get("title"), a.get("snippet"), a.get("date"), a.get("source")]
+                texts.append(" | ".join(str(p).strip() for p in parts if p))
+            out[key] = register_sources("news", texts)
+        return out
+    except Exception as e:
+        log_error("news", "fetch_target_client_latest_news", e, {"org_name": org_name})
+        return out | {"error": f"news unavailable: {type(e).__name__}: {e}"}
 
 
 # ── Tool: Fetch public web data for target client ─────────────────────────────
@@ -87,78 +98,41 @@ def fetch_target_client_latest_news(org_name: str):
 @mcp.tool()
 def fetch_target_client_info(org_name: str):
     """
-    Fetch factual, paragraph-level public information about a target client in JSON Format
+    Public web snippets about a target client, one source item per topic, each with
+    a source_id to cite.
     """
-    SERPER_API_KEY = os.getenv("SERPER_API_KEY")
-    if not SERPER_API_KEY:
-        log_error(
-            "serper",
-            "fetch_target_client_info",
-            ValueError("SERPER_API_KEY missing"),
-            {"org_name": org_name},
-        )
-        return {
-            k: "not_available"
-            for k in [
-                "organization",
-                "company_overview",
-                "products_and_services",
-                "company_size_and_scale",
-                "industry_positioning",
-                "technology_environment",
-                "financial_health_signals",
-                "enterprise_procurement_context",
-            ]
-        } | {"organization": org_name, "error": "SERPER_API_KEY missing"}
-
-    SERPER_URL = "https://google.serper.dev/search"
-    headers = {"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"}
-
     queries = {
         "company_overview": f"{org_name} company overview business",
-        "products_services": f"{org_name} products services offerings",
-        "company_size": f"{org_name} company size employees revenue",
+        "products_and_services": f"{org_name} products services offerings",
+        "company_size_and_scale": f"{org_name} company size employees revenue",
         "industry_positioning": f"{org_name} industry position competitors",
-        "technology_usage": f"{org_name} technology platform software",
-        "financial_health": f"{org_name} financial performance profits losses layoffs restructuring",
-        "procurement_enterprise": f"{org_name} procurement compliance regulatory requirements suppliers",
-    }
-
-    def _fetch_paragraphs(query: str) -> str:
-        try:
-            response = requests.post(
-                SERPER_URL, headers=headers, json={"q": query, "num": 5}, timeout=10
-            )
-            response.raise_for_status()
-            results = response.json().get("organic", [])
-            if not results:
-                return "not_available"
-            paragraphs = [r.get("snippet", "").strip() for r in results if r.get("snippet")]
-            return " ".join(paragraphs[:3]) if paragraphs else "not_available"
-        except requests.Timeout:
-            log_error("serper", "_fetch_paragraphs", TimeoutError("timeout"), {"query": query})
-            return "not_available — timeout"
-        except requests.HTTPError as e:
-            log_error("serper", "_fetch_paragraphs", e, {"query": query})
-            return "not_available — HTTP error"
-        except Exception as e:
-            log_error("serper", "_fetch_paragraphs", e, {"query": query})
-            return "not_available"
-
-    fields = {
-        "company_overview": "company_overview",
-        "products_and_services": "products_services",
-        "company_size_and_scale": "company_size",
-        "industry_positioning": "industry_positioning",
-        "technology_environment": "technology_usage",
-        "financial_health_signals": "financial_health",
-        "enterprise_procurement_context": "procurement_enterprise",
+        "technology_environment": f"{org_name} technology platform software",
+        "financial_health_signals": (
+            f"{org_name} financial performance profits losses layoffs restructuring"
+        ),
+        "enterprise_procurement_context": (
+            f"{org_name} procurement compliance regulatory requirements suppliers"
+        ),
     }
     out = {"organization": org_name}
-    for field, qkey in fields.items():
-        text = _fetch_paragraphs(queries[qkey])
-        registered = register_sources(f"web_{field}", [text])
-        out[field] = registered[0] if registered else text
+    try:
+        client = _search_client()
+    except Exception as e:
+        log_error("search", "fetch_target_client_info", e, {"org_name": org_name})
+        return out | {"error": f"search unavailable: {type(e).__name__}: {e}"}
+    for field, q in queries.items():
+        try:
+            data = client.search(q, kind="search", num=5, node=f"web_{field}")
+            snippets = [
+                r.get("snippet", "").strip() for r in data.get("organic", []) if r.get("snippet")
+            ]
+            registered = register_sources(f"web_{field}", [" ".join(snippets[:3])])
+            out[field] = registered[0] if registered else "not_available"
+        except Exception as e:
+            log_error(
+                "search", "fetch_target_client_info", e, {"org_name": org_name, "field": field}
+            )
+            out[field] = f"not_available — {type(e).__name__}"
     return out
 
 

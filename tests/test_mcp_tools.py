@@ -52,6 +52,7 @@ def test_scoring_tool_with_no_sources_is_insufficient(mcp, repo, monkeypatch):
     assert r["evidence"]["failure_rate"] == 1.0
 
 
-def test_news_tool_reports_explicit_error(mcp):
+def test_news_tool_reports_explicit_error(mcp, monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "")
     out = mcp.fetch_target_client_latest_news("Acme")
     assert "error" in out
