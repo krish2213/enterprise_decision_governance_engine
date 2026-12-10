@@ -1,5 +1,16 @@
+"""Legacy manual check of the AutoGen review step.
+
+This script calls a live LLM API (Groq via AutoGen), so it cannot run in the
+offline unit-test suite. It is kept, unchanged in behaviour, and skipped under
+pytest. Run it by hand only with a real key: `python test_autogen.py`.
+"""
 import asyncio
-from autogen_bridge import CompatibilityDebateEngine
+
+import pytest
+
+pytestmark = pytest.mark.skip(
+    reason="Calls a live LLM API (Groq via AutoGen); unit tests must stay offline."
+)
 
 company_context = {
     "principal_problem_domain": "Supply chain fragmentation and cost inefficiency in QSR operations",
@@ -35,6 +46,8 @@ score_json = {
 }
 
 async def main():
+    from autogen_bridge import CompatibilityDebateEngine
+
     engine = CompatibilityDebateEngine()
     result = await engine._run_autogen_logic(
         company_ctx=company_context,
@@ -43,6 +56,10 @@ async def main():
     )
     print("\n=== AutoGen Review Result ===")
     print(result)
+
+def test_autogen_review_live():
+    asyncio.run(main())
+
 
 if __name__ == "__main__":
     asyncio.run(main())
