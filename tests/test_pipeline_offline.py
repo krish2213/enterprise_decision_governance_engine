@@ -87,7 +87,7 @@ def pipeline(monkeypatch, repo):
 
     monkeypatch.setenv("GEMINI_MODEL", "fake-model")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
-    monkeypatch.setattr(main, "LLM", lambda **kw: None)
+    monkeypatch.setattr(main, "LLM", lambda **kw: SimpleNamespace(model="fake", call=None))
     monkeypatch.setattr(main, "Agent", FakeAgent)
     monkeypatch.setattr(main, "Task", FakeTask)
     monkeypatch.setattr(main, "Crew", FakeCrew)
@@ -175,3 +175,15 @@ def test_scorer_mismatch_is_overridden_and_logged(pipeline, repo, monkeypatch):
     assert state["evidence"]["total"] == 0
     assert any(s["kind"] == "override" for s in repo.list_steps(run_id))
     assert repo.get_artifact(run_id, "scoring")["status"] == "insufficient_evidence"
+
+
+def test_budget_exhausted_stops_run_cleanly(pipeline, repo, monkeypatch):
+    monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "3")
+    for _ in range(3):
+        repo.record_usage(None, "gemini", "n", "llm", 1, cached=False)
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
+    run_id = repo.create_run("Acme")
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "partial"
+    run = repo.get_run(run_id)
+    assert run["status"] == "failed" and "budget" in run["error_message"].lower()

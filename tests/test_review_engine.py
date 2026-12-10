@@ -65,3 +65,24 @@ def test_reviewer_findings_applied(engine, monkeypatch):
     assert out["review_status"] == "completed"
     assert out["reviewed_score"] == pytest.approx(0.5)
     assert out["reviewed_dimensions"] == ["target_size_fit"]
+
+
+def test_reviewer_calls_counted_for_run(engine, monkeypatch, repo):
+    import edge.repository
+
+    monkeypatch.setattr(edge.repository, "get_repository", lambda url=None: repo)
+    run_id = repo.create_run("Acme")
+    engine.run_id = run_id
+    team = FakeTeam(['{"findings": []}'])
+
+    async def stream(task):
+        yield SimpleNamespace(
+            messages=[
+                SimpleNamespace(content="task", source="user"),
+                SimpleNamespace(content='{"findings": []}', source="Reviewer"),
+            ]
+        )
+
+    team.run_stream = stream
+    _run(engine, team, monkeypatch)
+    assert repo.usage_summary(run_id)["groq"]["by_node"] == {"reviewer": 1}

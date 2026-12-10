@@ -109,3 +109,11 @@ def test_status_includes_usage(client, repo):
     run_id = repo.create_run("Acme")
     repo.record_usage(run_id, "serper", "news_x", "news", 1, cached=False)
     assert client.get(f"/api/runs/{run_id}").get_json()["usage"]["serper"]["units"] == 1
+
+
+def test_run_refused_when_daily_budget_nearly_spent(client, repo, monkeypatch):
+    monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "10")
+    for _ in range(5):
+        repo.record_usage(None, "gemini", "n", "llm", 1, cached=False)
+    r = client.post("/api/run", json={"org_name": "Acme"})
+    assert r.status_code == 429 and "budget" in r.get_json()["error"]

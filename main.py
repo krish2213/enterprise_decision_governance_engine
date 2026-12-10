@@ -13,6 +13,7 @@ from autogen_bridge import CompatibilityDebateEngine
 from config import gemini_api_key, gemini_model
 from edge.db import database_url
 from edge.files import client_collection_name, run_vector_dir
+from edge.llm_budget import LlmBudget, wrap_llm
 from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RULES
 from edge.repository import get_repository
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
@@ -151,9 +152,16 @@ if HOOKS_AVAILABLE:
         return None
 
 
-def llm() -> LLM:
-    """One provider, one key. Model name comes from GEMINI_MODEL (no hard-coded default)."""
-    return LLM(model=gemini_model(), max_tokens=3000, temperature=0.0, api_key=gemini_api_key())
+def _node_for(agent) -> str:
+    return _ROLE_TO_ID.get(getattr(agent, "role", "") or "", "unknown")
+
+
+def llm(budget: LlmBudget = None) -> LLM:
+    """One provider, one key. Model name comes from GEMINI_MODEL (no hard-coded default).
+    With a budget, every call is counted per node and run, cached, retried with
+    backoff and stopped when the daily budget is nearly spent."""
+    instance = LLM(model=gemini_model(), max_tokens=3000, temperature=0.0, api_key=gemini_api_key())
+    return wrap_llm(instance, budget, _node_for) if budget is not None else instance
 
 
 _now_utc = now_utc
@@ -328,6 +336,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
     run_token = current_run_id.set(run_id)
     _set_agent, _log_stage, _emit = ctx.set_agent, ctx.log_stage, ctx.emit
     _err_ctx = {"org_name": org_name, "run_id": run_id}
+    budget = LlmBudget(repo, run_id)
 
     def _step_fallback(step_output):
         try:
@@ -498,6 +507,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             command=sys.executable, args=[os.path.join(BASE_DIR, "mcp_server.py")], env=mcp_env
         )
         autogen_tool = CompatibilityDebateEngine()
+        autogen_tool.run_id = run_id
         print(
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
@@ -511,7 +521,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "it solves, and the deal characteristics it can realistically support — "
                     "with every factual statement backed by a cited quote."
                 ),
-                llm=llm(),
+                llm=llm(budget),
                 backstory=(
                     "You are a senior B2B market intelligence analyst with 15 years of experience "
                     "profiling technology and services companies for enterprise sales qualification. "
@@ -562,7 +572,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "unchanged. Do NOT summarise, filter, interpret, restructure, or omit anything. "
                     "Even seemingly irrelevant data may matter to the synthesizer."
                 ),
-                llm=llm(),
+                llm=llm(budget),
                 tools=tools,
                 verbose=True,
                 allow_delegation=False,
@@ -603,7 +613,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "Output exactly ONE valid JSON object with exactly these 6 keys. "
                     "No duplicate structures, no extra keys, no backticks, no prose."
                 ),
-                llm=llm(),
+                llm=llm(budget),
                 tools=tools,
                 verbose=True,
                 allow_delegation=False,
@@ -634,7 +644,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "suggests do not proceed — but the auditor will review this threshold. "
                     "Do not call any other tool. Do not modify scores."
                 ),
-                llm=llm(),
+                llm=llm(budget),
                 tools=tools,
                 verbose=True,
                 allow_delegation=False,
@@ -647,7 +657,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "Review the compatibility score against the evidence and return the bounded, "
                     "audited result produced by the review tool."
                 ),
-                llm=llm(),
+                llm=llm(budget),
                 backstory=(
                     "You are a senior B2B deal governance officer with deep experience in "
                     "enterprise sales qualification. Your role exists because quantitative scoring "
@@ -682,7 +692,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "a clear verdict, an honest assessment of fit and misfit, and actionable "
                     "intelligence for the conversation with the client."
                 ),
-                llm=llm(),
+                llm=llm(budget),
                 backstory=(
                     "You are a senior B2B intelligence report writer who has written hundreds of "
                     "enterprise sales qualification reports. You know that a report is only as "
@@ -732,7 +742,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "for each role — so the sales team has ready-to-send, role-specific outreach "
                     "grounded entirely in the compatibility intelligence report."
                 ),
-                llm=llm(),
+                llm=llm(budget),
                 backstory=(
                     "You are a senior B2B sales strategist with deep experience writing "
                     "enterprise outreach that gets replies. You know that the same message sent "
@@ -988,6 +998,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "tool_start",
             )
 
+            budget.check("stage1")
             stage1 = Crew(
                 agents=[
                     company_agent,
@@ -1124,6 +1135,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 context=[task_company, task_client_synthesize],
             )
 
+            budget.check("reporter")
             stage2 = Crew(
                 agents=[reporting_agent],
                 tasks=[task_report],
@@ -1211,6 +1223,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     callback=_on_outreach_done,
                 )
 
+                budget.check("outreach_strategist")
                 stage3 = Crew(
                     agents=[outreach_agent],
                     tasks=[task_outreach],

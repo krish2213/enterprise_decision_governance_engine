@@ -72,6 +72,8 @@ class CompatibilityDebateEngine(BaseTool):
     # Score recomputed in Python by the pipeline; used instead of whatever score
     # dict the auditor agent passes in, so the review starts from the real score.
     authoritative_score: Optional[Dict[str, Any]] = None
+    # Run whose usage table receives the reviewer's call count.
+    run_id: Optional[str] = None
 
     def _run(self, company_context, client_context, score_json):
         try:
@@ -118,12 +120,16 @@ class CompatibilityDebateEngine(BaseTool):
         }
 
         texts: list = []
+        reviewer_calls = 0
         error: Optional[BaseException] = None
         try:
             team, task_prompt = self._build_team(slim_company, slim_client, slim_score)
             async for result in team.run_stream(task=task_prompt):
                 if hasattr(result, "messages") and result.messages:
                     texts.extend(getattr(m, "content", "") or "" for m in result.messages)
+                    reviewer_calls = sum(
+                        1 for m in result.messages if getattr(m, "source", "") == "Reviewer"
+                    )
                 elif hasattr(result, "content") and result.content:
                     texts.append(result.content)
         except Exception as e:
@@ -132,6 +138,7 @@ class CompatibilityDebateEngine(BaseTool):
             log_error("autogen_debate", "CompatibilityDebateEngine", e)
             error = e
 
+        self._record_usage(reviewer_calls if error is None else max(reviewer_calls, 1))
         findings, parsed_any = parse_findings(
             [t for t in texts if isinstance(t, str)], set(breakdown)
         )
@@ -149,6 +156,19 @@ class CompatibilityDebateEngine(BaseTool):
             f"reviewed={review['reviewed_score']} classification={review['classification']}"
         )
         return AgentResponse(**review).model_dump()
+
+    def _record_usage(self, calls: int) -> None:
+        """Count reviewer LLM calls (Groq, legacy) in the run's usage table."""
+        if not self.run_id or calls <= 0:
+            return
+        try:
+            from edge.repository import get_repository
+
+            get_repository().record_usage(self.run_id, "groq", "reviewer", "llm", calls, False)
+        except Exception as e:
+            from error_handler import log_error
+
+            log_error("usage", "CompatibilityDebateEngine", e, {"run_id": self.run_id})
 
     def _build_team(self, slim_company, slim_client, slim_score):
         model_client = OpenAIChatCompletionClient(

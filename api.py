@@ -156,6 +156,19 @@ def run_pipeline():
                     "run_id": active["run_id"],
                 }
             ), 409
+        from edge.llm_budget import LlmBudget
+
+        budget = LlmBudget(repo, None)
+        if not budget.can_start_run():
+            return jsonify(
+                {
+                    "success": False,
+                    "error": (
+                        f"Daily LLM budget nearly spent ({budget.used_today()} of "
+                        f"{budget.config.daily_limit} calls used today). Try again tomorrow."
+                    ),
+                }
+            ), 429
         run_id = repo.create_run(org_name, principal_company_name)
     uploads = repo.claim_uploads(run_id, upload_ids)
     _start_thread(run_id, org_name, principal_company_name, uploads)
