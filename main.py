@@ -1291,6 +1291,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 report=result.pydantic,
                 score=_state["reviewed_score"],
                 classification=_state["reviewed_classification"],
+                run_id=run_id,
             )
             repo.save_artifact(run_id, "zoho", zoho_result)
 
