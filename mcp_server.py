@@ -174,4 +174,7 @@ def calculate_relevance_score(company_context_json: dict, client_context_json: d
 
 
 if __name__ == "__main__":
+    from edge.logging_setup import configure_logging
+
+    configure_logging()
     mcp.run(transport="stdio")

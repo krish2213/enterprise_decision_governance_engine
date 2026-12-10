@@ -20,3 +20,6 @@ changes below are additive unless marked **changed**.
 | Uploads | **Changed.** Both upload endpoints check content against the extension (`%PDF-` header for PDF; UTF-8 without NUL bytes for TXT), reject empty files, and enforce `EDGE_MAX_UPLOAD_MB` (default 5; 400 with a message, or 413 JSON if the request body itself is too large). With `EDGE_UPLOADS_ENABLED=false` both return 403. |
 | `/api/run` | 400 if `org_name` or `principal_company_name` is over 200 characters or contains control characters. 429 when the daily LLM budget is nearly spent. |
 | All responses | Add `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`. |
+| `GET /healthz` | **New.** `200 {"status":"ok","database":"ok"}`; `503 {"status":"degraded","database":"error"}` if the database check fails. The legacy `/api/health` is unchanged. |
+| `GET /api/version` | **New.** `{"version": "2.0.0.dev0", "git_sha": <EDGE_GIT_SHA or null>}`. |
+| All responses | Add `X-Request-ID`: the client's value if it matches `[A-Za-z0-9._-]{1,64}`, otherwise a generated 32-char hex id. |

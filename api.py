@@ -11,9 +11,11 @@ import os
 import re
 import sys
 import threading
+import time
+import uuid
 
 from dotenv import load_dotenv
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, g, jsonify, request
 from flask_cors import CORS
 
 load_dotenv()
@@ -23,7 +25,9 @@ RAG_DIR = os.path.join(BASE_DIR, "rag")
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
+import edge  # noqa: E402
 from edge import files as edge_files  # noqa: E402
+from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
 from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
 from error_handler import log_error  # noqa: E402
 
@@ -41,6 +45,46 @@ def _cors_origins() -> list[str]:
 CORS(app, resources={r"/api/*": {"origins": _cors_origins()}})
 # Requests larger than this are rejected by Flask with 413 before reaching a handler.
 app.config["MAX_CONTENT_LENGTH"] = edge_files.max_upload_bytes() + 64 * 1024
+
+
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
+request_logger = logging.getLogger("edge.request")
+
+
+@app.before_request
+def _start_request():
+    rid = request.headers.get("X-Request-ID", "")
+    g.request_id = rid if _REQUEST_ID.match(rid) else uuid.uuid4().hex
+    g.request_token = request_id_var.set(g.request_id)
+    g.started = time.perf_counter()
+
+
+@app.after_request
+def _finish_request(resp):
+    rid = getattr(g, "request_id", None)
+    if rid:
+        resp.headers["X-Request-ID"] = rid
+        request_logger.info(
+            "%s %s -> %s",
+            request.method,
+            request.path,
+            resp.status_code,
+            extra={
+                "event": "request",
+                "method": request.method,
+                "path": request.path,
+                "status": resp.status_code,
+                "duration_ms": round((time.perf_counter() - g.started) * 1000, 1),
+            },
+        )
+    return resp
+
+
+@app.teardown_request
+def _reset_request_id(_exc):
+    token = getattr(g, "request_token", None)
+    if token is not None:
+        request_id_var.reset(token)
 
 
 @app.after_request
@@ -358,6 +402,25 @@ def get_outreach(org_name):
     return jsonify(data)
 
 
+@app.route("/healthz", methods=["GET"])
+def healthz():
+    """Liveness plus a database round trip."""
+    from sqlalchemy import text
+
+    try:
+        with _repo().engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return jsonify({"status": "ok", "database": "ok"})
+    except Exception as e:
+        logger.error("healthz database check failed: %s", type(e).__name__)
+        return jsonify({"status": "degraded", "database": "error"}), 503
+
+
+@app.route("/api/version", methods=["GET"])
+def version():
+    return jsonify({"version": edge.__version__, "git_sha": os.getenv("EDGE_GIT_SHA") or None})
+
+
 @app.route("/api/health", methods=["GET"])
 def health():
     active = _repo().active_run()
@@ -393,7 +456,7 @@ def _prewarm_embeddings():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
     startup()
     _prewarm_embeddings()
     app.run(debug=False, port=5000, threaded=True)
