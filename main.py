@@ -13,8 +13,10 @@ from autogen_bridge import CompatibilityDebateEngine
 from config import gemini_api_key, gemini_model
 from edge.db import database_url
 from edge.files import client_collection_name, run_vector_dir
+from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RULES
 from edge.repository import get_repository
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
+from edge.scoring import reconcile, score_contexts
 from error_handler import (
     StageCriticalError,
     build_partial_report,
@@ -249,6 +251,8 @@ def _build_pipeline_output(
             # Fall back to a directional note only if the Reviewer produced no reason.
             "adjustment_note": state.get("adjustment_reason", ""),
             "scoring_status": state.get("scoring_status"),
+            "evidence": state.get("evidence"),
+            "scorer_override": state.get("scorer_override"),
             "review_status": state.get("review_status"),
         },
         "report_summary": {
@@ -342,12 +346,23 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             logger.exception("step callback failed")
 
     sc = _step_fallback if not HOOKS_AVAILABLE else None
+    _contexts: dict = {}
+
+    def _output_dict(output, stage: str) -> dict:
+        try:
+            if getattr(output, "pydantic", None):
+                return output.pydantic.model_dump(mode="json")
+            return json.loads(getattr(output, "raw", str(output)))
+        except Exception as ex:
+            log_error(stage, "pipeline", ex, _err_ctx)
+            return {}
 
     def _on_company_done(output):
+        _contexts["company"] = _output_dict(output, "company_context_parse")
         _emit(
             "company_analyst",
             "retrieve_principal_company_context",
-            "CompanyContext built — 8 schema fields mapped from principal intelligence",
+            "CompanyContext built — fields, typed profile and cited claims",
             "milestone",
         )
         _log_stage("Company Context Extraction — Complete")
@@ -366,6 +381,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         _log_stage("Client Context Synthesis — Started")
 
     def _on_client_synth_done(output):
+        _contexts["client"] = _output_dict(output, "client_context_parse")
         _emit(
             "client_synthesizer",
             "retrieve_target_client_internal_docs",
@@ -380,11 +396,34 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         nonlocal _current_stage
         _current_stage = "compatibility_done"
         try:
-            data = (
-                output.pydantic.model_dump()
-                if (hasattr(output, "pydantic") and output.pydantic)
-                else json.loads(getattr(output, "raw", str(output)))
+            agent_data = _output_dict(output, "scorer_output_parse")
+            # Python recompute from the stored contexts and sources; it always wins.
+            recomputed = score_contexts(
+                _contexts.get("company", {}),
+                _contexts.get("client", {}),
+                repo.list_sources(run_id),
             )
+            data, mismatch = reconcile(agent_data, recomputed)
+            if mismatch:
+                _state["scorer_override"] = mismatch
+                logger.warning(
+                    "scorer output overridden by recompute: %s",
+                    mismatch,
+                    extra={"run_id": run_id, "event": "scorer_override"},
+                )
+                _emit(
+                    "scorer",
+                    "calculate_relevance_score",
+                    f"Scorer output overridden by Python recompute ({', '.join(mismatch['fields'])}): "
+                    f"agent={mismatch['agent_score']} recomputed={mismatch['recomputed_score']}",
+                    "override",
+                )
+            autogen_tool.authoritative_score = data
+            repo.save_artifact(run_id, "scoring", data)
+            ev = data.get("evidence") or {}
+            _state["evidence"] = {
+                k: ev.get(k) for k in ("total", "verified", "dropped", "failure_rate")
+            }
             _state["initial_score"] = data.get("score")
             _state["reasoning_breakdown"] = data.get("reasoning_breakdown", {})
             _state["scoring_status"] = data.get("status", "scored")
@@ -470,7 +509,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "Build a precise, commercially grounded CompanyContext profile that captures "
                     "the principal company's unique value proposition, the exact enterprise problems "
                     "it solves, and the deal characteristics it can realistically support — "
-                    "so the compatibility scorer can make a defensible go/no-go recommendation."
+                    "with every factual statement backed by a cited quote."
                 ),
                 llm=llm(),
                 backstory=(
@@ -489,7 +528,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "company engages with high-risk regulated clients or prefers conservative partners.\n\n"
                     "You never invent or extrapolate data. If a field cannot be sourced from the "
                     "retrieved context, set it to 'not_available' — a missing field is far less "
-                    "damaging than a hallucinated one. Output ONLY a valid Python dict matching "
+                    "damaging than an invented one. Output ONLY a valid JSON object matching "
                     "CompanyContext. No commentary, no prose, no backticks."
                 ),
                 tools=tools,
@@ -575,20 +614,19 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 role="Lead Scoring Model",
                 goal=(
                     "Compute a rigorous, defensible compatibility score between the principal "
-                    "company and the target client that the sales team can use to make a "
-                    "confident go/no-go decision, backed by per-dimension evidence."
+                    "company and the target client, backed by per-dimension evidence."
                 ),
                 backstory=(
                     "You are a quantitative B2B lead qualification specialist. You operate as the "
                     "scoring engine in this pipeline — your job is precision and reliability, not "
                     "interpretation. The compatibility score you produce will directly determine "
                     "whether this lead is pursued, nurtured, or archived.\n\n"
-                    "The calculate_relevance_score tool computes weighted cosine similarity across "
-                    "6 dimensions: priority demand alignment, size fit, financial stability, "
-                    "regulatory constraints, risk profile, and long-term potential. Each dimension "
-                    "is weighted by its commercial importance — priority demand alignment carries "
-                    "the most weight (0.4) because a mismatch there means no deal, regardless of "
-                    "other signals.\n\n"
+                    "The calculate_relevance_score tool scores 6 dimensions: demand-to-service "
+                    "fit (embedding similarity), and size, financial stability, regulatory "
+                    "constraints, risk and long-term potential (rules over typed fields). It "
+                    "verifies the cited quotes; dimensions without verified evidence are "
+                    "insufficient_evidence. The pipeline recomputes the score independently and "
+                    "overrides any output that differs from the tool's.\n\n"
                     "Your discipline: pass CompanyContext and ClientContext directly into the tool "
                     "without modification. The tool produces deterministic outputs — do not round, "
                     "interpret, or editorialize the scores. Return the raw CompatibilityResult "
@@ -606,20 +644,17 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             auditor_agent = Agent(
                 role="Senior Compatibility Auditor",
                 goal=(
-                    "Conduct a rigorous semantic governance review of the compatibility score "
-                    "to ensure the numerical result reflects the genuine commercial reality — "
-                    "catching cases where a dimension is over- or under-weighted given the "
-                    "actual strategic context, and returning a refined, defensible final score."
+                    "Review the compatibility score against the evidence and return the bounded, "
+                    "audited result produced by the review tool."
                 ),
                 llm=llm(),
                 backstory=(
                     "You are a senior B2B deal governance officer with deep experience in "
                     "enterprise sales qualification. Your role exists because quantitative scoring "
-                    "models can miss nuance — a company might score low on 'size fit' because it "
-                    "is an early-stage hypergrowth firm that will double in 12 months, or score "
-                    "high on 'regulatory constraints' when the overlap is superficial.\n\n"
+                    "models can misread evidence in either direction: a dimension can be scored "
+                    "too high or too low for what the cited evidence shows.\n\n"
                     "You use the CompatibilityDebateEngine to run a multi-agent Reviewer–Scorer "
-                    "debate that identifies the single most underweighted or overweighted dimension "
+                    "review that identifies dimensions inconsistent with the evidence "
                     "and applies a calibrated adjustment (maximum ±0.1 per dimension). This is not "
                     "a gut-feel override — it is a structured semantic audit that leaves a clear "
                     "audit trail in 'reviewed_dimensions' and 'adjustment_reason'.\n\n"
@@ -643,7 +678,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 role="Final Report Presenter",
                 goal=(
                     "Produce a FinalCompatibilityReport that gives the sales team everything "
-                    "they need to make a confident, well-evidenced decision on this lead — "
+                    "they need to make a well-evidenced decision on this lead — "
                     "a clear verdict, an honest assessment of fit and misfit, and actionable "
                     "intelligence for the conversation with the client."
                 ),
@@ -652,7 +687,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "You are a senior B2B intelligence report writer who has written hundreds of "
                     "enterprise sales qualification reports. You know that a report is only as "
                     "good as its usefulness to the sales team reading it — and sales teams need "
-                    "clarity, not hedging.\n\n"
+                    "clarity, including clear statements of what is not known.\n\n"
                     "Your report has two layers:\n"
                     "1. FIXED NUMERIC LAYER — the scores, classification, and reasoning_breakdown "
                     "are pre-verified and injected directly into your task prompt. You copy them "
@@ -679,8 +714,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "   positioning_note: Tactical intelligence for the sales team. If proceeding: "
                     "how should the principal position its offer, and what objections should be "
                     "pre-empted? If not proceeding: what conditions would make this worth revisiting?\n\n"
-                    "Write as a senior analyst speaking directly to a VP of Sales — precise, "
-                    "confident, no filler, no hedging, no internal scoring language. "
+                    "Write as a senior analyst — precise, no filler, no internal scoring language. "
+                    "Where a dimension is insufficient_evidence, say what is not known. "
                     "Output ONE valid Python dict with exactly "
                     "the 12 required keys. No backticks. START WITH { END WITH }"
                 ),
@@ -701,7 +736,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 backstory=(
                     "You are a senior B2B sales strategist with deep experience writing "
                     "enterprise outreach that gets replies. You know that the same message sent "
-                    "to a CFO and a VP of Operations will land differently — so you never write "
+                    "to a finance leader and an operations leader will land differently — so you never write "
                     "one-size-fits-all sequences.\n\n"
                     "For each decision-maker role you identify, you write exactly 3 emails:\n"
                     "  Email 1 (intro, email_number=1): Opens by naming a specific operational "
@@ -718,7 +753,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "- Every claim must be traceable to the four intelligence inputs in your task.\n"
                     "- Each email under 120 words.\n"
                     "- This is a DRAFT for human review before sending — make it good enough that "
-                    "the sales rep changes almost nothing.\n\n"
+                    "a sales rep can review and adapt it quickly.\n\n"
                     "Output ONE valid JSON object matching this exact structure:\n"
                     "{\n"
                     '  "org_name": "<org_name>",\n'
@@ -727,7 +762,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     '  "outreach_strategy": "<1-2 sentence framing note for the sales team>",\n'
                     '  "decision_makers": [\n'
                     "    {\n"
-                    '      "role_title": "<e.g. VP of Supply Chain>",\n'
+                    '      "role_title": "<role title>",\n'
                     '      "role_rationale": "<why this role is the right entry point>",\n'
                     '      "emails": [\n'
                     '        {"subject": "...", "body": "...", "email_type": "intro", "email_number": 1},\n'
@@ -763,8 +798,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "STEP 1 — Call 'retrieve_principal_company_context' exactly once.\n\n"
                     "STEP 2 — Map the retrieved content to each field with precision:\n"
                     "  principal_problem_domain     : The specific enterprise pain this company "
-                    "addresses. Be narrow and specific — not 'supply chain compliance' but "
-                    "'frozen protein import inspection compliance for multi-country exporters'.\n"
+                    "addresses. Be narrow and specific: name the concrete problem, not a broad "
+                    "industry category.\n"
                     "  principal_company_services   : The concrete service or product offerings, "
                     "named specifically. What does a client actually buy?\n"
                     "  financial_stability_indicator: A signal of financial health — revenue "
@@ -779,12 +814,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "regulated, or complex clients, or does it prefer stable low-risk partners?\n"
                     "  long_term_positioning        : The company's strategic direction — what "
                     "market position is it building toward over the next 3-5 years?\n\n"
-                    "RULES: Set missing fields to 'not_available'. Never invent. "
-                    "Output ONLY a valid Python dict with exactly these 8 keys. No backticks."
+                    + PRINCIPAL_PROFILE_RULES
+                    + CLAIM_RULES
+                    + "RULES: Set missing text fields to 'not_available'. Never invent. "
+                    "Output ONLY a valid JSON object with the 8 text keys plus 'profile' and "
+                    "'claims'. No backticks."
                 ),
                 expected_output=(
-                    "Valid Python dict strictly matching CompanyContext schema — 8 fields, "
-                    "each populated with a precise signal phrase or 'not_available'."
+                    "Valid JSON matching CompanyContext: 8 text fields (precise phrase or "
+                    "'not_available'), a typed 'profile', and 'claims' with source_id and exact quote."
                 ),
                 output_pydantic=CompanyContext,
                 agent=company_agent,
@@ -847,11 +885,13 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "an engagement? Include operational, financial, legal, and reputational signals.\n"
                     "  target_long_term_potential   : What does growth trajectory and strategic "
                     "direction suggest about long-term partnership value?\n\n"
-                    "Output EXACTLY ONE valid JSON object with these 6 keys. "
+                    + CLIENT_PROFILE_RULES
+                    + CLAIM_RULES
+                    + "Output EXACTLY ONE valid JSON object with these 6 keys plus 'profile' and 'claims'. "
                     "No duplicate structures. No extra keys. No backticks. No prose."
                 ),
                 expected_output=(
-                    "A single valid JSON object with exactly 6 fields matching ClientContext schema. "
+                    "A single valid JSON object matching ClientContext: 6 text fields, 'profile', 'claims'. "
                     "Each field populated with a precise intelligence phrase or 'not_available'."
                 ),
                 output_pydantic=ClientContext,
@@ -871,7 +911,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "STEP 3 — Pass BOTH dicts EXACTLY as received into 'calculate_relevance_score'. "
                     "Do not modify, subset, or reformat either dict before passing.\n"
                     "STEP 4 — Return the raw tool output unchanged.\n\n"
-                    "The tool computes weighted cosine similarity across 6 dimensions:\n"
+                    "The tool scores 6 weighted dimensions (demand fit by embedding similarity; the "
+                    "rest by rules over typed fields; unverified evidence → insufficient_evidence):\n"
                     "  target_priority_demands (weight 0.40) — highest weight: demand-service fit\n"
                     "  target_size_fit         (weight 0.20) — operational scale alignment\n"
                     "  target_financial_stability  (0.10) — financial health of the client\n"
@@ -881,7 +922,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "Output ONLY the raw tool result — a dict with exactly 4 keys:\n"
                     "  score              : float — overall weighted compatibility score (0–1)\n"
                     "  proceed            : bool  — True if score ≥ 0.6\n"
-                    "  reasoning_breakdown: dict  — per-dimension cosine similarity and weights\n"
+                    "  reasoning_breakdown: dict  — per-dimension value, weight, status, method\n"
                     "  decision_note      : str   — brief rationale\n"
                     "No extra text. No backticks. Do not call any other tool."
                 ),
@@ -1023,8 +1064,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "Copy them character-for-character. Never round, never recalculate, never override.\n\n"
                     "═══ PART 2 — NARRATIVE INTELLIGENCE FIELDS ═══\n"
                     "Write these from the CompanyContext and ClientContext in your task context. "
-                    "Audience: a VP of Sales reading this to decide whether to pursue this lead. "
-                    "Tone: senior analyst — precise, direct, no filler, no hedging.\n\n"
+                    "Audience: a sales lead deciding whether to pursue this lead. "
+                    "Tone: senior analyst — precise, direct, no filler. State plainly what the "
+                    "evidence does not show.\n\n"
                     "STRICT RULE: Do NOT include any scores, decimal numbers, percentages, "
                     "dimension weights, or arrow marks (→) in any narrative field. "
                     "Revenue figures, company size (e.g. '$2B annual revenue', '8,000 employees'), "
@@ -1140,7 +1182,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         "    Reference the pain from Email 1. Introduce ONE capability from "
                         "principal_company_summary that directly addresses it.\n"
                         "    Tailor the capability angle to what that specific role cares about — "
-                        "a CFO cares about cost, a VP Ops cares about reliability, etc.\n"
+                        "for example, a finance role and an operations role weigh different outcomes.\n"
                         "    End with a soft ask: a resource, a specific question, or a proof point.\n\n"
                         "  email_number=3, email_type='soft_close' (under 80 words):\n"
                         "    Brief and warm. Single low-friction ask.\n"

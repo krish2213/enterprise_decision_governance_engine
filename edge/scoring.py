@@ -38,11 +38,13 @@ def combine_dimensions(
     sims: dict[str, float | None],
     *,
     errors: dict[str, str] | None = None,
+    reasons: dict[str, str] | None = None,
     weights: dict[str, float] = WEIGHTS,
     threshold: float = PROCEED_THRESHOLD,
     min_coverage: float = MIN_COVERAGE,
 ) -> dict:
     errors = errors or {}
+    reasons = reasons or {}
     breakdown: dict[str, dict] = {}
     weighted_sum = 0.0
     coverage = 0.0
@@ -61,6 +63,8 @@ def combine_dimensions(
             }
             if dim in errors:
                 entry["error"] = errors[dim]
+            if dim in reasons:
+                entry["reason"] = reasons[dim]
             breakdown[dim] = entry
             continue
         sim = float(sim)
@@ -89,4 +93,147 @@ def combine_dimensions(
         "failed_dimensions": failed,
         "reasoning_breakdown": breakdown,
         "decision_note": note,
+    }
+
+
+# ── v2 scoring from typed contexts ────────────────────────────────────────────
+DEMAND_SOURCES = ("principal_problem_domain", "principal_company_services")
+
+# Sides whose data each dimension's rule uses; each needs >= 1 verified claim.
+EVIDENCE_SIDES: dict[str, tuple[str, ...]] = {
+    "target_priority_demands": ("principal", "client"),
+    "target_size_fit": ("principal", "client"),
+    "target_financial_stability": ("client",),
+    "target_regulatory_constraints": ("principal", "client"),
+    "target_risk_profile": ("principal", "client"),
+    "target_long_term_potential": ("client",),
+}
+METHOD = {d: "rule" for d in WEIGHTS} | {"target_priority_demands": "embedding"}
+
+
+def _cosine(a, b) -> float:
+    import math
+
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    if na == 0 or nb == 0:
+        raise ValueError("zero-length embedding")
+    return dot / (na * nb)
+
+
+def score_contexts(company: dict, client: dict, sources: dict[str, str], embedder=None) -> dict:
+    """Deterministic score from CompanyContext/ClientContext dicts.
+
+    Demand fit uses embeddings (the only embedding-based dimension); all other
+    dimensions use typed fields and rules. Claims are verified against `sources`;
+    a dimension lacking a verified claim for a side it uses is insufficient_evidence.
+    """
+    from edge import rules
+    from edge.evidence import Claim, verify_claims
+    from edge.profiles import ClientProfile, PrincipalProfile
+
+    company, client = company or {}, client or {}
+    claims = [Claim.model_validate(c) for c in (company.get("claims") or [])]
+    claims += [Claim.model_validate(c) for c in (client.get("claims") or [])]
+    verification = verify_claims(claims, sources or {})
+
+    principal = PrincipalProfile.model_validate(company.get("profile") or {})
+    prospect = ClientProfile.model_validate(client.get("profile") or {})
+
+    sims: dict[str, float | None] = {}
+    errors: dict[str, str] = {}
+    reasons: dict[str, str] = {}
+    for dim in WEIGHTS:
+        missing_sides = [s for s in EVIDENCE_SIDES[dim] if not verification.has_verified(dim, s)]
+        if missing_sides:
+            sims[dim] = None
+            reasons[dim] = "no verified claim for: " + ", ".join(missing_sides)
+
+    def rule(dim, value, why):
+        if dim in reasons:
+            return
+        sims[dim] = value
+        if value is None:
+            reasons[dim] = why
+
+    rule(
+        "target_size_fit",
+        rules.size_fit(principal.minimum_client_scale, prospect.scale),
+        "no scale figure known on both sides",
+    )
+    rule(
+        "target_financial_stability",
+        rules.financial_fit(prospect.financial_health),
+        "client financial health unknown",
+    )
+    rule(
+        "target_regulatory_constraints",
+        rules.regulatory_fit(principal.regulatory_frameworks, prospect.regulatory_frameworks),
+        "regulatory frameworks unknown on one side",
+    )
+    rule(
+        "target_risk_profile",
+        rules.risk_fit(prospect.risk_level, principal.risk_tolerance),
+        "risk level or tolerance unknown",
+    )
+    rule(
+        "target_long_term_potential",
+        rules.long_term_fit(prospect.growth_outlook),
+        "client growth outlook unknown",
+    )
+
+    dim = "target_priority_demands"
+    if dim not in reasons:
+        source_text = ". ".join(
+            str(company.get(k)) for k in DEMAND_SOURCES if not is_missing(company.get(k))
+        )
+        target_text = client.get("target_priority_demands")
+        if not source_text or is_missing(target_text):
+            sims[dim] = None
+            reasons[dim] = "demand or service description missing"
+        else:
+            try:
+                if embedder is None:
+                    from edge.embeddings import get_embedder
+
+                    embedder = get_embedder()
+                sims[dim] = _cosine(
+                    embedder.embed_query(source_text), embedder.embed_query(str(target_text))
+                )
+            except Exception as e:  # surfaced as a failed dimension, and logged by caller
+                sims[dim] = None
+                errors[dim] = f"{type(e).__name__}: {e}"
+
+    result = combine_dimensions(sims, errors=errors, reasons=reasons)
+    for d, entry in result["reasoning_breakdown"].items():
+        entry["method"] = METHOD[d]
+    result["evidence"] = verification.summary()
+    return result
+
+
+def reconcile(agent_output: dict | None, recomputed: dict, tolerance: float = 1e-3):
+    """Compare the Scorer agent's output with the Python recompute. The recompute
+    always wins; returns (final, mismatch_or_None)."""
+    if not agent_output:
+        return recomputed, {
+            "fields": ["missing"],
+            "agent_score": None,
+            "recomputed_score": recomputed.get("score"),
+        }
+    fields = []
+    a, r = agent_output.get("score"), recomputed.get("score")
+    if (a is None) != (r is None) or (a is not None and abs(float(a) - float(r)) > tolerance):
+        fields.append("score")
+    for key in ("status", "proceed"):
+        if agent_output.get(key) != recomputed.get(key):
+            fields.append(key)
+    if not fields:
+        return recomputed, None
+    return recomputed, {
+        "fields": fields,
+        "agent_score": a,
+        "recomputed_score": r,
+        "agent_status": agent_output.get("status"),
+        "recomputed_status": recomputed.get("status"),
     }

@@ -2,6 +2,9 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
+from edge.evidence import Claim
+from edge.profiles import ClientProfile, PrincipalProfile
+
 
 class CompanyContext(BaseModel):
     principal_problem_domain: str
@@ -12,6 +15,9 @@ class CompanyContext(BaseModel):
     regulatory_exposure: str
     risk_tolerance_profile: str
     long_term_positioning: str
+    # Typed fields for rule-based dimensions, and the evidence behind them.
+    profile: PrincipalProfile = Field(default_factory=PrincipalProfile)
+    claims: list[Claim] = Field(default_factory=list)
 
 
 class ClientContext(BaseModel):
@@ -21,6 +27,8 @@ class ClientContext(BaseModel):
     target_regulatory_constraints: str
     target_risk_profile: str
     target_long_term_potential: str
+    profile: ClientProfile = Field(default_factory=ClientProfile)
+    claims: list[Claim] = Field(default_factory=list)
 
 
 class CompatibilityResult(BaseModel):
@@ -33,6 +41,7 @@ class CompatibilityResult(BaseModel):
     coverage: Optional[float] = None
     insufficient_dimensions: list[str] = Field(default_factory=list)
     failed_dimensions: list[str] = Field(default_factory=list)
+    evidence: Optional[Dict[str, Any]] = None
 
 
 class FinalCompatibilityReport(BaseModel):

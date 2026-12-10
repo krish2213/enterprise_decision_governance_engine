@@ -15,7 +15,17 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from edge.db import Run, RunArtifact, RunError, RunStep, ToolLog, Upload, make_engine, utcnow
+from edge.db import (
+    Run,
+    RunArtifact,
+    RunError,
+    RunSource,
+    RunStep,
+    ToolLog,
+    Upload,
+    make_engine,
+    utcnow,
+)
 
 ACTIVE_STATUSES = ("queued", "running")
 
@@ -50,6 +60,8 @@ class RunRepository(Protocol):
     def add_error(self, run_id: str | None, entry: dict) -> None: ...
     def list_errors(self, run_id: str) -> list[dict]: ...
     def resolve_errors(self, run_id: str) -> int: ...
+    def add_source(self, run_id: str, source_id: str, kind: str, text: str) -> None: ...
+    def list_sources(self, run_id: str) -> dict[str, str]: ...
 
 
 class SqlRunRepository:
@@ -271,6 +283,23 @@ class SqlRunRepository:
                 .values(resolved=True)
             )
             return res.rowcount or 0
+
+    # ── sources (evidence) ──────────────────────────────────────────────────
+    def add_source(self, run_id: str, source_id: str, kind: str, text: str) -> None:
+        """Store a tool-returned text once per (run, source_id)."""
+        with self._session() as s, s.begin():
+            exists = s.scalars(
+                select(RunSource.id).where(
+                    RunSource.run_id == run_id, RunSource.source_id == source_id
+                )
+            ).first()
+            if exists is None:
+                s.add(RunSource(run_id=run_id, source_id=source_id, kind=kind, text=text))
+
+    def list_sources(self, run_id: str) -> dict[str, str]:
+        with self._session() as s:
+            rows = s.scalars(select(RunSource).where(RunSource.run_id == run_id))
+            return {r.source_id: r.text for r in rows}
 
     # ── uploads ─────────────────────────────────────────────────────────────
     def create_upload(

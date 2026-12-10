@@ -11,6 +11,8 @@ from autogen_ext.models.openai import OpenAIChatCompletionClient
 from crewai.tools import BaseTool
 from pydantic import BaseModel
 
+from edge.prompts import REVIEWER_TASK  # noqa: E402
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 # Deterministic logic lives in edge.review; re-exported here under the v1 names.
 from edge.review import (  # noqa: E402
@@ -67,6 +69,9 @@ class CompatibilityDebateEngine(BaseTool):
     # Authoritative result of the last call, read by the pipeline directly so an
     # agent cannot paraphrase a failed review into a successful one.
     last_result: Optional[Dict[str, Any]] = None
+    # Score recomputed in Python by the pipeline; used instead of whatever score
+    # dict the auditor agent passes in, so the review starts from the real score.
+    authoritative_score: Optional[Dict[str, Any]] = None
 
     def _run(self, company_context, client_context, score_json):
         try:
@@ -90,6 +95,8 @@ class CompatibilityDebateEngine(BaseTool):
     async def _run_autogen_logic(self, company_ctx, client_ctx, score_state):
 
         # ── Slim inputs ───────────────────────────────────────────────────────
+        if self.authoritative_score is not None:
+            score_state = self.authoritative_score
         slim_company = _slim_context(company_ctx)
         slim_client = _slim_context(client_ctx)
 
@@ -176,12 +183,11 @@ class CompatibilityDebateEngine(BaseTool):
                 "RULES:\n"
                 "1. ONLY flag a dimension if the context contains clear evidence of a mismatch.\n"
                 "2. If the score is already accurate, return an empty findings list.\n"
-                "3. Use 'increase' when the client's scale or revenue represents a massive "
-                "   opportunity that the principal's minimum engagement criteria supports.\n"
-                "4. Use 'decrease' when there is a critical service failure risk (e.g., regulatory mismatch).\n"
-                "5. MAXIMUM THREE FINDINGS. If the initial score is a total mismatch (e.g., a massive "
-                "   client given 0.0 fit or a poor match given maximum fit score), flag all relevant dimensions to correct the oversight.\n"
-                "6. Write ONE sentence explaining the commercial reason to the sales lead. Be direct.\n"
+                "3. Use 'increase' when the evidence shows the dimension is scored too low.\n"
+                "4. Use 'decrease' when the evidence shows the dimension is scored too high.\n"
+                "5. At most three findings. Dimensions marked insufficient_evidence cannot be "
+                "adjusted; do not flag them.\n"
+                "6. Write one sentence per finding naming the evidence that supports it.\n"
                 "7. Never mention internal weights or arithmetic.\n\n"
                 'OUTPUT JSON ONLY: { "findings": [ { "dimension": "...", "direction": "...", "reasoning": "..." } ] }'
             ),
@@ -199,10 +205,7 @@ class CompatibilityDebateEngine(BaseTool):
         task_prompt = (
             f"COMPANY CONTEXT:\n{json.dumps(slim_company, indent=2)}\n\n"
             f"CLIENT CONTEXT:\n{json.dumps(slim_client, indent=2)}\n\n"
-            f"CURRENT SCORE STATE:\n{json.dumps(slim_score, indent=2)}\n\n"
-            "Does the current score reflect the massive scale opportunity here? "
-            "Identify if any dimension is underweighted given the client's high revenue and growth potential. "
-            "If not, return empty findings. Output JSON only."
+            f"CURRENT SCORE STATE:\n{json.dumps(slim_score, indent=2)}\n\n" + REVIEWER_TASK
         )
 
         return team, task_prompt

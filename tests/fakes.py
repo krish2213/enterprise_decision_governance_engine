@@ -1,7 +1,5 @@
 """Shared offline fakes."""
 
-import numpy as np
-
 
 class KeywordEmbeddings:
     """Deterministic fake embedder: one axis per keyword; text containing a
@@ -10,14 +8,14 @@ class KeywordEmbeddings:
     KEYWORDS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
 
     def _vec(self, text):
-        v = np.zeros(384)
+        v = [0.0] * 384
         t = str(text).lower()
         for i, k in enumerate(self.KEYWORDS):
             if k in t:
                 v[i] = 1.0
-        if not v.any():
+        if not any(v):
             v[383] = 1.0
-        return v.tolist()
+        return v
 
     def embed_query(self, text):
         return self._vec(text)

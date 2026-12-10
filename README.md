@@ -162,6 +162,20 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 
 ---
 
+## v2 status (in progress)
+
+v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (see `docs/v1-known-limitations.md`). Done so far (offline, unit-tested; no live run yet):
+
+- **Run storage:** every run is stored in a database (SQLite by default, `DATABASE_URL`) under its own `run_id`; no global pipeline state and no per-org JSON files. Client documents are scoped to one run.
+- **Failures are visible:** a failed review step fails the run and is shown as failed in the run record and API — it is never reported as "no adjustments".
+- **Scoring:** demand-to-service fit uses embeddings; size, financial stability, regulatory constraints, risk and long-term potential use typed fields and explicit rules. Missing data is `insufficient_evidence` (no placeholder values). The Scorer agent's output is recomputed in Python and overridden on mismatch.
+- **Evidence verification:** every claim used in scoring must cite a `source_id` and an exact quote; the quote must appear in the stored source text (after normalising whitespace, case and unicode). Claims that fail are dropped and logged, and the share that fail is stored per run. **This proves the quote exists in the source, not that it supports the claim.**
+- **Data sent to the LLM:** on the Gemini free tier Google may use inputs and outputs to improve its products. Use only synthetic or public data.
+
+Not yet measured: agreement with owner-written labels (the evaluation set does not exist yet).
+
+---
+
 ## Prerequisites & API Keys
 
 **System Requirements:** Python 3.10+ (3.11+ recommended) · Node.js 18+ LTS · Git

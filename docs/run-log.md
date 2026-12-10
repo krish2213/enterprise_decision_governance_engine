@@ -39,3 +39,14 @@
 - Frontend impact recorded in `docs/api-changes.md`.
 - API pre-warm of the embedding model moved from import time to `__main__` (importing `api` no longer loads a model or touches the network).
 - Added runtime pins `SQLAlchemy==2.0.48` and `alembic==1.20.1` (both MIT) to `requirements.txt`; offline pin check (`pip install --no-index --dry-run`) exit 0.
+
+## Phase 3 — Scoring (started 09:16 IST, branch phase-3-scoring)
+- Evidence verification (`edge/evidence.py`): `Claim` (dimension, side, statement, source_id, quote), `normalise_text` (NFKC + casefold + whitespace collapse), `verify_claims` → verified/dropped with reasons and `failure_rate`. Tests cover exact match, whitespace and case differences, unicode, missing quote, wrong source, unknown source, all claims dropped, no claims.
+- Typed scoring: `edge/profiles.py` (Pydantic; numbers ≥ 0 and enums) and `edge/rules.py` (size, financial, regulatory, risk, long-term). `edge/scoring.score_contexts` scores all 6 dimensions; demand fit is the only embedding-based one. Per-dimension tests in `tests/test_rules.py` and `tests/test_score_contexts.py` (including reproducibility from stored inputs).
+- Sources: new table `run_sources` (migration `0002`), `edge/sources.py`. MCP tools now return items `{source_id, text}` and store them under `EDGE_RUN_ID`; `calculate_relevance_score` verifies claims against them.
+- Recompute: `main.py` captures the company/client contexts in task callbacks, recomputes with `score_contexts`, and `reconcile` overrides the Scorer agent on any mismatch (logged, `override` step, `scorer_override` in state, `scoring` artifact). The review tool now uses this authoritative score (`authoritative_score`).
+- Schemas: `CompanyContext`/`ClientContext` gained `profile` and `claims` (defaults keep old outputs parseable); `CompatibilityResult` gained `evidence`.
+- Prompts: removed demo-domain text ("frozen protein…", "VP of Supply Chain", "supply chain compliance") and upward-leaning wording ("massive scale opportunity", "underweighted given the client's high revenue", "hypergrowth", "confident… no hedging", "CFO/VP" examples). Reviewer now checks both directions and cannot flag insufficient dimensions. `tests/test_prompts.py` guards this.
+- Removed `numpy` and `scikit-learn` from `requirements.txt`: after the change, `grep` finds no import of either in project code (the test fake was switched to plain lists); suite passed afterwards. They may still be installed as transitive dependencies of other packages.
+- Removed `tests/test_characterization_scoring.py`: it pinned v1's embedding-for-every-dimension behaviour, which Phase 3 replaces by design. Its replacement coverage is `tests/test_mcp_tools.py` and `tests/test_score_contexts.py`.
+- Not verified: how well the real Gemini model fills `profile`/`claims` with exact quotes (needs a live or recorded run).

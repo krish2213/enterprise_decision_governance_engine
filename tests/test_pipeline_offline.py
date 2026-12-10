@@ -152,3 +152,26 @@ def test_completed_review_completes_the_run(pipeline, repo, monkeypatch):
     assert stored["run_id"] == run_id
     assert repo.get_artifact(run_id, "report")["final_verdict"] == "Do Not Proceed"
     assert repo.get_artifact(run_id, "outreach") is None  # do_not_proceed: skipped
+
+
+def test_scorer_mismatch_is_overridden_and_logged(pipeline, repo, monkeypatch):
+    ok = {
+        "base_score": None,
+        "reviewed_score": None,
+        "classification": "insufficient_evidence",
+        "adjustment_reason": "Review completed.",
+        "reviewed_dimensions": [],
+        "review_status": "completed",
+        "review_error": None,
+    }
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(ok))
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    state = repo.get_state(run_id)
+    # Fake scorer agent claimed 0.42/scored; contexts have no verified claims.
+    assert state["scorer_override"]["agent_score"] == 0.42
+    assert state["scorer_override"]["recomputed_score"] is None
+    assert state["scoring_status"] == "insufficient_evidence"
+    assert state["evidence"]["total"] == 0
+    assert any(s["kind"] == "override" for s in repo.list_steps(run_id))
+    assert repo.get_artifact(run_id, "scoring")["status"] == "insufficient_evidence"

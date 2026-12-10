@@ -1,13 +1,12 @@
 import os
 
-import numpy as np
 import requests
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
-from sklearn.metrics.pairwise import cosine_similarity
 
-from edge.embeddings import get_embedder
-from edge.scoring import combine_dimensions, is_missing
+from edge.repository import get_repository
+from edge.scoring import score_contexts
+from edge.sources import register_sources
 from error_handler import log_error
 from rag.doc_retriever import retrieve_client_context, retrieve_context
 
@@ -19,29 +18,25 @@ mcp = FastMCP("sales_agent")
 # ── Embedding helper ───────────────────────────────────────────────────────────
 
 
-def get_embedding(text):
-    """Embed one text. Raises on failure; callers decide how to surface it."""
-    return np.array(get_embedder().embed_query(str(text))).reshape(1, -1)
-
-
 # ── Tool: Retrieve principal company context from RAG ─────────────────────────
 
 
 @mcp.tool()
 def retrieve_principal_company_context():
+    """Principal company document excerpts, each with a source_id to cite."""
     try:
         ctx = retrieve_context(
             "services offerings operations scale financial risk compliance "
             "strategy legal risk future strategy cost budget size"
         )
-        unique = list(dict.fromkeys(ctx))
-        trimmed = [c.replace("\n", " ") for c in unique]
-        if not trimmed:
-            return {"context": ["not_available"], "warning": "No documents found in vector store"}
-        return {"context": trimmed}
+        unique = list(dict.fromkeys(c.replace(chr(10), " ") for c in ctx))
+        sources = register_sources("principal_doc", unique)
+        if not sources:
+            return {"sources": [], "warning": "No documents found in vector store"}
+        return {"sources": sources}
     except Exception as e:
         log_error("rag", "retrieve_principal_company_context", e)
-        return {"context": ["not_available"], "error": str(e)}
+        return {"sources": [], "error": f"{type(e).__name__}: {e}"}
 
 
 # ── Tool: Retrieve target client internal docs from RAG ───────────────────────
@@ -49,16 +44,16 @@ def retrieve_principal_company_context():
 
 @mcp.tool()
 def retrieve_target_client_internal_docs():
+    """This run's uploaded client document excerpts, each with a source_id."""
     try:
         ctx = retrieve_client_context(
             "customer needs, priorities, risks, business model, partnerships"
         )
-        unique = list(dict.fromkeys(ctx))
-        trimmed = [c.replace("\n", " ") for c in unique]
-        return {"internal_client_signals": trimmed if trimmed else ["not_available"]}
+        unique = list(dict.fromkeys(c.replace(chr(10), " ") for c in ctx))
+        return {"sources": register_sources("client_doc", unique)}
     except Exception as e:
         log_error("rag", "retrieve_target_client_internal_docs", e)
-        return {"internal_client_signals": ["not_available"], "error": str(e)}
+        return {"sources": [], "error": f"{type(e).__name__}: {e}"}
 
 
 # ── Tool: Fetch latest news signals for target client ─────────────────────────
@@ -150,16 +145,21 @@ def fetch_target_client_info(org_name: str):
             log_error("serper", "_fetch_paragraphs", e, {"query": query})
             return "not_available"
 
-    return {
-        "organization": org_name,
-        "company_overview": _fetch_paragraphs(queries["company_overview"]),
-        "products_and_services": _fetch_paragraphs(queries["products_services"]),
-        "company_size_and_scale": _fetch_paragraphs(queries["company_size"]),
-        "industry_positioning": _fetch_paragraphs(queries["industry_positioning"]),
-        "technology_environment": _fetch_paragraphs(queries["technology_usage"]),
-        "financial_health_signals": _fetch_paragraphs(queries["financial_health"]),
-        "enterprise_procurement_context": _fetch_paragraphs(queries["procurement_enterprise"]),
+    fields = {
+        "company_overview": "company_overview",
+        "products_and_services": "products_services",
+        "company_size_and_scale": "company_size",
+        "industry_positioning": "industry_positioning",
+        "technology_environment": "technology_usage",
+        "financial_health_signals": "financial_health",
+        "enterprise_procurement_context": "procurement_enterprise",
     }
+    out = {"organization": org_name}
+    for field, qkey in fields.items():
+        text = _fetch_paragraphs(queries[qkey])
+        registered = register_sources(f"web_{field}", [text])
+        out[field] = registered[0] if registered else text
+    return out
 
 
 # ── Tool: Calculate deterministic compatibility score ─────────────────────────
@@ -168,39 +168,26 @@ def fetch_target_client_info(org_name: str):
 @mcp.tool()
 def calculate_relevance_score(company_context_json: dict, client_context_json: dict):
     """
-    Calculates a deterministic compatibility score using cosine similarity.
+    Deterministic compatibility score. Demand fit uses embeddings; size, financial,
+    regulatory, risk and long-term use typed fields and rules. Claims are verified
+    against this run's stored sources; unverified dimensions are insufficient_evidence.
     args:
-        company_context_json: CompanyContext dict
-        client_context_json: ClientContext dict
+        company_context_json: CompanyContext dict (including profile and claims)
+        client_context_json: ClientContext dict (including profile and claims)
     returns:
-        {score, proceed, reasoning_breakdown, decision_note}
+        {score, proceed, status, coverage, reasoning_breakdown, evidence, decision_note}
     """
     try:
-        comp = company_context_json or {}
-        cli = client_context_json or {}
-        sims: dict = {}
-        errors: dict = {}
-        for target_key, config in _DIMENSION_SOURCES.items():
-            target_text = cli.get(target_key)
-            sources = [comp.get(k) for k in config]
-            present = [str(t) for t in sources if not is_missing(t)]
-            if is_missing(target_text) or not present:
-                sims[target_key] = None  # insufficient_evidence, never a placeholder value
-                continue
-            try:
-                vec_source = get_embedding(". ".join(present))
-                vec_target = get_embedding(target_text)
-                sims[target_key] = float(cosine_similarity(vec_source, vec_target)[0][0])
-            except Exception as e:
-                log_error("scoring", f"dimension_{target_key}", e)
-                sims[target_key] = None
-                errors[target_key] = f"{type(e).__name__}: {e}"
-
-        result = combine_dimensions(sims, errors=errors)
-        for key, entry in result["reasoning_breakdown"].items():
-            entry["company_fields_used"] = _DIMENSION_SOURCES[key]
+        run_id = os.getenv("EDGE_RUN_ID")
+        sources = get_repository().list_sources(run_id) if run_id else {}
+        result = score_contexts(company_context_json, client_context_json, sources)
+        for dim in result.get("failed_dimensions", []):
+            log_error(
+                "scoring",
+                f"dimension_{dim}",
+                RuntimeError(result["reasoning_breakdown"][dim].get("error", "failed")),
+            )
         return result
-
     except Exception as e:
         log_error("scoring", "calculate_relevance_score", e)
         return {
@@ -210,16 +197,6 @@ def calculate_relevance_score(company_context_json: dict, client_context_json: d
             "reasoning_breakdown": {},
             "decision_note": f"Scoring failed: {type(e).__name__}: {e}",
         }
-
-
-_DIMENSION_SOURCES = {
-    "target_priority_demands": ["principal_problem_domain", "principal_company_services"],
-    "target_size_fit": ["minimum_engagement_size", "operational_scale_capacity"],
-    "target_financial_stability": ["financial_stability_indicator"],
-    "target_regulatory_constraints": ["regulatory_exposure"],
-    "target_risk_profile": ["risk_tolerance_profile"],
-    "target_long_term_potential": ["long_term_positioning"],
-}
 
 
 if __name__ == "__main__":
