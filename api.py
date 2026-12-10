@@ -141,6 +141,12 @@ def run_pipeline():
     upload_ids = data.get("upload_ids") or None
     if not org_name:
         return jsonify({"success": False, "error": "org_name is required."}), 400
+    if len(org_name) > 200 or len(principal_company_name) > 200:
+        return jsonify({"success": False, "error": "Names must be at most 200 characters."}), 400
+    if any(ord(ch) < 32 for ch in org_name + principal_company_name):
+        return jsonify(
+            {"success": False, "error": "Names must not contain control characters."}
+        ), 400
     if upload_ids is not None and not (
         isinstance(upload_ids, list) and all(isinstance(u, str) for u in upload_ids)
     ):

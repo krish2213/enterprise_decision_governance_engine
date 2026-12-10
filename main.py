@@ -18,6 +18,7 @@ from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RU
 from edge.repository import get_repository
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
 from edge.scoring import reconcile, score_contexts
+from edge.untrusted import UNTRUSTED_NOTICE, wrap
 from error_handler import (
     StageCriticalError,
     build_partial_report,
@@ -540,6 +541,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "retrieved context, set it to 'not_available' — a missing field is far less "
                     "damaging than an invented one. Output ONLY a valid JSON object matching "
                     "CompanyContext. No commentary, no prose, no backticks."
+                    + "\n\n"
+                    + UNTRUSTED_NOTICE
                 ),
                 tools=tools,
                 verbose=True,
@@ -571,6 +574,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "outputs into a single dict with keys 'info' and 'news', and return it "
                     "unchanged. Do NOT summarise, filter, interpret, restructure, or omit anything. "
                     "Even seemingly irrelevant data may matter to the synthesizer."
+                    + "\n\n"
+                    + UNTRUSTED_NOTICE
                 ),
                 llm=llm(budget),
                 tools=tools,
@@ -612,6 +617,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "not just current size.\n\n"
                     "Output exactly ONE valid JSON object with exactly these 6 keys. "
                     "No duplicate structures, no extra keys, no backticks, no prose."
+                    + "\n\n"
+                    + UNTRUSTED_NOTICE
                 ),
                 llm=llm(budget),
                 tools=tools,
@@ -642,7 +649,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "interpret, or editorialize the scores. Return the raw CompatibilityResult "
                     "exactly as the tool produced it. A score ≥ 0.6 suggests proceed; below 0.6 "
                     "suggests do not proceed — but the auditor will review this threshold. "
-                    "Do not call any other tool. Do not modify scores."
+                    "Do not call any other tool. Do not modify scores." + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 llm=llm(budget),
                 tools=tools,
@@ -677,6 +684,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "Return the tool output exactly as received — no markdown, no extra text, "
                     "no reinterpretation. The AgentResponse you return becomes the final "
                     "reviewed score that the reporting agent uses to make the business case."
+                    + "\n\n"
+                    + UNTRUSTED_NOTICE
                 ),
                 tools=[autogen_tool],
                 verbose=True,
@@ -728,6 +737,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "Where a dimension is insufficient_evidence, say what is not known. "
                     "Output ONE valid Python dict with exactly "
                     "the 12 required keys. No backticks. START WITH { END WITH }"
+                    + "\n\n"
+                    + UNTRUSTED_NOTICE
                 ),
                 verbose=True,
                 allow_delegation=False,
@@ -784,6 +795,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "  ]\n"
                     "}\n"
                     "No backticks. No prose outside the JSON. START WITH { END WITH }"
+                    + "\n\n"
+                    + UNTRUSTED_NOTICE
                 ),
                 verbose=True,
                 allow_delegation=False,
@@ -1176,10 +1189,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         f"Draft a role-specific outreach sequence for {org_name}.\n\n"
                         "INTELLIGENCE INPUTS — use ALL four, never invent beyond them:\n"
                         f"  principal_company_name    : {principal_company_name}\n"
-                        f"  principal_company_summary : {result.pydantic.principal_company_summary}\n"
-                        f"  target_client_summary     : {result.pydantic.target_client_summary}\n"
-                        f"  suitability_statement     : {result.pydantic.suitability_statement}\n"
-                        f"  positioning_note          : {result.pydantic.positioning_note}\n\n"
+                        f"  principal_company_summary : {wrap(result.pydantic.principal_company_summary, 'derived_report')}\n"
+                        f"  target_client_summary     : {wrap(result.pydantic.target_client_summary, 'derived_report')}\n"
+                        f"  suitability_statement     : {wrap(result.pydantic.suitability_statement, 'derived_report')}\n"
+                        f"  positioning_note          : {wrap(result.pydantic.positioning_note, 'derived_report')}\n\n"
                         "STEP 1 — Identify exactly 2 decision-maker roles at this organisation.\n"
                         "Choose the roles most likely to feel the pain the principal solves.\n"
                         "Base your choice on the target_client_summary and suitability_statement.\n"

@@ -7,6 +7,7 @@ import logging
 import os
 
 from edge.scoring import is_missing
+from edge.untrusted import wrap
 
 logger = logging.getLogger("edge")
 
@@ -37,4 +38,12 @@ def register_sources(
             repo.add_source(run_id, item["source_id"], kind, item["text"])
     elif out:
         logger.warning("sources of kind %s not stored: no run id", kind)
-    return out
+    # What the LLM sees: labelled, delimited untrusted text. Raw text is stored above.
+    return [
+        {
+            "source_id": i["source_id"],
+            "kind": kind,
+            "content": wrap(i["text"], kind, i["source_id"]),
+        }
+        for i in out
+    ]

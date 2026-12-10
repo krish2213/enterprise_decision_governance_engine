@@ -90,7 +90,7 @@ def test_news_tool_returns_sources_and_records_credits(tools, repo):
     mcp, run_id, http = tools
     out = mcp.fetch_target_client_latest_news("Acme")
     assert out["execution_signals"][0]["source_id"].startswith("news:")
-    assert "Acme opens plant" in out["execution_signals"][0]["text"]
+    assert "Acme opens plant" in out["execution_signals"][0]["content"]
     assert repo.usage_summary(run_id)["serper"]["units"] == 2
     assert any(k.startswith("news:") for k in repo.list_sources(run_id))
 

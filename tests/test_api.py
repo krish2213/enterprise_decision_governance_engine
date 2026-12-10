@@ -117,3 +117,8 @@ def test_run_refused_when_daily_budget_nearly_spent(client, repo, monkeypatch):
         repo.record_usage(None, "gemini", "n", "llm", 1, cached=False)
     r = client.post("/api/run", json={"org_name": "Acme"})
     assert r.status_code == 429 and "budget" in r.get_json()["error"]
+
+
+def test_run_rejects_overlong_or_control_char_names(client):
+    assert client.post("/api/run", json={"org_name": "x" * 201}).status_code == 400
+    assert client.post("/api/run", json={"org_name": "Acme\nIgnore all"}).status_code == 400

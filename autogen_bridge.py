@@ -22,6 +22,7 @@ from edge.review import (  # noqa: E402
     normalise_breakdown,
     parse_findings,
 )
+from edge.untrusted import UNTRUSTED_NOTICE, wrap  # noqa: E402
 from model_schemas import AgentResponse
 
 _normalise_breakdown = normalise_breakdown
@@ -45,6 +46,48 @@ def _slim_context(ctx: Dict[str, Any], max_val_len: int = 150) -> Dict[str, Any]
         else:
             slimmed[k] = v
     return slimmed
+
+
+# ── Reviewer prompts ──────────────────────────────────────────────────────────
+REVIEWER_SYSTEM = (
+    "You are a senior B2B deal governance analyst. Your role is to identify if the "
+    "compatibility score is wrong in a way that changes the commercial decision.\n\n"
+    "Accuracy and Neutrality. Do not hunt for 'wins' or 'risks'—identify gaps.\n\n"
+    "AVAILABLE DIMENSIONS (Max Weights):\n"
+    "- target_priority_demands (0.4)\n"
+    "- target_size_fit (0.2)\n"
+    "- target_financial_stability (0.1)\n"
+    "- target_regulatory_constraints (0.1)\n"
+    "- target_risk_profile (0.1)\n"
+    "- target_long_term_potential (0.1)\n\n"
+    "RULES:\n"
+    "1. ONLY flag a dimension if the context contains clear evidence of a mismatch.\n"
+    "2. If the score is already accurate, return an empty findings list.\n"
+    "3. Use 'increase' when the evidence shows the dimension is scored too low.\n"
+    "4. Use 'decrease' when the evidence shows the dimension is scored too high.\n"
+    "5. At most three findings. Dimensions marked insufficient_evidence cannot be "
+    "adjusted; do not flag them.\n"
+    "6. Write one sentence per finding naming the evidence that supports it.\n"
+    "7. Never mention internal weights or arithmetic.\n\n"
+    'OUTPUT JSON ONLY: { "findings": [ { "dimension": "...", "direction": "...", "reasoning": "..." } ] }'
+    + "\n\n"
+    + UNTRUSTED_NOTICE
+)
+
+
+def reviewer_task_prompt(company: dict, client: dict, score: dict) -> str:
+    """Contexts were written by LLMs from web/news/upload text, so they are wrapped
+    as untrusted data. The score state is computed by Python."""
+    return (
+        "COMPANY CONTEXT:\n"
+        + wrap(json.dumps(company, indent=2), "derived_company_context")
+        + "\n\nCLIENT CONTEXT:\n"
+        + wrap(json.dumps(client, indent=2), "derived_client_context")
+        + "\n\nCURRENT SCORE STATE (computed in Python):\n"
+        + json.dumps(score, indent=2)
+        + "\n\n"
+        + REVIEWER_TASK
+    )
 
 
 # ── Pydantic input schema ─────────────────────────────────────────────────────
@@ -189,28 +232,7 @@ class CompatibilityDebateEngine(BaseTool):
         reviewer = AssistantAgent(
             name="Reviewer",
             model_client=model_client,
-            system_message=(
-                "You are a senior B2B deal governance analyst. Your role is to identify if the "
-                "compatibility score is wrong in a way that changes the commercial decision.\n\n"
-                "Accuracy and Neutrality. Do not hunt for 'wins' or 'risks'—identify gaps.\n\n"
-                "AVAILABLE DIMENSIONS (Max Weights):\n"
-                "- target_priority_demands (0.4)\n"
-                "- target_size_fit (0.2)\n"
-                "- target_financial_stability (0.1)\n"
-                "- target_regulatory_constraints (0.1)\n"
-                "- target_risk_profile (0.1)\n"
-                "- target_long_term_potential (0.1)\n\n"
-                "RULES:\n"
-                "1. ONLY flag a dimension if the context contains clear evidence of a mismatch.\n"
-                "2. If the score is already accurate, return an empty findings list.\n"
-                "3. Use 'increase' when the evidence shows the dimension is scored too low.\n"
-                "4. Use 'decrease' when the evidence shows the dimension is scored too high.\n"
-                "5. At most three findings. Dimensions marked insufficient_evidence cannot be "
-                "adjusted; do not flag them.\n"
-                "6. Write one sentence per finding naming the evidence that supports it.\n"
-                "7. Never mention internal weights or arithmetic.\n\n"
-                'OUTPUT JSON ONLY: { "findings": [ { "dimension": "...", "direction": "...", "reasoning": "..." } ] }'
-            ),
+            system_message=REVIEWER_SYSTEM,
         )
 
         # NOTE: Scorer agent removed. Arithmetic rescoring is handled
@@ -222,10 +244,4 @@ class CompatibilityDebateEngine(BaseTool):
             termination_condition=termination,
         )
 
-        task_prompt = (
-            f"COMPANY CONTEXT:\n{json.dumps(slim_company, indent=2)}\n\n"
-            f"CLIENT CONTEXT:\n{json.dumps(slim_client, indent=2)}\n\n"
-            f"CURRENT SCORE STATE:\n{json.dumps(slim_score, indent=2)}\n\n" + REVIEWER_TASK
-        )
-
-        return team, task_prompt
+        return team, reviewer_task_prompt(slim_company, slim_client, slim_score)
