@@ -9,3 +9,15 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 ## B2 — `.venv` vs existing `venv/`
 - The brief says create `.venv` if none is active. An existing `venv/` already has the full stack.
 - Default applied: reused `venv/` (see run log). Owner: on a fresh Linux clone, create a new venv and install from `requirements.txt` + `requirements-dev.txt`; that fresh install was **not** verified this session (offline).
+
+## B3 — CrewAI version
+- CLAUDE.md asks to pin one tested CrewAI 1.15.x. Installed and pinned: `crewai==1.11.0`, `crewai-tools==1.11.0`, `mcp==1.26.0` (below 2.0 as required).
+- Upgrading is not on the pre-approved list and cannot be tested offline. Default applied: keep 1.11.0. Owner: upgrade to a 1.15.x in an online session and run the suite plus one recorded run.
+
+## B4 — `pypdf` missing
+- `rag/doc_loader.py` uses `PyPDFLoader`, which needs `pypdf`; it is not installed, so PDF uploads fail. TXT works.
+- Not pre-approved. Default applied: not added. Owner: approve `pypdf` (BSD-3-Clause per its project page — verify) or restrict uploads to TXT.
+
+## B5 — Gemini model name
+- `GEMINI_MODEL` has no default in code: the current Flash-Lite name could not be checked offline. Default applied: missing value raises a clear `ConfigError`.
+- Owner: confirm the current non-deprecated Flash-Lite model ID in Google's docs or AI Studio, set it in `.env`, and record the date. Also check whether CrewAI 1.11 expects a `gemini/` prefix for that ID.

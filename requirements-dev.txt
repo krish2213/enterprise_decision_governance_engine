@@ -1,0 +1,4 @@
+# Dev and test tools (pre-approved; licences checked 2026-12-10).
+-r requirements.txt
+pytest==9.2.0   # MIT
+ruff==0.17.6    # MIT

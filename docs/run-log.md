@@ -17,3 +17,13 @@
 - Change: `test_autogen.py` now has a module-level `pytest.mark.skip` (reason: calls a live LLM API) and a `test_autogen_review_live` wrapper; the AutoGen import moved inside `main()` so collection stays offline. Not deleted. Result: `1 skipped`.
 - Branch: created `phase-1-hygiene` from `main` before any commit, so T0's commit lands there (nothing committed to `main`).
 - T0 finished 08:55 IST.
+
+## Phase 1 — Hygiene (started 08:54 IST, branch phase-1-hygiene)
+- `.gitignore`: added `data/`, `rag/vector_store/`, `uploads/`, `runs/`, SQLite files (`*.db`, WAL/SHM, `*.sqlite*`), `*.log`, `logs/`, `.ruff_cache/`, `.env.*` (except `.env.example`). `.venv/`, `venv/` and `.env` were already listed.
+- `LICENSE`: MIT added (README badge already claimed MIT). Holder written as the git user name `krish2213`; owner may change it.
+- `requirements.txt`: replaced the UTF-16 full `pip freeze` (≈190 lines, incl. Windows-only `pywin32`) with 22 direct dependencies pinned to the installed versions. Dev tools in `requirements-dev.txt`. Verified offline with `pip install --no-index --dry-run -r requirements-dev.txt` (exit 0: every pin is satisfied by the installed venv). `autogen-ext[openai]` was replaced by `autogen-ext` + `openai` because the extra also wants `aiofiles`, which is not installed. A fresh install on Linux was **not** verified (offline).
+- Found: `pypdf` is not installed, but `PyPDFLoader` needs it, so PDF upload cannot work in this venv. Not added (not pre-approved) → BLOCKERS B4.
+- Env names: added `config.py` (`gemini_model()`, `gemini_api_key()`, `ConfigError`). All 7 agents now use one `GEMINI_API_KEY` and `GEMINI_MODEL`; no model name is hard-coded (missing `GEMINI_MODEL` raises a clear error). NewsAPI path removed from `mcp_server.py`; the news tool now returns an explicit `error` until the Serper adapter (2B). `.env.example` rewritten; `tests/test_config.py` checks that every name the code reads is in `.env.example` and that no NewsAPI name remains.
+- `pyproject.toml`: pytest (`testpaths`) and ruff (E, F, W, I, B; E501 ignored; line length 100). Applied `ruff format` and `ruff check --fix` to all Python files.
+  - Caught a behaviour change from import sorting: `rag/doc_retriever.py` imported `Chroma` from both `langchain_community` and `langchain_chroma`; sorting would have made the deprecated one win. Removed the `langchain_community` import so the effective class is unchanged (`langchain_chroma.Chroma`).
+- Checks: all modules `py_compile`; `import main` works offline (`HF_HUB_OFFLINE=1`). `ruff check .` → All checks passed; `ruff format --check .` → 22 files already formatted; `pytest -q` → 5 passed, 1 skipped.

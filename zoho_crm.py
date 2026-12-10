@@ -1,9 +1,11 @@
 import os
+
 import requests
-from datetime import datetime
+
 from error_handler import log_error
 
 # ── Token management ──────────────────────────────────────────────────────────
+
 
 def _get_access_token() -> str:
     """Exchange refresh token for a fresh access token."""
@@ -26,6 +28,7 @@ def _get_access_token() -> str:
 
 # ── Lead classification helpers ───────────────────────────────────────────────
 
+
 def _map_rating(score: float) -> str:
     """
     Map compatibility score to Zoho Rating picklist.
@@ -35,11 +38,11 @@ def _map_rating(score: float) -> str:
     Shut Down (not viable) as the most semantically honest mapping.
     """
     if score >= 0.6:
-        return "Active"           # Viable — proceed
+        return "Active"  # Viable — proceed
     elif score >= 0.3:
-        return "Market Failed"    # Borderline — needs review
+        return "Market Failed"  # Borderline — needs review
     else:
-        return "Shut Down"        # Not viable — do not proceed
+        return "Shut Down"  # Not viable — do not proceed
 
 
 def _map_lead_status(classification: str) -> str:
@@ -116,6 +119,7 @@ def _build_lead_payload(org_name: str, report, score: float, classification: str
 
 # ── Main push function ────────────────────────────────────────────────────────
 
+
 def push_lead_to_zoho(org_name: str, report, score: float, classification: str) -> dict:
     """
     Push a single lead to Zoho CRM Leads module.
@@ -131,8 +135,7 @@ def push_lead_to_zoho(org_name: str, report, score: float, classification: str) 
     """
     try:
         # Validate required env vars
-        required = ["ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET",
-                    "ZOHO_REFRESH_TOKEN", "ZOHO_BASE_URL"]
+        required = ["ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN", "ZOHO_BASE_URL"]
         missing = [k for k in required if not os.getenv(k)]
         if missing:
             raise ValueError(f"Missing Zoho env vars: {missing}")
@@ -172,11 +175,16 @@ def push_lead_to_zoho(org_name: str, report, score: float, classification: str) 
             raise ValueError(f"Zoho returned non-success status: {data}")
 
     except Exception as e:
-        log_error("zoho_crm", "push_lead_to_zoho", e, {
-            "org_name": org_name,
-            "score": score,
-            "classification": classification,
-        })
+        log_error(
+            "zoho_crm",
+            "push_lead_to_zoho",
+            e,
+            {
+                "org_name": org_name,
+                "score": score,
+                "classification": classification,
+            },
+        )
         return {
             "status": "failed",
             "org_name": org_name,

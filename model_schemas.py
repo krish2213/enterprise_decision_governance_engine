@@ -1,5 +1,6 @@
+from typing import Any, Dict
+
 from pydantic import BaseModel, Field
-from typing import Dict, Any
 
 
 class CompanyContext(BaseModel):
@@ -44,6 +45,7 @@ class FinalCompatibilityReport(BaseModel):
     confidence_reasoning: str
     primary_reason: str
 
+
 class AgentResponse(BaseModel):
     base_score: float
     reviewed_score: float
@@ -52,17 +54,16 @@ class AgentResponse(BaseModel):
     reviewed_dimensions: list[str] = Field(default_factory=list)
 
 
-
 class OutreachEmail(BaseModel):
     subject: str
     body: str
-    email_type: str   # "intro" | "follow_up" | "soft_close"
+    email_type: str  # "intro" | "follow_up" | "soft_close"
     email_number: int  # 1, 2, or 3
 
 
 class DecisionMakerOutreach(BaseModel):
-    role_title: str       # e.g. "VP of Supply Chain"
-    role_rationale: str   # why this role is the right decision-maker for this principal
+    role_title: str  # e.g. "VP of Supply Chain"
+    role_rationale: str  # why this role is the right decision-maker for this principal
     emails: list[OutreachEmail]
 
 

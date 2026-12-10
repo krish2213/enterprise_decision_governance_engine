@@ -1,5 +1,5 @@
-import os
 import json
+import os
 import traceback
 from datetime import datetime, timezone
 
@@ -11,20 +11,28 @@ ERROR_LOG = os.path.join(_BASE_DIR, "error_log.json")
 
 # ── Custom exceptions ─────────────────────────────────────────────────────────
 
+
 class PipelineError(Exception):
     """Base class for all pipeline errors."""
+
     pass
+
 
 class RateLimitError(PipelineError):
     """Raised when any API hits rate/token limits."""
+
     pass
+
 
 class ToolFailureError(PipelineError):
     """Raised when an MCP tool fails."""
+
     pass
+
 
 class StageCriticalError(PipelineError):
     """Raised when a stage fails critically and cannot recover."""
+
     pass
 
 
@@ -46,12 +54,14 @@ RATE_LIMIT_SIGNALS = [
     "out of tokens",
 ]
 
+
 def is_rate_limit_error(error: Exception) -> bool:
     msg = str(error).lower()
     return any(signal in msg for signal in RATE_LIMIT_SIGNALS)
 
 
 # ── Unified logger ────────────────────────────────────────────────────────────
+
 
 def log_error(stage: str, agent: str, error: Exception, context: dict = None) -> dict:
     """
@@ -89,6 +99,7 @@ def log_error(stage: str, agent: str, error: Exception, context: dict = None) ->
 
 # ── Error resolution — called on successful pipeline completion ───────────────
 
+
 def resolve_errors(org_name: str) -> int:
     """
     Called at the end of a SUCCESSFUL pipeline run.
@@ -108,9 +119,8 @@ def resolve_errors(org_name: str) -> int:
             logs = json.load(f)
 
         for entry in logs:
-            if (
-                entry.get("context", {}).get("org_name") == org_name
-                and not entry.get("resolved", False)
+            if entry.get("context", {}).get("org_name") == org_name and not entry.get(
+                "resolved", False
             ):
                 entry["error_status"] = "error_recovered_successfully"
                 entry["resolved"] = True
@@ -127,6 +137,7 @@ def resolve_errors(org_name: str) -> int:
 
 
 # ── Partial report builder ────────────────────────────────────────────────────
+
 
 def build_partial_report(org_name: str, cache: dict, error: Exception, stage: str) -> dict:
     """
@@ -151,10 +162,9 @@ def build_partial_report(org_name: str, cache: dict, error: Exception, stage: st
             "Partial results have been saved. "
             "Wait and retry, or reduce the number of concurrent requests."
             if is_rate_limit_error(error)
-            else
-            f"Pipeline terminated at '{stage}' due to an unexpected error. "
+            else f"Pipeline terminated at '{stage}' due to an unexpected error. "
             "Check error_log.json for details."
-        )
+        ),
     }
 
 

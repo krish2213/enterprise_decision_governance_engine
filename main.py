@@ -1,25 +1,33 @@
-import os
 import json
-from dotenv import load_dotenv
-from crewai import Agent, Task, Crew, LLM, Process
-from crewai_tools import MCPServerAdapter
-from mcp import StdioServerParameters
+import os
 from datetime import datetime, timezone
+
+from crewai import LLM, Agent, Crew, Process, Task
+from crewai_tools import MCPServerAdapter
+from dotenv import load_dotenv
+from mcp import StdioServerParameters
+
+from autogen_bridge import CompatibilityDebateEngine
+from config import gemini_api_key, gemini_model
 from error_handler import (
-    log_error, is_rate_limit_error, build_partial_report,
-    print_termination_message, resolve_errors,
-    RateLimitError, StageCriticalError,
+    StageCriticalError,
+    build_partial_report,
+    log_error,
+    resolve_errors,
+)
+from model_schemas import (
+    AgentResponse,
+    ClientContext,
+    CompanyContext,
+    CompatibilityResult,
+    FinalCompatibilityReport,
+    OutreachReport,
 )
 from zoho_crm import push_lead_to_zoho
-from model_schemas import (
-    CompanyContext, ClientContext, CompatibilityResult,
-    FinalCompatibilityReport, AgentResponse,
-    OutreachEmail, DecisionMakerOutreach, OutreachReport,
-)
-from autogen_bridge import CompatibilityDebateEngine
 
 try:
-    from crewai.hooks import before_tool_call, after_tool_call, before_llm_call
+    from crewai.hooks import after_tool_call, before_llm_call, before_tool_call
+
     HOOKS_AVAILABLE = True
 except ImportError:
     HOOKS_AVAILABLE = False
@@ -29,50 +37,52 @@ load_dotenv()
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 _live: dict = {
-    "emit_fn":      None,
+    "emit_fn": None,
     "set_agent_fn": None,
     "active_agent": None,
-    "org_name":     None,
+    "org_name": None,
 }
 
 _ROLE_TO_ID = {
-    "Principal Company Analyst":    "company_analyst",
-    "Client Data Collector":        "client_collector",
-    "Client Context Synthesizer":   "client_synthesizer",
-    "Lead Scoring Model":           "scorer",
+    "Principal Company Analyst": "company_analyst",
+    "Client Data Collector": "client_collector",
+    "Client Context Synthesizer": "client_synthesizer",
+    "Lead Scoring Model": "scorer",
     "Senior Compatibility Auditor": "auditor",
-    "Final Report Presenter":       "reporter",
-    "Outreach Strategist":          "outreach_strategist",
+    "Final Report Presenter": "reporter",
+    "Outreach Strategist": "outreach_strategist",
 }
 
 _ROLE_TO_NAME = {
-    "Principal Company Analyst":    "Principal Company Analyst",
-    "Client Data Collector":        "Client Data Collector",
-    "Client Context Synthesizer":   "Client Context Synthesizer",
-    "Lead Scoring Model":           "Lead Scoring Model",
+    "Principal Company Analyst": "Principal Company Analyst",
+    "Client Data Collector": "Client Data Collector",
+    "Client Context Synthesizer": "Client Context Synthesizer",
+    "Lead Scoring Model": "Lead Scoring Model",
     "Senior Compatibility Auditor": "Senior Compatibility Auditor",
-    "Final Report Presenter":       "Final Report Presenter",
-    "Outreach Strategist":          "Outreach Strategist",
+    "Final Report Presenter": "Final Report Presenter",
+    "Outreach Strategist": "Outreach Strategist",
 }
 
 _TOOL_LABELS = {
-    "retrieve_principal_company_context":  "Principal company intelligence retrieval",
-    "retrieve_target_client_internal_docs":"Client internal signals retrieval",
-    "fetch_target_client_info":            "Client profile acquisition — web intelligence",
-    "fetch_target_client_latest_news":     "Client signal scan — execution & risk channels",
-    "calculate_relevance_score":           "Lead compatibility scoring — 6-dimension evaluation",
-    "CompatibilityDebateEngine":           "Governance review — multi-agent debate consensus",
-    "push_lead_to_zoho":                   "CRM lead registration",
-    "reasoning":                           "Agent reasoning cycle",
-    "outreach_generation":                 "Personalised outreach sequence drafting",
+    "retrieve_principal_company_context": "Principal company intelligence retrieval",
+    "retrieve_target_client_internal_docs": "Client internal signals retrieval",
+    "fetch_target_client_info": "Client profile acquisition — web intelligence",
+    "fetch_target_client_latest_news": "Client signal scan — execution & risk channels",
+    "calculate_relevance_score": "Lead compatibility scoring — 6-dimension evaluation",
+    "CompatibilityDebateEngine": "Governance review — multi-agent debate consensus",
+    "push_lead_to_zoho": "CRM lead registration",
+    "reasoning": "Agent reasoning cycle",
+    "outreach_generation": "Personalised outreach sequence drafting",
 }
 
 # ── Tool log — append-only JSONL ───────────────────────────────────────────────
 # Uses .jsonl not .json — prevents concurrent-write JSONDecodeError when two
 # tools fire simultaneously (e.g. fetch_target_client_info + latest_news).
 
+
 def _tool_log_path(org: str) -> str:
     return os.path.join(BASE_DIR, f"toollog_{org}.jsonl")
+
 
 def _append_tool_log_entry(org: str, entry: dict):
     try:
@@ -80,6 +90,7 @@ def _append_tool_log_entry(org: str, entry: dict):
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception as ex:
         log_error("toollog_write", "pipeline", ex, {"org_name": org})
+
 
 _pending_tool_starts: dict = {}
 
@@ -89,17 +100,18 @@ if HOOKS_AVAILABLE:
     @before_tool_call
     def _hook_before_tool(context):
         try:
-            role     = getattr(getattr(context, "agent", None), "role", "") or ""
+            role = getattr(getattr(context, "agent", None), "role", "") or ""
             agent_id = _ROLE_TO_ID.get(role)
-            tool     = getattr(context, "tool_name", "unknown_tool")
-            now      = _now_utc()
+            tool = getattr(context, "tool_name", "unknown_tool")
+            now = _now_utc()
             if agent_id:
                 _pending_tool_starts[f"{agent_id}:{tool}"] = now
             if _live["emit_fn"] and agent_id:
                 if agent_id != _live["active_agent"] and _live["set_agent_fn"]:
                     _live["set_agent_fn"](agent_id)
-                _live["emit_fn"](agent_id, tool,
-                                 f"Initiating: {_TOOL_LABELS.get(tool, tool)}", "tool_start")
+                _live["emit_fn"](
+                    agent_id, tool, f"Initiating: {_TOOL_LABELS.get(tool, tool)}", "tool_start"
+                )
         except Exception:
             pass
         return None
@@ -107,13 +119,13 @@ if HOOKS_AVAILABLE:
     @after_tool_call
     def _hook_after_tool(context):
         try:
-            role       = getattr(getattr(context, "agent", None), "role", "") or ""
-            agent_id   = _ROLE_TO_ID.get(role)
+            role = getattr(getattr(context, "agent", None), "role", "") or ""
+            agent_id = _ROLE_TO_ID.get(role)
             agent_name = _ROLE_TO_NAME.get(role, role)
-            tool       = getattr(context, "tool_name", "unknown_tool")
-            result     = str(getattr(context, "tool_result", "") or "")
-            now        = _now_utc()
-            start_key  = f"{agent_id}:{tool}"
+            tool = getattr(context, "tool_name", "unknown_tool")
+            result = str(getattr(context, "tool_result", "") or "")
+            now = _now_utc()
+            start_key = f"{agent_id}:{tool}"
             time_started = _pending_tool_starts.pop(start_key, now)
             try:
                 t0 = datetime.fromisoformat(time_started)
@@ -123,18 +135,25 @@ if HOOKS_AVAILABLE:
                 duration_ms = None
             org = _live.get("org_name")
             if org and agent_id:
-                _append_tool_log_entry(org, {
-                    "agent_name":   agent_name,
-                    "tool_name":    tool,
-                    "time_started": time_started,
-                    "time_ended":   now,
-                    "duration_ms":  duration_ms,
-                    "tool_output":  result,
-                })
+                _append_tool_log_entry(
+                    org,
+                    {
+                        "agent_name": agent_name,
+                        "tool_name": tool,
+                        "time_started": time_started,
+                        "time_ended": now,
+                        "duration_ms": duration_ms,
+                        "tool_output": result,
+                    },
+                )
             preview = result[:100].replace("\n", " ") + ("…" if len(result) > 100 else "")
             if _live["emit_fn"] and agent_id:
-                _live["emit_fn"](agent_id, tool,
-                                 f"Completed: {_TOOL_LABELS.get(tool, tool)} — {preview}", "tool_end")
+                _live["emit_fn"](
+                    agent_id,
+                    tool,
+                    f"Completed: {_TOOL_LABELS.get(tool, tool)} — {preview}",
+                    "tool_end",
+                )
         except Exception:
             pass
         return None
@@ -142,21 +161,23 @@ if HOOKS_AVAILABLE:
     @before_llm_call
     def _hook_before_llm(context):
         try:
-            role     = getattr(getattr(context, "agent", None), "role", "") or ""
+            role = getattr(getattr(context, "agent", None), "role", "") or ""
             agent_id = _ROLE_TO_ID.get(role)
-            itr      = getattr(context, "iterations", "?")
+            itr = getattr(context, "iterations", "?")
             if _live["emit_fn"] and agent_id:
                 if agent_id != _live["active_agent"] and _live["set_agent_fn"]:
                     _live["set_agent_fn"](agent_id)
-                _live["emit_fn"](agent_id, "reasoning",
-                                 f"Analysing context — decision step {itr}", "llm")
+                _live["emit_fn"](
+                    agent_id, "reasoning", f"Analysing context — decision step {itr}", "llm"
+                )
         except Exception:
             pass
         return None
 
 
-def llm(api_key: str) -> LLM:
-    return LLM(model="gemini-2.5-flash", max_tokens=3000, temperature=0.0, api_key=api_key)
+def llm() -> LLM:
+    """One provider, one key. Model name comes from GEMINI_MODEL (no hard-coded default)."""
+    return LLM(model=gemini_model(), max_tokens=3000, temperature=0.0, api_key=gemini_api_key())
 
 
 def _now_utc() -> str:
@@ -166,8 +187,10 @@ def _now_utc() -> str:
 def _state_path(org: str) -> str:
     return os.path.join(BASE_DIR, f"state_{org}.json")
 
+
 def _steps_path(org: str) -> str:
     return os.path.join(BASE_DIR, f"steps_{org}.jsonl")
+
 
 def _write_state(org: str, state: dict):
     try:
@@ -176,12 +199,14 @@ def _write_state(org: str, state: dict):
     except Exception as ex:
         log_error("state_write", "pipeline", ex, {"org_name": org})
 
+
 def _append_step(org: str, entry: dict):
     try:
         with open(_steps_path(org), "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
     except Exception as ex:
         log_error("steps_append", "pipeline", ex, {"org_name": org})
+
 
 def _read_steps(org: str) -> list:
     steps, path = [], _steps_path(org)
@@ -197,26 +222,52 @@ def _read_steps(org: str) -> list:
     return steps
 
 
-def _build_pipeline_output(org_name: str, report, state: dict, zoho_result: dict, outreach_result: dict = None) -> dict:
-    score          = state["reviewed_score"]
+def _build_pipeline_output(
+    org_name: str, report, state: dict, zoho_result: dict, outreach_result: dict = None
+) -> dict:
+    score = state["reviewed_score"]
     classification = state["reviewed_classification"]
-    zoho_success   = zoho_result.get("status") == "success"
+    zoho_success = zoho_result.get("status") == "success"
     outreach_saved = outreach_result is not None and bool(outreach_result)
 
-    if score >= 0.6:   rating_label, next_action = "High",   "High priority lead — schedule follow-up within 48 hours"
-    elif score >= 0.3: rating_label, next_action = "Medium", "Medium priority lead — add to nurture pipeline for review"
-    else:              rating_label, next_action = "Low",    "Low priority lead — archive or monitor for future relevance"
+    if score >= 0.6:
+        rating_label, next_action = (
+            "High",
+            "High priority lead — schedule follow-up within 48 hours",
+        )
+    elif score >= 0.3:
+        rating_label, next_action = (
+            "Medium",
+            "Medium priority lead — add to nurture pipeline for review",
+        )
+    else:
+        rating_label, next_action = (
+            "Low",
+            "Low priority lead — archive or monitor for future relevance",
+        )
 
     badges = [
-        {"label": "Proceed" if classification == "proceed" else "Do Not Proceed",
-         "type":  "success" if classification == "proceed" else "danger"},
+        {
+            "label": "Proceed" if classification == "proceed" else "Do Not Proceed",
+            "type": "success" if classification == "proceed" else "danger",
+        },
         {"label": f"Score: {score:.2f}", "type": "info"},
-        {"label": f"Rating: {rating_label}",
-         "type": "success" if rating_label == "High" else "warning" if rating_label == "Medium" else "neutral"},
-        {"label": "CRM Lead Created" if zoho_success else "CRM Push Failed",
-         "type": "success" if zoho_success else "danger"},
-        {"label": "Outreach Drafted" if outreach_saved else "Outreach Skipped",
-         "type": "success" if outreach_saved else "neutral"},
+        {
+            "label": f"Rating: {rating_label}",
+            "type": "success"
+            if rating_label == "High"
+            else "warning"
+            if rating_label == "Medium"
+            else "neutral",
+        },
+        {
+            "label": "CRM Lead Created" if zoho_success else "CRM Push Failed",
+            "type": "success" if zoho_success else "danger",
+        },
+        {
+            "label": "Outreach Drafted" if outreach_saved else "Outreach Skipped",
+            "type": "success" if outreach_saved else "neutral",
+        },
     ]
     for dim in state.get("reviewed_dimensions", []):
         badges.append({"label": dim.replace("_", " ").title(), "type": "reviewed_dimension"})
@@ -226,74 +277,97 @@ def _build_pipeline_output(org_name: str, report, state: dict, zoho_result: dict
         timeline.append({"stage": "Lead pushed to Zoho CRM", "timestamp": _now_utc()})
 
     return {
-        "status": "success", "org_name": org_name, "generated_at": _now_utc(),
-        "ui_message": ("Lead successfully evaluated and created in Zoho CRM" if zoho_success
-                       else "Lead evaluated. CRM push failed — report saved locally."),
+        "status": "success",
+        "org_name": org_name,
+        "generated_at": _now_utc(),
+        "ui_message": (
+            "Lead successfully evaluated and created in Zoho CRM"
+            if zoho_success
+            else "Lead evaluated. CRM push failed — report saved locally."
+        ),
         "lead": {
-            "name": org_name, "score": score, "rating": rating_label,
+            "name": org_name,
+            "score": score,
+            "rating": rating_label,
             "classification": "Pre-Qualified" if classification == "proceed" else "Not Qualified",
             "crm_lead_id": zoho_result.get("zoho_lead_id"),
         },
         "scores": {
-            "initial_score": state["initial_score"], "reviewed_score": score,
+            "initial_score": state["initial_score"],
+            "reviewed_score": score,
             "delta": round(score - state["initial_score"], 3),
             "reviewed_dimensions": state.get("reviewed_dimensions", []),
             "reasoning_breakdown": state.get("reasoning_breakdown", {}),
             # Use the actual LLM governance reasoning if available.
             # Fall back to a directional note only if the Reviewer produced no reason.
             "adjustment_note": (
-                state.get("adjustment_reason") or (
-                    "Score adjusted upward after governance review"   if score > state["initial_score"] else
-                    "Score adjusted downward after governance review" if score < state["initial_score"] else
-                    "Score unchanged after governance review"
+                state.get("adjustment_reason")
+                or (
+                    "Score adjusted upward after governance review"
+                    if score > state["initial_score"]
+                    else "Score adjusted downward after governance review"
+                    if score < state["initial_score"]
+                    else "Score unchanged after governance review"
                 )
             ),
         },
         "report_summary": {
             "principal_company_summary": report.principal_company_summary,
-            "target_client_summary":     report.target_client_summary,
-            "suitability_statement":     report.suitability_statement,
-            "positioning_note":          report.positioning_note,
+            "target_client_summary": report.target_client_summary,
+            "suitability_statement": report.suitability_statement,
+            "positioning_note": report.positioning_note,
         },
         "badges": badges,
         "crm": {
-            "status": zoho_result.get("status"), "lead_id": zoho_result.get("zoho_lead_id"),
-            "lead_status": zoho_result.get("lead_status"), "rating": zoho_result.get("rating"),
+            "status": zoho_result.get("status"),
+            "lead_id": zoho_result.get("zoho_lead_id"),
+            "lead_status": zoho_result.get("lead_status"),
+            "rating": zoho_result.get("rating"),
             "error": zoho_result.get("error"),
-            "ui_message": ("Lead successfully created in Zoho CRM" if zoho_success
-                           else f"CRM push failed — {zoho_result.get('error','unknown')}. Report saved locally."),
+            "ui_message": (
+                "Lead successfully created in Zoho CRM"
+                if zoho_success
+                else f"CRM push failed — {zoho_result.get('error', 'unknown')}. Report saved locally."
+            ),
         },
-        "timeline": timeline, "next_action": next_action,
+        "timeline": timeline,
+        "next_action": next_action,
         "files": {
-            "report":   f"report_{org_name}.json",
-            "state":    f"state_{org_name}.json",
-            "steps":    f"steps_{org_name}.jsonl",
-            "zoho":     f"zoho_{org_name}.json",
+            "report": f"report_{org_name}.json",
+            "state": f"state_{org_name}.json",
+            "steps": f"steps_{org_name}.jsonl",
+            "zoho": f"zoho_{org_name}.json",
             "pipeline": f"pipeline_{org_name}.json",
-            "errors":   "error_log.json",
-            "toollog":  f"toollog_{org_name}.jsonl",
+            "errors": "error_log.json",
+            "toollog": f"toollog_{org_name}.jsonl",
             "outreach": f"outreach_{org_name}.json" if outreach_saved else None,
         },
         "verdict": {
-            "final_verdict": report.final_verdict, "confidence_level": report.confidence_level,
-            "confidence_reasoning": report.confidence_reasoning, "primary_reason": report.primary_reason,
+            "final_verdict": report.final_verdict,
+            "confidence_level": report.confidence_level,
+            "confidence_reasoning": report.confidence_reasoning,
+            "primary_reason": report.primary_reason,
         },
         "outreach": {
-            "drafted":    outreach_saved,
-            "skipped":    not outreach_saved,
-            "skip_reason": None if outreach_saved else "Lead classified as do_not_proceed — outreach not appropriate",
-            "preview":    {
+            "drafted": outreach_saved,
+            "skipped": not outreach_saved,
+            "skip_reason": None
+            if outreach_saved
+            else "Lead classified as do_not_proceed — outreach not appropriate",
+            "preview": {
                 "decision_makers": [
                     {
-                        "role_title":    dm.get("role_title"),
+                        "role_title": dm.get("role_title"),
                         "role_rationale": dm.get("role_rationale"),
                         "email_subjects": [e.get("subject") for e in dm.get("emails", [])],
                     }
                     for dm in (outreach_result or {}).get("decision_makers", [])
                 ],
                 "outreach_strategy": (outreach_result or {}).get("outreach_strategy"),
-            } if outreach_saved else None,
-            "fetch_url":  f"/api/outreach/{org_name}" if outreach_saved else None,
+            }
+            if outreach_saved
+            else None,
+            "fetch_url": f"/api/outreach/{org_name}" if outreach_saved else None,
         },
     }
 
@@ -309,7 +383,7 @@ def main(org_name: str, principal_company_name: str = ""):
         "reviewed_classification": "",
         "reviewed_dimensions": [],
         "reasoning_breakdown": {},
-        "adjustment_reason": "",    # actual LLM governance reasoning — populated by _on_audit_done
+        "adjustment_reason": "",  # actual LLM governance reasoning — populated by _on_audit_done
     }
     _current_stage = "initializing"
 
@@ -318,7 +392,7 @@ def main(org_name: str, principal_company_name: str = ""):
 
     def _set_agent(agent_id: str):
         _state["current_agent"] = agent_id
-        _live["active_agent"]   = agent_id
+        _live["active_agent"] = agent_id
         _flush()
 
     def _log_stage(label: str):
@@ -327,16 +401,21 @@ def main(org_name: str, principal_company_name: str = ""):
         _flush()
 
     def _emit(agent_id: str, tool: str, detail: str, kind: str = "tool"):
-        _append_step(org_name, {
-            "agent": agent_id, "tool": tool,
-            "detail": detail, "kind": kind,
-            "timestamp": _now_utc(),
-        })
+        _append_step(
+            org_name,
+            {
+                "agent": agent_id,
+                "tool": tool,
+                "detail": detail,
+                "kind": kind,
+                "timestamp": _now_utc(),
+            },
+        )
 
-    _live["emit_fn"]      = _emit
+    _live["emit_fn"] = _emit
     _live["set_agent_fn"] = _set_agent
     _live["active_agent"] = None
-    _live["org_name"]     = org_name
+    _live["org_name"] = org_name
 
     def _step_fallback(step_output):
         try:
@@ -345,30 +424,46 @@ def main(org_name: str, principal_company_name: str = ""):
                 t = step_output.tool
                 _emit(agent_id, t, f"Initiating: {_TOOL_LABELS.get(t, t)}", "tool_start")
             elif hasattr(step_output, "log"):
-                _emit(agent_id, "reasoning",
-                      f"Analysing context — {str(step_output.log)[:100]}", "llm")
+                _emit(
+                    agent_id,
+                    "reasoning",
+                    f"Analysing context — {str(step_output.log)[:100]}",
+                    "llm",
+                )
         except Exception:
             pass
 
     sc = _step_fallback if not HOOKS_AVAILABLE else None
 
     def _on_company_done(output):
-        _emit("company_analyst", "retrieve_principal_company_context",
-              "CompanyContext built — 8 schema fields mapped from principal intelligence", "milestone")
+        _emit(
+            "company_analyst",
+            "retrieve_principal_company_context",
+            "CompanyContext built — 8 schema fields mapped from principal intelligence",
+            "milestone",
+        )
         _log_stage("Company Context Extraction — Complete")
         _set_agent("client_collector")
         _log_stage("Client Data Collection — Started")
 
     def _on_client_collect_done(output):
-        _emit("client_collector", "fetch_target_client_info",
-              f"Web profile + signal acquisition complete for {org_name}", "milestone")
+        _emit(
+            "client_collector",
+            "fetch_target_client_info",
+            f"Web profile + signal acquisition complete for {org_name}",
+            "milestone",
+        )
         _log_stage("Client Data Collection — Complete")
         _set_agent("client_synthesizer")
         _log_stage("Client Context Synthesis — Started")
 
     def _on_client_synth_done(output):
-        _emit("client_synthesizer", "retrieve_target_client_internal_docs",
-              "ClientContext synthesised — internal signals + web profile + risk data merged", "milestone")
+        _emit(
+            "client_synthesizer",
+            "retrieve_target_client_internal_docs",
+            "ClientContext synthesised — internal signals + web profile + risk data merged",
+            "milestone",
+        )
         _log_stage("Client Context Synthesis — Complete")
         _set_agent("scorer")
         _log_stage("Compatibility Scoring — Started")
@@ -377,14 +472,19 @@ def main(org_name: str, principal_company_name: str = ""):
         nonlocal _current_stage
         _current_stage = "compatibility_done"
         try:
-            data = (output.pydantic.model_dump()
-                    if (hasattr(output, "pydantic") and output.pydantic)
-                    else json.loads(getattr(output, "raw", str(output))))
-            _state["initial_score"]       = data.get("score", 0.0)
+            data = (
+                output.pydantic.model_dump()
+                if (hasattr(output, "pydantic") and output.pydantic)
+                else json.loads(getattr(output, "raw", str(output)))
+            )
+            _state["initial_score"] = data.get("score", 0.0)
             _state["reasoning_breakdown"] = data.get("reasoning_breakdown", {})
-            _emit("scorer", "calculate_relevance_score",
-                  f"Compatibility score computed — {_state['initial_score']:.3f} across 6 weighted dimensions",
-                  "milestone")
+            _emit(
+                "scorer",
+                "calculate_relevance_score",
+                f"Compatibility score computed — {_state['initial_score']:.3f} across 6 weighted dimensions",
+                "milestone",
+            )
             _log_stage("Compatibility Scoring — Complete")
             _set_agent("auditor")
             _log_stage("Governance Audit — Started")
@@ -395,17 +495,23 @@ def main(org_name: str, principal_company_name: str = ""):
         nonlocal _current_stage
         _current_stage = "audit_done"
         try:
-            data = (output.pydantic.model_dump()
-                    if (hasattr(output, "pydantic") and output.pydantic)
-                    else json.loads(getattr(output, "raw", str(output))))
-            _state["reviewed_score"]          = data.get("reviewed_score", _state["initial_score"])
+            data = (
+                output.pydantic.model_dump()
+                if (hasattr(output, "pydantic") and output.pydantic)
+                else json.loads(getattr(output, "raw", str(output)))
+            )
+            _state["reviewed_score"] = data.get("reviewed_score", _state["initial_score"])
             _state["reviewed_classification"] = data.get("classification", "do_not_proceed")
-            _state["reviewed_dimensions"]     = data.get("reviewed_dimensions", [])
+            _state["reviewed_dimensions"] = data.get("reviewed_dimensions", [])
             # Preserve the actual LLM-generated governance reasoning from the Reviewer agent
-            _state["adjustment_reason"]       = data.get("adjustment_reason", "")
-            _emit("auditor", "CompatibilityDebateEngine",
-                  f"Governance debate concluded — reviewed score: {_state['reviewed_score']:.3f}, "
-                  f"verdict: {_state['reviewed_classification']}", "milestone")
+            _state["adjustment_reason"] = data.get("adjustment_reason", "")
+            _emit(
+                "auditor",
+                "CompatibilityDebateEngine",
+                f"Governance debate concluded — reviewed score: {_state['reviewed_score']:.3f}, "
+                f"verdict: {_state['reviewed_classification']}",
+                "milestone",
+            )
             _log_stage("Governance Audit — Complete")
             _set_agent("reporter")
             _log_stage("Report Generation — Started")
@@ -416,8 +522,12 @@ def main(org_name: str, principal_company_name: str = ""):
         nonlocal _current_stage
         _current_stage = "outreach_done"
         try:
-            _emit("outreach_strategist", "outreach_generation",
-                  f"Personalised 3-email outreach sequence drafted for '{org_name}'", "milestone")
+            _emit(
+                "outreach_strategist",
+                "outreach_generation",
+                f"Personalised 3-email outreach sequence drafted for '{org_name}'",
+                "milestone",
+            )
             _log_stage("Outreach Drafting — Complete")
         except Exception as ex:
             log_error("outreach_callback", "outreach_strategist", ex, {"org_name": org_name})
@@ -427,19 +537,20 @@ def main(org_name: str, principal_company_name: str = ""):
             command="python", args=[os.path.join(BASE_DIR, "mcp_server.py")]
         )
         autogen_tool = CompatibilityDebateEngine()
-        print(f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}")
+        print(
+            f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
+        )
 
         with MCPServerAdapter(server_params, connect_timeout=120) as tools:
-
             company_agent = Agent(
                 role="Principal Company Analyst",
                 goal=(
-                    f"Build a precise, commercially grounded CompanyContext profile that captures "
-                    f"the principal company's unique value proposition, the exact enterprise problems "
-                    f"it solves, and the deal characteristics it can realistically support — "
-                    f"so the compatibility scorer can make a defensible go/no-go recommendation."
+                    "Build a precise, commercially grounded CompanyContext profile that captures "
+                    "the principal company's unique value proposition, the exact enterprise problems "
+                    "it solves, and the deal characteristics it can realistically support — "
+                    "so the compatibility scorer can make a defensible go/no-go recommendation."
                 ),
-                llm=llm(os.getenv("GEMINI_API_KEY_1")),
+                llm=llm(),
                 backstory=(
                     "You are a senior B2B market intelligence analyst with 15 years of experience "
                     "profiling technology and services companies for enterprise sales qualification. "
@@ -459,7 +570,10 @@ def main(org_name: str, principal_company_name: str = ""):
                     "damaging than a hallucinated one. Output ONLY a valid Python dict matching "
                     "CompanyContext. No commentary, no prose, no backticks."
                 ),
-                tools=tools, verbose=True, allow_delegation=False, step_callback=sc,
+                tools=tools,
+                verbose=True,
+                allow_delegation=False,
+                step_callback=sc,
             )
 
             target_client_collector = Agent(
@@ -487,8 +601,11 @@ def main(org_name: str, principal_company_name: str = ""):
                     "unchanged. Do NOT summarise, filter, interpret, restructure, or omit anything. "
                     "Even seemingly irrelevant data may matter to the synthesizer."
                 ),
-                llm=llm(os.getenv("GEMINI_API_KEY_1")),
-                tools=tools, verbose=True, allow_delegation=False, step_callback=sc,
+                llm=llm(),
+                tools=tools,
+                verbose=True,
+                allow_delegation=False,
+                step_callback=sc,
             )
 
             target_client_synthesizer = Agent(
@@ -525,8 +642,11 @@ def main(org_name: str, principal_company_name: str = ""):
                     "Output exactly ONE valid JSON object with exactly these 6 keys. "
                     "No duplicate structures, no extra keys, no backticks, no prose."
                 ),
-                llm=llm(os.getenv("GEMINI_API_KEY_5")),
-                tools=tools, verbose=True, allow_delegation=False, step_callback=sc,
+                llm=llm(),
+                tools=tools,
+                verbose=True,
+                allow_delegation=False,
+                step_callback=sc,
             )
 
             compatibility_scorer = Agent(
@@ -554,8 +674,11 @@ def main(org_name: str, principal_company_name: str = ""):
                     "suggests do not proceed — but the auditor will review this threshold. "
                     "Do not call any other tool. Do not modify scores."
                 ),
-                llm=llm(os.getenv("GEMINI_API_KEY_2")),
-                tools=tools, verbose=True, allow_delegation=False, step_callback=sc,
+                llm=llm(),
+                tools=tools,
+                verbose=True,
+                allow_delegation=False,
+                step_callback=sc,
             )
 
             auditor_agent = Agent(
@@ -566,7 +689,7 @@ def main(org_name: str, principal_company_name: str = ""):
                     "catching cases where a dimension is over- or under-weighted given the "
                     "actual strategic context, and returning a refined, defensible final score."
                 ),
-                llm=llm(os.getenv("GEMINI_API_KEY_3")),
+                llm=llm(),
                 backstory=(
                     "You are a senior B2B deal governance officer with deep experience in "
                     "enterprise sales qualification. Your role exists because quantitative scoring "
@@ -588,7 +711,10 @@ def main(org_name: str, principal_company_name: str = ""):
                     "no reinterpretation. The AgentResponse you return becomes the final "
                     "reviewed score that the reporting agent uses to make the business case."
                 ),
-                tools=[autogen_tool], verbose=True, allow_delegation=False, step_callback=sc,
+                tools=[autogen_tool],
+                verbose=True,
+                allow_delegation=False,
+                step_callback=sc,
             )
 
             reporting_agent = Agent(
@@ -599,7 +725,7 @@ def main(org_name: str, principal_company_name: str = ""):
                     "a clear verdict, an honest assessment of fit and misfit, and actionable "
                     "intelligence for the conversation with the client."
                 ),
-                llm=llm(os.getenv("GEMINI_API_KEY_4")),
+                llm=llm(),
                 backstory=(
                     "You are a senior B2B intelligence report writer who has written hundreds of "
                     "enterprise sales qualification reports. You know that a report is only as "
@@ -636,7 +762,9 @@ def main(org_name: str, principal_company_name: str = ""):
                     "Output ONE valid Python dict with exactly "
                     "the 12 required keys. No backticks. START WITH { END WITH }"
                 ),
-                verbose=True, allow_delegation=False, step_callback=sc,
+                verbose=True,
+                allow_delegation=False,
+                step_callback=sc,
             )
 
             outreach_agent = Agent(
@@ -647,7 +775,7 @@ def main(org_name: str, principal_company_name: str = ""):
                     "for each role — so the sales team has ready-to-send, role-specific outreach "
                     "grounded entirely in the compatibility intelligence report."
                 ),
-                llm=llm(os.getenv("GEMINI_API_KEY_4")),
+                llm=llm(),
                 backstory=(
                     "You are a senior B2B sales strategist with deep experience writing "
                     "enterprise outreach that gets replies. You know that the same message sent "
@@ -676,21 +804,23 @@ def main(org_name: str, principal_company_name: str = ""):
                     '  "generated_at": "<iso_timestamp>",\n'
                     '  "outreach_strategy": "<1-2 sentence framing note for the sales team>",\n'
                     '  "decision_makers": [\n'
-                    '    {\n'
+                    "    {\n"
                     '      "role_title": "<e.g. VP of Supply Chain>",\n'
                     '      "role_rationale": "<why this role is the right entry point>",\n'
                     '      "emails": [\n'
                     '        {"subject": "...", "body": "...", "email_type": "intro", "email_number": 1},\n'
                     '        {"subject": "...", "body": "...", "email_type": "follow_up", "email_number": 2},\n'
                     '        {"subject": "...", "body": "...", "email_type": "soft_close", "email_number": 3}\n'
-                    '      ]\n'
-                    '    },\n'
-                    '    { <second decision maker, same structure> }\n'
-                    '  ]\n'
+                    "      ]\n"
+                    "    },\n"
+                    "    { <second decision maker, same structure> }\n"
+                    "  ]\n"
                     "}\n"
                     "No backticks. No prose outside the JSON. START WITH { END WITH }"
                 ),
-                verbose=True, allow_delegation=False, step_callback=sc,
+                verbose=True,
+                allow_delegation=False,
+                step_callback=sc,
             )
 
             task_company = Task(
@@ -723,7 +853,9 @@ def main(org_name: str, principal_company_name: str = ""):
                     "Valid Python dict strictly matching CompanyContext schema — 8 fields, "
                     "each populated with a precise signal phrase or 'not_available'."
                 ),
-                output_pydantic=CompanyContext, agent=company_agent, callback=_on_company_done,
+                output_pydantic=CompanyContext,
+                agent=company_agent,
+                callback=_on_company_done,
             )
 
             task_client_collect = Task(
@@ -750,7 +882,8 @@ def main(org_name: str, principal_company_name: str = ""):
                     "fetch_target_client_info) and 'news' (unmodified output of "
                     "fetch_target_client_latest_news)."
                 ),
-                agent=target_client_collector, callback=_on_client_collect_done,
+                agent=target_client_collector,
+                callback=_on_client_collect_done,
             )
 
             task_client_synthesize = Task(
@@ -788,14 +921,16 @@ def main(org_name: str, principal_company_name: str = ""):
                     "A single valid JSON object with exactly 6 fields matching ClientContext schema. "
                     "Each field populated with a precise intelligence phrase or 'not_available'."
                 ),
-                output_pydantic=ClientContext, agent=target_client_synthesizer,
-                context=[task_client_collect], callback=_on_client_synth_done,
+                output_pydantic=ClientContext,
+                agent=target_client_synthesizer,
+                context=[task_client_collect],
+                callback=_on_client_synth_done,
             )
 
             task_compatibility = Task(
                 description=(
                     "Compute the B2B compatibility score between the principal company and the "
-                    f"target client.\n\n"
+                    "target client.\n\n"
                     "STEP 1 — Take the CompanyContext output from the Principal Company Analyst "
                     "(available in your context from the previous task).\n"
                     "STEP 2 — Take the ClientContext output from the Client Context Synthesizer "
@@ -822,8 +957,10 @@ def main(org_name: str, principal_company_name: str = ""):
                     "proceed (bool), reasoning_breakdown (dict with per-dimension scores), "
                     "decision_note (str)."
                 ),
-                output_pydantic=CompatibilityResult, agent=compatibility_scorer,
-                context=[task_company, task_client_synthesize], callback=_on_compatibility_done,
+                output_pydantic=CompatibilityResult,
+                agent=compatibility_scorer,
+                context=[task_company, task_client_synthesize],
+                callback=_on_compatibility_done,
             )
 
             task_audit = Task(
@@ -860,7 +997,8 @@ def main(org_name: str, principal_company_name: str = ""):
                     "classification (str: 'proceed' or 'do_not_proceed'), "
                     "adjustment_reason (str), reviewed_dimensions (list of str)."
                 ),
-                output_pydantic=AgentResponse, agent=auditor_agent,
+                output_pydantic=AgentResponse,
+                agent=auditor_agent,
                 context=[task_company, task_client_synthesize, task_compatibility],
                 callback=_on_audit_done,
             )
@@ -869,16 +1007,30 @@ def main(org_name: str, principal_company_name: str = ""):
             _log_stage("Pipeline Initialisation")
             _set_agent("company_analyst")
             _log_stage("Company Context Extraction — Started")
-            _emit("company_analyst", "retrieve_principal_company_context",
-                  "Connecting to MCP server — principal company intelligence retrieval pending",
-                  "tool_start")
+            _emit(
+                "company_analyst",
+                "retrieve_principal_company_context",
+                "Connecting to MCP server — principal company intelligence retrieval pending",
+                "tool_start",
+            )
 
             stage1 = Crew(
-                agents=[company_agent, target_client_collector, target_client_synthesizer,
-                        compatibility_scorer, auditor_agent],
-                tasks=[task_company, task_client_collect, task_client_synthesize,
-                       task_compatibility, task_audit],
-                process=Process.sequential, verbose=True,
+                agents=[
+                    company_agent,
+                    target_client_collector,
+                    target_client_synthesizer,
+                    compatibility_scorer,
+                    auditor_agent,
+                ],
+                tasks=[
+                    task_company,
+                    task_client_collect,
+                    task_client_synthesize,
+                    task_compatibility,
+                    task_audit,
+                ],
+                process=Process.sequential,
+                verbose=True,
             )
             stage1.kickoff()
             _current_stage = "stage1_complete"
@@ -891,8 +1043,12 @@ def main(org_name: str, principal_company_name: str = ""):
             # Stage 2 — reporter already set + "Report Generation — Started" already logged
             # by _on_audit_done. Do NOT log it again here (avoids duplicate timeline entry).
             _current_stage = "stage2_running"
-            _emit("reporter", "reasoning",
-                  "Injecting verified scores — generating FinalCompatibilityReport narrative", "tool_start")
+            _emit(
+                "reporter",
+                "reasoning",
+                "Injecting verified scores — generating FinalCompatibilityReport narrative",
+                "tool_start",
+            )
 
             task_report = Task(
                 description=(
@@ -900,7 +1056,7 @@ def main(org_name: str, principal_company_name: str = ""):
                     "═══ PART 1 — FIXED NUMERIC VALUES (copy exactly, do not recalculate) ═══\n"
                     f"  initial_score           = {_state['initial_score']}\n"
                     f"  reviewed_score          = {_state['reviewed_score']}\n"
-                    f"  reviewed_classification = \"{_state['reviewed_classification']}\"\n"
+                    f'  reviewed_classification = "{_state["reviewed_classification"]}"\n'
                     f"  reviewed_dimensions     = {json.dumps(_state['reviewed_dimensions'])}\n"
                     f"  reasoning_breakdown     = {json.dumps(_state.get('reasoning_breakdown', {}))}\n\n"
                     "These values are pre-verified by the scoring and governance pipeline. "
@@ -961,23 +1117,34 @@ def main(org_name: str, principal_company_name: str = ""):
                     "schema. Numeric fields copied exactly from injected values. Narrative fields "
                     "written as senior B2B analyst intelligence — specific, evidence-backed, actionable."
                 ),
-                output_pydantic=FinalCompatibilityReport, agent=reporting_agent,
+                output_pydantic=FinalCompatibilityReport,
+                agent=reporting_agent,
                 context=[task_company, task_client_synthesize],
             )
 
-            stage2 = Crew(agents=[reporting_agent], tasks=[task_report],
-                          process=Process.sequential, verbose=True)
+            stage2 = Crew(
+                agents=[reporting_agent],
+                tasks=[task_report],
+                process=Process.sequential,
+                verbose=True,
+            )
             result = stage2.kickoff()
 
             if result.pydantic and not result.pydantic.reasoning_breakdown:
                 result.pydantic.reasoning_breakdown = _state.get("reasoning_breakdown", {})
 
-            _emit("reporter", "reasoning",
-                  "FinalCompatibilityReport complete — narrative + verdict fields generated", "milestone")
+            _emit(
+                "reporter",
+                "reasoning",
+                "FinalCompatibilityReport complete — narrative + verdict fields generated",
+                "milestone",
+            )
             _log_stage("Report Generation — Complete")
             _current_stage = "stage2_complete"
 
-            with open(os.path.join(BASE_DIR, f"report_{org_name}.json"), "w", encoding="utf-8") as f:
+            with open(
+                os.path.join(BASE_DIR, f"report_{org_name}.json"), "w", encoding="utf-8"
+            ) as f:
                 f.write(result.pydantic.model_dump_json(indent=2))
 
             # ── Stage 3 — Outreach drafting (only for qualified leads) ────────
@@ -986,8 +1153,12 @@ def main(org_name: str, principal_company_name: str = ""):
                 _current_stage = "stage3_running"
                 _set_agent("outreach_strategist")
                 _log_stage("Outreach Drafting — Started")
-                _emit("outreach_strategist", "outreach_generation",
-                      f"Drafting personalised 3-email outreach sequence for '{org_name}'", "tool_start")
+                _emit(
+                    "outreach_strategist",
+                    "outreach_generation",
+                    f"Drafting personalised 3-email outreach sequence for '{org_name}'",
+                    "tool_start",
+                )
 
                 task_outreach = Task(
                     description=(
@@ -1042,8 +1213,10 @@ def main(org_name: str, principal_company_name: str = ""):
                 )
 
                 stage3 = Crew(
-                    agents=[outreach_agent], tasks=[task_outreach],
-                    process=Process.sequential, verbose=True,
+                    agents=[outreach_agent],
+                    tasks=[task_outreach],
+                    process=Process.sequential,
+                    verbose=True,
                 )
                 outreach_crew_result = stage3.kickoff()
 
@@ -1053,51 +1226,75 @@ def main(org_name: str, principal_company_name: str = ""):
                         outreach_report: OutreachReport = outreach_crew_result.pydantic
                         outreach_result_json = outreach_report.model_dump()
                     else:
-                        raw_outreach = getattr(outreach_crew_result, "raw", str(outreach_crew_result))
+                        raw_outreach = getattr(
+                            outreach_crew_result, "raw", str(outreach_crew_result)
+                        )
                         start = raw_outreach.find("{")
-                        end   = raw_outreach.rfind("}") + 1
+                        end = raw_outreach.rfind("}") + 1
                         parsed = json.loads(raw_outreach[start:end]) if start != -1 else None
                         # Validate against schema
                         outreach_report = OutreachReport(**parsed) if parsed else None
-                        outreach_result_json = outreach_report.model_dump() if outreach_report else None
+                        outreach_result_json = (
+                            outreach_report.model_dump() if outreach_report else None
+                        )
                 except Exception as ex:
                     log_error("outreach_parse", "outreach_strategist", ex, {"org_name": org_name})
                     outreach_result_json = None
 
-                outreach_payload = outreach_result_json if outreach_result_json else {
-                    "org_name":              org_name,
-                    "principal_company_name": principal_company_name,
-                    "generated_at":          _now_utc(),
-                    "decision_makers":       [],
-                    "outreach_strategy":     "Outreach report could not be parsed — retry the pipeline.",
-                }
+                outreach_payload = (
+                    outreach_result_json
+                    if outreach_result_json
+                    else {
+                        "org_name": org_name,
+                        "principal_company_name": principal_company_name,
+                        "generated_at": _now_utc(),
+                        "decision_makers": [],
+                        "outreach_strategy": "Outreach report could not be parsed — retry the pipeline.",
+                    }
+                )
                 # Always stamp a note so the UI can surface it
                 outreach_payload["_note"] = (
                     "DRAFT — Review and personalise all emails before sending. "
                     "All claims are grounded in the compatibility intelligence report."
                 )
-                with open(os.path.join(BASE_DIR, f"outreach_{org_name}.json"), "w", encoding="utf-8") as f:
+                with open(
+                    os.path.join(BASE_DIR, f"outreach_{org_name}.json"), "w", encoding="utf-8"
+                ) as f:
                     json.dump(outreach_payload, f, indent=2)
 
-                _emit("outreach_strategist", "outreach_generation",
-                      "Outreach sequence saved — available via /api/outreach endpoint", "milestone")
+                _emit(
+                    "outreach_strategist",
+                    "outreach_generation",
+                    "Outreach sequence saved — available via /api/outreach endpoint",
+                    "milestone",
+                )
                 _current_stage = "stage3_complete"
 
             else:
                 # Lead did not qualify — log skip, no outreach drafted
                 _log_stage("Outreach Drafting — Skipped (lead did not qualify)")
-                _emit("outreach_strategist", "outreach_generation",
-                      f"Outreach skipped — '{org_name}' classified as do_not_proceed", "milestone")
+                _emit(
+                    "outreach_strategist",
+                    "outreach_generation",
+                    f"Outreach skipped — '{org_name}' classified as do_not_proceed",
+                    "milestone",
+                )
                 outreach_result_json = None
 
             _current_stage = "zoho_push"
-            _emit("reporter", "push_lead_to_zoho",
-                  f"Initiating CRM lead registration for '{org_name}'", "tool_start")
+            _emit(
+                "reporter",
+                "push_lead_to_zoho",
+                f"Initiating CRM lead registration for '{org_name}'",
+                "tool_start",
+            )
             _log_stage("CRM Lead Push — Started")
 
             zoho_result = push_lead_to_zoho(
-                org_name=org_name, report=result.pydantic,
-                score=_state["reviewed_score"], classification=_state["reviewed_classification"],
+                org_name=org_name,
+                report=result.pydantic,
+                score=_state["reviewed_score"],
+                classification=_state["reviewed_classification"],
             )
             with open(os.path.join(BASE_DIR, f"zoho_{org_name}.json"), "w", encoding="utf-8") as f:
                 json.dump(zoho_result, f, indent=2)
@@ -1106,8 +1303,12 @@ def main(org_name: str, principal_company_name: str = ""):
             if resolved:
                 print(f"[pipeline] {resolved} prior errors marked recovered for '{org_name}'.")
 
-            pipeline_output = _build_pipeline_output(org_name, result.pydantic, _state, zoho_result, outreach_result_json)
-            with open(os.path.join(BASE_DIR, f"pipeline_{org_name}.json"), "w", encoding="utf-8") as f:
+            pipeline_output = _build_pipeline_output(
+                org_name, result.pydantic, _state, zoho_result, outreach_result_json
+            )
+            with open(
+                os.path.join(BASE_DIR, f"pipeline_{org_name}.json"), "w", encoding="utf-8"
+            ) as f:
                 json.dump(pipeline_output, f, indent=2)
 
             _log_stage("Pipeline — Complete")
@@ -1116,7 +1317,9 @@ def main(org_name: str, principal_company_name: str = ""):
     except Exception as e:
         log_error(_current_stage, "pipeline", e, {"org_name": org_name})
         partial = build_partial_report(org_name, _state, e, _current_stage)
-        with open(os.path.join(BASE_DIR, f"partial_report_{org_name}.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(BASE_DIR, f"partial_report_{org_name}.json"), "w", encoding="utf-8"
+        ) as f:
             json.dump(partial, f, indent=2)
         return partial
 

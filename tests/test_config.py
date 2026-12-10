@@ -1,0 +1,46 @@
+import pytest
+
+import config
+
+
+def test_gemini_model_read_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test-lite")
+    assert config.gemini_model() == "gemini-test-lite"
+
+
+def test_gemini_model_missing_raises_clear_error(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    with pytest.raises(config.ConfigError, match="GEMINI_MODEL"):
+        config.gemini_model()
+
+
+def test_gemini_api_key_missing_raises_without_leaking(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(config.ConfigError, match="GEMINI_API_KEY"):
+        config.gemini_api_key()
+
+
+def test_gemini_api_key_read_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-not-a-real-key")
+    assert config.gemini_api_key() == "dummy-not-a-real-key"
+
+
+def test_env_example_lists_every_name_the_code_reads():
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    example = (root / ".env.example").read_text(encoding="utf-8")
+    declared = set(re.findall(r"^([A-Z][A-Z0-9_]+)=", example, flags=re.M))
+    read = set()
+    for path in (
+        list(root.glob("*.py"))
+        + list((root / "rag").glob("*.py"))
+        + list((root / "edge").rglob("*.py"))
+    ):
+        text = path.read_text(encoding="utf-8")
+        read |= set(re.findall(r"getenv\(\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
+        read |= set(re.findall(r"environ(?:\.get)?[\[(]\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
+    missing = read - declared
+    assert not missing, f".env.example is missing: {sorted(missing)}"
+    assert "NEWS_API_KEY" not in declared and "NEWSAPI_KEY" not in declared

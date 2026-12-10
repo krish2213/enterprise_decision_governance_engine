@@ -170,10 +170,12 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 
 | Service | Used For | Where to Get | Notes |
 |---|---|---|---|
-| Google Gemini (×6) | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key per agent to avoid rate-limit collisions |
-| Serper API | Web search & factual data | [serper.dev](https://serper.dev/) | `fetch_target_client_info` tool |
-| NewsAPI.org | News signal acquisition | [newsapi.org](https://newsapi.org/) | Free tier: 7 articles/day |
-| Zoho CRM | Lead push & management | [Zoho Dev Console](https://www.zoho.com/crm/developer/docs/v7/oauth-overview.html) | OAuth 2.0 credentials required |
+| Google Gemini | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key (`GEMINI_API_KEY`) and a model name (`GEMINI_MODEL`). Free-tier limits are per project. Send only synthetic or public data. |
+| Serper API | Web search (news adapter planned) | [serper.dev](https://serper.dev/) | 2,500 one-time free credits |
+| Groq (legacy) | AutoGen reviewer in the current review step | — | Scheduled for removal in Phase 5 |
+| Zoho CRM | Lead push (local only) | [Zoho Dev Console](https://www.zoho.com/crm/developer/docs/v7/oauth-overview.html) | OAuth 2.0 credentials required |
+
+NewsAPI is no longer used (its free plan is development-only).
 
 ---
 
@@ -198,7 +200,11 @@ source venv/bin/activate
 venv\Scripts\activate
 
 pip install -r requirements.txt
+# for tests and lint:
+pip install -r requirements-dev.txt
 ```
+
+Run the offline tests with `pytest -q` and lint with `ruff check . && ruff format --check .`.
 
 ### 3 — Frontend Setup
 
@@ -213,36 +219,7 @@ cd ..
 
 ## Environment Configuration
 
-Create a `.env` file in the project root:
-
-```env
-# Google Gemini — 6 keys, one per agent
-GEMINI_API_KEY_1=your_key_here
-GEMINI_API_KEY_2=your_key_here
-GEMINI_API_KEY_3=your_key_here
-GEMINI_API_KEY_4=your_key_here
-GEMINI_API_KEY_5=your_key_here
-GEMINI_API_KEY_6=your_key_here
-
-# Web intelligence
-SERPER_API_KEY=your_key_here
-NEWS_API_KEY=your_key_here
-
-# Zoho CRM (OAuth 2.0)
-ZOHO_CLIENT_ID=your_client_id
-ZOHO_CLIENT_SECRET=your_client_secret
-ZOHO_REFRESH_TOKEN=your_refresh_token
-ZOHO_BASE_URL=https://www.zohoapis.in/crm/v2
-ZOHO_API_DOMAIN=zoho.in
-
-# Flask (optional)
-FLASK_ENV=production
-FLASK_PORT=5000
-
-# RAG (optional)
-EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
-VECTOR_STORE_PATH=./rag/vector_store
-```
+Copy `.env.example` to `.env` and fill it in. `.env.example` lists exactly the names the code reads (a unit test checks this). Never commit `.env`.
 
 > **Zoho regions:** use `.in` / `zohoapis.in` for India, `.eu` / `zohoapis.eu` for EU, `.com` / `zohoapis.com` for US.
 

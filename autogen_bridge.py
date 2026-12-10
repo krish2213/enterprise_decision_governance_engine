@@ -1,18 +1,20 @@
-import os
-import json
-from typing import Dict, Any, Type, List
-from pydantic import BaseModel, Field
 import asyncio
-from crewai.tools import BaseTool
-from autogen_core.models import ModelInfo
+import json
+import os
+from typing import Any, Dict, List, Type
+
 from autogen_agentchat.agents import AssistantAgent
-from autogen_agentchat.teams import RoundRobinGroupChat
 from autogen_agentchat.conditions import MaxMessageTermination
+from autogen_agentchat.teams import RoundRobinGroupChat
+from autogen_core.models import ModelInfo
 from autogen_ext.models.openai import OpenAIChatCompletionClient
+from crewai.tools import BaseTool
+from pydantic import BaseModel
+
 from model_schemas import AgentResponse
 
-
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
 
 def extract_json_block(text: str):
     """Extract JSON from text, stripping markdown fences if present."""
@@ -31,7 +33,7 @@ def extract_json_block(text: str):
     if start == -1 or end == -1 or end <= start:
         return None
     try:
-        return json.loads(text[start:end + 1])
+        return json.loads(text[start : end + 1])
     except json.JSONDecodeError:
         return None
 
@@ -122,6 +124,7 @@ def apply_deterministic_rescore(
 
 # ── Pydantic input schema ─────────────────────────────────────────────────────
 
+
 class AutoGenReviewInput(BaseModel):
     company_context: Dict[str, Any]
     client_context: Dict[str, Any]
@@ -129,6 +132,7 @@ class AutoGenReviewInput(BaseModel):
 
 
 # ── Main tool ─────────────────────────────────────────────────────────────────
+
 
 class CompatibilityDebateEngine(BaseTool):
     name: str = "CompatibilityDebateEngine"
@@ -143,10 +147,11 @@ class CompatibilityDebateEngine(BaseTool):
             loop = asyncio.get_event_loop()
             if loop.is_running():
                 import concurrent.futures
+
                 with concurrent.futures.ThreadPoolExecutor() as pool:
                     future = pool.submit(
                         asyncio.run,
-                        self._run_autogen_logic(company_context, client_context, score_json)
+                        self._run_autogen_logic(company_context, client_context, score_json),
                     )
                     return future.result()
             else:
@@ -154,15 +159,13 @@ class CompatibilityDebateEngine(BaseTool):
                     self._run_autogen_logic(company_context, client_context, score_json)
                 )
         except RuntimeError:
-            return asyncio.run(
-                self._run_autogen_logic(company_context, client_context, score_json)
-            )
+            return asyncio.run(self._run_autogen_logic(company_context, client_context, score_json))
 
     async def _run_autogen_logic(self, company_ctx, client_ctx, score_state):
 
         # ── Slim inputs ───────────────────────────────────────────────────────
         slim_company = _slim_context(company_ctx)
-        slim_client  = _slim_context(client_ctx)
+        slim_client = _slim_context(client_ctx)
 
         base_score = score_state.get("score", score_state.get("final_score", 0.0))
 
@@ -174,10 +177,10 @@ class CompatibilityDebateEngine(BaseTool):
         breakdown = _normalise_breakdown(raw_breakdown)
 
         slim_score = {
-            "score":               base_score,
-            "proceed":             score_state.get("proceed", False),
-            "reasoning_breakdown": breakdown,   # flat floats — safe for reviewer & arithmetic
-            "decision_note":       score_state.get("decision_note", ""),
+            "score": base_score,
+            "proceed": score_state.get("proceed", False),
+            "reasoning_breakdown": breakdown,  # flat floats — safe for reviewer & arithmetic
+            "decision_note": score_state.get("decision_note", ""),
         }
 
         # ── Model client ──────────────────────────────────────────────────────
@@ -203,7 +206,6 @@ class CompatibilityDebateEngine(BaseTool):
                 "You are a senior B2B deal governance analyst. Your role is to identify if the "
                 "compatibility score is wrong in a way that changes the commercial decision.\n\n"
                 "Accuracy and Neutrality. Do not hunt for 'wins' or 'risks'—identify gaps.\n\n"
-
                 "AVAILABLE DIMENSIONS (Max Weights):\n"
                 "- target_priority_demands (0.4)\n"
                 "- target_size_fit (0.2)\n"
@@ -211,7 +213,6 @@ class CompatibilityDebateEngine(BaseTool):
                 "- target_regulatory_constraints (0.1)\n"
                 "- target_risk_profile (0.1)\n"
                 "- target_long_term_potential (0.1)\n\n"
-
                 "RULES:\n"
                 "1. ONLY flag a dimension if the context contains clear evidence of a mismatch.\n"
                 "2. If the score is already accurate, return an empty findings list.\n"
@@ -222,8 +223,7 @@ class CompatibilityDebateEngine(BaseTool):
                 "   client given 0.0 fit or a poor match given maximum fit score), flag all relevant dimensions to correct the oversight.\n"
                 "6. Write ONE sentence explaining the commercial reason to the sales lead. Be direct.\n"
                 "7. Never mention internal weights or arithmetic.\n\n"
-
-                "OUTPUT JSON ONLY: { \"findings\": [ { \"dimension\": \"...\", \"direction\": \"...\", \"reasoning\": \"...\" } ] }"
+                'OUTPUT JSON ONLY: { "findings": [ { "dimension": "...", "direction": "...", "reasoning": "..." } ] }'
             ),
         )
 
@@ -246,12 +246,11 @@ class CompatibilityDebateEngine(BaseTool):
         )
 
         # ── Collect reviewer findings ─────────────────────────────────────────
-        reviewer_findings: List[tuple] = []   # (dim, direction, reasoning)
-        seen_finding_keys: set = set()         # (dim, direction) — dedup guard
+        reviewer_findings: List[tuple] = []  # (dim, direction, reasoning)
+        seen_finding_keys: set = set()  # (dim, direction) — dedup guard
 
         try:
             async for result in team.run_stream(task=task_prompt):
-
                 # Branch 1: TaskResult with .messages list
                 if hasattr(result, "messages") and result.messages:
                     for msg in result.messages:
@@ -263,7 +262,7 @@ class CompatibilityDebateEngine(BaseTool):
                             continue
                         if "findings" in parsed:
                             for f in parsed["findings"]:
-                                dim       = f.get("dimension", "").strip()
+                                dim = f.get("dimension", "").strip()
                                 direction = f.get("direction", "").strip()
                                 reasoning = f.get("reasoning", "").strip()
                                 key = (dim, direction)
@@ -279,7 +278,7 @@ class CompatibilityDebateEngine(BaseTool):
                         continue
                     if "findings" in parsed:
                         for f in parsed["findings"]:
-                            dim       = f.get("dimension", "").strip()
+                            dim = f.get("dimension", "").strip()
                             direction = f.get("direction", "").strip()
                             reasoning = f.get("reasoning", "").strip()
                             key = (dim, direction)
@@ -288,7 +287,8 @@ class CompatibilityDebateEngine(BaseTool):
                                 reviewer_findings.append((dim, direction, reasoning))
 
         except Exception as e:
-            from error_handler import log_error, is_rate_limit_error
+            from error_handler import is_rate_limit_error, log_error
+
             log_error("autogen_debate", "CompatibilityDebateEngine", e)
             if is_rate_limit_error(e):
                 raise
@@ -297,12 +297,12 @@ class CompatibilityDebateEngine(BaseTool):
         # ── Deterministic rescoring (Python, not LLM) ─────────────────────────
         # Pass the already-normalised flat breakdown so sum() never touches dicts.
         if reviewer_findings:
-            rescored       = apply_deterministic_rescore(breakdown, reviewer_findings)
+            rescored = apply_deterministic_rescore(breakdown, reviewer_findings)
             reviewed_score = rescored["score"]
-            reviewed_dims  = rescored["reviewed_dimensions"]
+            reviewed_dims = rescored["reviewed_dimensions"]
         else:
             reviewed_score = base_score
-            reviewed_dims  = []
+            reviewed_dims = []
 
         delta = round(reviewed_score - base_score, 3)
 
@@ -311,7 +311,7 @@ class CompatibilityDebateEngine(BaseTool):
             parts = []
             for dim, direction, reasoning in reviewer_findings:
                 dim_label = dim.replace("target_", "").replace("_", " ").title()
-                dir_word  = "upward" if direction == "increase" else "downward"
+                dir_word = "upward" if direction == "increase" else "downward"
                 parts.append(f"{dim_label} adjusted {dir_word}: {reasoning}")
 
             if abs(delta) > 0.02:
@@ -335,14 +335,14 @@ class CompatibilityDebateEngine(BaseTool):
         # ── Classification ────────────────────────────────────────────────────
         classification = "proceed" if reviewed_score >= 0.6 else "do_not_proceed"
 
-        print(f"\n{'='*50}")
-        print(f"✓ Governance Review Complete")
+        print(f"\n{'=' * 50}")
+        print("✓ Governance Review Complete")
         print(f"  Base Score:     {base_score}")
         print(f"  Reviewed Score: {reviewed_score}  (delta: {delta:+.3f})")
         print(f"  Assessment:     {classification}")
         print(f"  Dims Reviewed:  {', '.join(sorted(reviewed_dims)) if reviewed_dims else 'None'}")
         print(f"\n  Reasoning:\n  {adjustment_reason}")
-        print(f"{'='*50}\n")
+        print(f"{'=' * 50}\n")
 
         return AgentResponse(
             base_score=base_score,
