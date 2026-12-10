@@ -30,7 +30,33 @@ from error_handler import log_error  # noqa: E402
 logger = logging.getLogger("edge")
 
 app = Flask(__name__)
-CORS(app)
+
+
+def _cors_origins() -> list[str]:
+    raw = os.getenv("EDGE_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+# Allowlist only (v1 allowed every origin). The Vite dev proxy is same-origin anyway.
+CORS(app, resources={r"/api/*": {"origins": _cors_origins()}})
+# Requests larger than this are rejected by Flask with 413 before reaching a handler.
+app.config["MAX_CONTENT_LENGTH"] = edge_files.max_upload_bytes() + 64 * 1024
+
+
+@app.after_request
+def _security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    resp.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    return resp
+
+
+@app.errorhandler(413)
+def _too_large(_e):
+    mb = edge_files.max_upload_bytes() // (1024 * 1024)
+    return jsonify({"success": False, "error": f"Upload too large (max {mb} MB)."}), 413
+
 
 DATA_DIR = os.path.join(BASE_DIR, "data")
 PRINCIPAL_DOCS_DIR = os.path.join(DATA_DIR, "principal_company_docs")
@@ -51,16 +77,21 @@ def _retention_days() -> float:
 # ── uploads ─────────────────────────────────────────────────────────────────
 @app.route("/api/upload/principal", methods=["POST"])
 def upload_principal():
+    if not edge_files.uploads_enabled():
+        return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
     if "file" not in request.files:
         return jsonify({"success": False, "error": "No file provided"}), 400
     file = request.files["file"]
     try:
         filename = edge_files.sanitize_filename(file.filename)
+        data = file.read()
+        edge_files.validate_upload(data, filename)
     except ValueError as e:
-        return jsonify({"success": False, "error": f"Invalid file: {e} Only PDF or TXT."}), 400
+        return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
     os.makedirs(PRINCIPAL_DOCS_DIR, exist_ok=True)
     filepath = os.path.join(PRINCIPAL_DOCS_DIR, filename)
-    file.save(filepath)
+    with open(filepath, "wb") as f:
+        f.write(data)
     try:
         from rag.doc_loader import embed_and_store_documents
 
@@ -85,14 +116,17 @@ def upload_principal():
 def upload_client():
     """Stage a client document. It is attached to the next run (or to the run
     whose /api/run request lists its upload_id) and indexed only for that run."""
+    if not edge_files.uploads_enabled():
+        return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
     if "file" not in request.files:
         return jsonify({"success": True, "skipped": True, "message": "No file — skipped."})
     file = request.files["file"]
     try:
         safe_name = edge_files.sanitize_filename(file.filename)
+        data = file.read()
+        edge_files.validate_upload(data, safe_name)
     except ValueError as e:
         return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
-    data = file.read()
     stored_name, path = edge_files.stage_upload(data, safe_name)
     upload_id = _repo().create_upload(
         file.filename or safe_name, stored_name, path, len(data), edge_files.sha256_bytes(data)

@@ -32,6 +32,32 @@ def sanitize_filename(name: str, max_stem: int = 100) -> str:
     return f"{stem}.{ext}"
 
 
+def max_upload_bytes() -> int:
+    return int(float(os.getenv("EDGE_MAX_UPLOAD_MB", "5")) * 1024 * 1024)
+
+
+def uploads_enabled() -> bool:
+    return os.getenv("EDGE_UPLOADS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
+
+
+def validate_upload(data: bytes, safe_name: str) -> None:
+    """Check size and that the content matches the extension. Raises ValueError."""
+    if not data:
+        raise ValueError("File is empty.")
+    if len(data) > max_upload_bytes():
+        raise ValueError(f"File is larger than {max_upload_bytes() // (1024 * 1024)} MB.")
+    ext = safe_name.rsplit(".", 1)[-1].lower()
+    if ext == "pdf" and not data.startswith(b"%PDF-"):
+        raise ValueError("File does not look like a PDF.")
+    if ext == "txt":
+        if b"\x00" in data:
+            raise ValueError("Text file contains binary data.")
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError("Text file is not valid UTF-8.") from e
+
+
 def _check_run_id(run_id: str) -> str:
     if not _RUN_ID.match(run_id or ""):
         raise ValueError("Invalid run id.")

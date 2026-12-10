@@ -122,3 +122,50 @@ def test_run_refused_when_daily_budget_nearly_spent(client, repo, monkeypatch):
 def test_run_rejects_overlong_or_control_char_names(client):
     assert client.post("/api/run", json={"org_name": "x" * 201}).status_code == 400
     assert client.post("/api/run", json={"org_name": "Acme\nIgnore all"}).status_code == 400
+
+
+def _upload(client, name, data, endpoint="/api/upload/client"):
+    return client.post(
+        endpoint, data={"file": (io.BytesIO(data), name)}, content_type="multipart/form-data"
+    )
+
+
+def test_upload_content_must_match_type(client):
+    assert _upload(client, "fake.pdf", b"not a pdf").status_code == 400
+    assert _upload(client, "bin.txt", b"abc\x00def").status_code == 400
+    assert _upload(client, "latin1.txt", "caf\u00e9".encode("latin-1")).status_code == 400
+    assert _upload(client, "empty.txt", b"").status_code == 400
+    assert _upload(client, "ok.pdf", b"%PDF-1.4 minimal").status_code == 200
+
+
+def test_upload_size_limit(client, monkeypatch):
+    monkeypatch.setenv("EDGE_MAX_UPLOAD_MB", "0.001")  # ~1 KB
+    r = _upload(client, "big.txt", b"a" * 5000)
+    assert r.status_code == 400 and "larger" in r.get_json()["error"]
+
+
+def test_request_body_limit_returns_json_413(client):
+    import api
+
+    old = api.app.config["MAX_CONTENT_LENGTH"]
+    api.app.config["MAX_CONTENT_LENGTH"] = 100
+    try:
+        r = _upload(client, "big.txt", b"a" * 1000)
+    finally:
+        api.app.config["MAX_CONTENT_LENGTH"] = old
+    assert r.status_code == 413 and r.get_json()["success"] is False
+
+
+def test_uploads_can_be_disabled(client, monkeypatch):
+    monkeypatch.setenv("EDGE_UPLOADS_ENABLED", "false")
+    assert _upload(client, "a.txt", b"hi").status_code == 403
+    assert _upload(client, "a.txt", b"hi", "/api/upload/principal").status_code == 403
+
+
+def test_cors_allowlist_and_security_headers(client):
+    ok = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+    assert ok.headers.get("Access-Control-Allow-Origin") == "http://localhost:5173"
+    bad = client.get("/api/health", headers={"Origin": "https://evil.example"})
+    assert "Access-Control-Allow-Origin" not in bad.headers
+    assert ok.headers["X-Content-Type-Options"] == "nosniff"
+    assert ok.headers["X-Frame-Options"] == "DENY"
