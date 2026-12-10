@@ -41,6 +41,14 @@ def test_env_example_lists_every_name_the_code_reads():
         text = path.read_text(encoding="utf-8")
         read |= set(re.findall(r"getenv\(\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
         read |= set(re.findall(r"environ(?:\.get)?[\[(]\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
-    missing = read - declared
+    # Set by the pipeline for its own tool subprocess, or test/runtime switches.
+    internal = {
+        "EDGE_RUN_ID",
+        "EDGE_CLIENT_VECTOR_DIR",
+        "EDGE_CLIENT_COLLECTION",
+        "HF_HUB_OFFLINE",
+        "TRANSFORMERS_OFFLINE",
+    }
+    missing = read - declared - internal
     assert not missing, f".env.example is missing: {sorted(missing)}"
     assert "NEWS_API_KEY" not in declared and "NEWSAPI_KEY" not in declared

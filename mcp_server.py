@@ -3,33 +3,25 @@ import os
 import numpy as np
 import requests
 from dotenv import load_dotenv
-from langchain_huggingface.embeddings import HuggingFaceEmbeddings
 from mcp.server.fastmcp import FastMCP
 from sklearn.metrics.pairwise import cosine_similarity
 
+from edge.embeddings import get_embedder
+from edge.scoring import combine_dimensions, is_missing
 from error_handler import log_error
 from rag.doc_retriever import retrieve_client_context, retrieve_context
 
 load_dotenv()
 
 mcp = FastMCP("sales_agent")
-# import sys
-# print("[mcp_server] Ready.", file=sys.stderr, flush=True)
-
-embedding_model = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
 
 
 # ── Embedding helper ───────────────────────────────────────────────────────────
 
 
 def get_embedding(text):
-    if not text or text == "not_available":
-        return np.zeros(384)
-    try:
-        return np.array(embedding_model.embed_query(str(text))).reshape(1, -1)
-    except Exception as e:
-        log_error("embedding", "get_embedding", e, {"text_preview": str(text)[:100]})
-        return np.zeros(384)
+    """Embed one text. Raises on failure; callers decide how to surface it."""
+    return np.array(get_embedder().embed_query(str(text))).reshape(1, -1)
 
 
 # ── Tool: Retrieve principal company context from RAG ─────────────────────────
@@ -184,81 +176,50 @@ def calculate_relevance_score(company_context_json: dict, client_context_json: d
         {score, proceed, reasoning_breakdown, decision_note}
     """
     try:
-        comp = company_context_json
-        cli = client_context_json
-        total_score = 0
-        total_weight = 0
-        breakdown = {}
-
-        mapping = {
-            "target_priority_demands": {
-                "source": ["principal_problem_domain", "principal_company_services"],
-                "weight": 0.4,
-            },
-            "target_size_fit": {
-                "source": ["minimum_engagement_size", "operational_scale_capacity"],
-                "weight": 0.2,
-            },
-            "target_financial_stability": {
-                "source": ["financial_stability_indicator"],
-                "weight": 0.1,
-            },
-            "target_regulatory_constraints": {"source": ["regulatory_exposure"], "weight": 0.1},
-            "target_risk_profile": {"source": ["risk_tolerance_profile"], "weight": 0.1},
-            "target_long_term_potential": {"source": ["long_term_positioning"], "weight": 0.1},
-        }
-
-        for target_key, config in mapping.items():
+        comp = company_context_json or {}
+        cli = client_context_json or {}
+        sims: dict = {}
+        errors: dict = {}
+        for target_key, config in _DIMENSION_SOURCES.items():
+            target_text = cli.get(target_key)
+            sources = [comp.get(k) for k in config]
+            present = [str(t) for t in sources if not is_missing(t)]
+            if is_missing(target_text) or not present:
+                sims[target_key] = None  # insufficient_evidence, never a placeholder value
+                continue
             try:
-                target_text = cli.get(target_key, "")
-                source_texts = [str(comp.get(k, "")) for k in config["source"]]
-                source_combined = ". ".join(source_texts)
-
+                vec_source = get_embedding(". ".join(present))
                 vec_target = get_embedding(target_text)
-                vec_source = get_embedding(source_combined)
-
-                if np.all(vec_target == 0) or np.all(vec_source == 0):
-                    sim = 0.30
-                else:
-                    sim = cosine_similarity(vec_source, vec_target)[0][0]
-
-                w = config["weight"]
-                total_score += sim * w
-                total_weight += w
-
-                breakdown[target_key] = {
-                    "cosine_similarity": round(float(sim), 4),
-                    "weight": w,
-                    "weighted_score": round(float(sim * w), 4),
-                    "company_fields_used": config["source"],
-                }
+                sims[target_key] = float(cosine_similarity(vec_source, vec_target)[0][0])
             except Exception as e:
                 log_error("scoring", f"dimension_{target_key}", e)
-                breakdown[target_key] = {
-                    "cosine_similarity": 0.0,
-                    "weight": config["weight"],
-                    "weighted_score": 0.0,
-                    "company_fields_used": config["source"],
-                }
+                sims[target_key] = None
+                errors[target_key] = f"{type(e).__name__}: {e}"
 
-        final_score = total_score / total_weight if total_weight > 0 else 0.0
-        proceed = final_score >= 0.60
-
-        return {
-            "score": round(float(final_score), 3),
-            "proceed": proceed,
-            "reasoning_breakdown": breakdown,
-            "decision_note": "Proceed" if proceed else "Do not proceed",
-        }
+        result = combine_dimensions(sims, errors=errors)
+        for key, entry in result["reasoning_breakdown"].items():
+            entry["company_fields_used"] = _DIMENSION_SOURCES[key]
+        return result
 
     except Exception as e:
         log_error("scoring", "calculate_relevance_score", e)
         return {
-            "score": 0.0,
+            "score": None,
             "proceed": False,
+            "status": "failed",
             "reasoning_breakdown": {},
-            "decision_note": "Scoring failed — defaulting to do not proceed",
+            "decision_note": f"Scoring failed: {type(e).__name__}: {e}",
         }
+
+
+_DIMENSION_SOURCES = {
+    "target_priority_demands": ["principal_problem_domain", "principal_company_services"],
+    "target_size_fit": ["minimum_engagement_size", "operational_scale_capacity"],
+    "target_financial_stability": ["financial_stability_indicator"],
+    "target_regulatory_constraints": ["regulatory_exposure"],
+    "target_risk_profile": ["risk_tolerance_profile"],
+    "target_long_term_potential": ["long_term_positioning"],
+}
 
 
 if __name__ == "__main__":

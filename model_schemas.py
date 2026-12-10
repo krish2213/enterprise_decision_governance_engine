@@ -1,4 +1,4 @@
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
@@ -24,10 +24,15 @@ class ClientContext(BaseModel):
 
 
 class CompatibilityResult(BaseModel):
-    score: float
+    # score is None when no dimension had usable evidence.
+    score: Optional[float] = None
     proceed: bool
     reasoning_breakdown: Dict[str, Any]
     decision_note: str
+    status: str = "scored"  # "scored" | "insufficient_evidence" | "failed"
+    coverage: Optional[float] = None
+    insufficient_dimensions: list[str] = Field(default_factory=list)
+    failed_dimensions: list[str] = Field(default_factory=list)
 
 
 class FinalCompatibilityReport(BaseModel):
@@ -47,11 +52,14 @@ class FinalCompatibilityReport(BaseModel):
 
 
 class AgentResponse(BaseModel):
-    base_score: float
-    reviewed_score: float
+    base_score: Optional[float] = None
+    reviewed_score: Optional[float] = None
+    # "proceed" | "do_not_proceed" | "insufficient_evidence" | "review_failed"
     classification: str
     adjustment_reason: str
     reviewed_dimensions: list[str] = Field(default_factory=list)
+    review_status: str = "completed"  # "completed" | "failed"
+    review_error: Optional[str] = None
 
 
 class OutreachEmail(BaseModel):

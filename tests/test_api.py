@@ -1,0 +1,105 @@
+import io
+
+import pytest
+
+
+@pytest.fixture
+def client(repo, monkeypatch, tmp_path):
+    import api
+
+    monkeypatch.setenv("EDGE_DATA_DIR", str(tmp_path))
+    started = []
+    monkeypatch.setattr(api, "_start_thread", lambda *a: started.append(a))
+    api.app.config["EDGE_REPO"] = repo
+    api.app.config["TESTING"] = True
+    c = api.app.test_client()
+    c.started = started
+    yield c
+    api.app.config.pop("EDGE_REPO", None)
+
+
+def test_run_requires_org(client):
+    r = client.post("/api/run", json={})
+    assert r.status_code == 400
+
+
+def test_run_creates_run_and_caps_concurrency(client, repo):
+    r = client.post("/api/run", json={"org_name": "Acme", "principal_company_name": "P"})
+    body = r.get_json()
+    assert r.status_code == 200 and body["success"] and body["run_id"]
+    assert client.started and client.started[0][0] == body["run_id"]
+    r2 = client.post("/api/run", json={"org_name": "Beta"})
+    assert r2.status_code == 409
+    assert "Acme" in r2.get_json()["error"]
+
+
+def test_status_legacy_shape_for_unknown_org(client):
+    body = client.get("/api/status/Nobody").get_json()
+    for key in ("running", "current_stage", "steps", "is_complete", "is_failed", "errors"):
+        assert key in body
+    assert body["is_complete"] is False
+
+
+def test_failed_run_is_visible_in_status(client, repo):
+    run_id = repo.create_run("Acme")
+    repo.update_run(run_id, review_status="failed")
+    repo.save_artifact(run_id, "partial_report", {"status": "partial", "review_status": "failed"})
+    repo.fail_run(run_id, "Review step failed: 503", stage="failed")
+    body = client.get("/api/status/Acme").get_json()
+    assert body["is_failed"] is True
+    assert body["current_stage"] == "failed"
+    assert body["review_status"] == "failed"
+    assert "Review step failed" in body["error_message"]
+    assert body["partial_output"]["review_status"] == "failed"
+    by_id = client.get(f"/api/runs/{run_id}").get_json()
+    assert by_id["run_id"] == run_id and by_id["is_failed"]
+
+
+def test_status_uses_latest_run_only(client, repo):
+    old = repo.create_run("Acme")
+    repo.add_step(old, "a", "t", "old step", "milestone")
+    repo.update_run(old, status="completed")
+    new = repo.create_run("Acme")
+    body = client.get("/api/status/Acme").get_json()
+    assert body["run_id"] == new and body["steps"] == []
+
+
+def test_client_upload_is_staged_and_claimed_by_next_run_only(client, repo):
+    data = {"file": (io.BytesIO(b"alpha client doc"), "../evil name.txt")}
+    up = client.post("/api/upload/client", data=data, content_type="multipart/form-data")
+    body = up.get_json()
+    assert body["success"] and body["filename"] == "evil_name.txt" and body["upload_id"]
+    r = client.post("/api/run", json={"org_name": "Acme"}).get_json()
+    assert r["client_documents"] == 1
+    uploads = client.started[0][3]
+    assert uploads[0]["upload_id"] == body["upload_id"]
+    repo.update_run(r["run_id"], status="completed")
+    r2 = client.post("/api/run", json={"org_name": "Beta"}).get_json()
+    assert r2["client_documents"] == 0
+
+
+def test_client_upload_rejects_bad_type(client):
+    data = {"file": (io.BytesIO(b"MZ"), "tool.exe")}
+    r = client.post("/api/upload/client", data=data, content_type="multipart/form-data")
+    assert r.status_code == 400
+
+
+def test_download_from_repository(client, repo):
+    run_id = repo.create_run("Acme")
+    repo.save_artifact(run_id, "report", {"final_verdict": "Proceed"})
+    repo.add_step(run_id, "a", "t", "d", "k")
+    r = client.get("/api/download/report_Acme.json")
+    assert r.status_code == 200 and b"Proceed" in r.data
+    r = client.get("/api/download/steps_Acme.jsonl")
+    assert r.status_code == 200 and r.data.count(b"\n") == 1
+    assert client.get("/api/download/report_Other.json").status_code == 404
+    assert client.get("/api/download/..%2F..%2Fsecret.json").status_code == 404
+
+
+def test_outreach_and_health(client, repo):
+    assert client.get("/api/outreach/Acme").status_code == 404
+    run_id = repo.create_run("Acme")
+    repo.save_artifact(run_id, "outreach", {"decision_makers": []})
+    assert client.get("/api/outreach/Acme").get_json() == {"decision_makers": []}
+    h = client.get("/api/health").get_json()
+    assert h["pipeline_running"] is True and h["current_org"] == "Acme"

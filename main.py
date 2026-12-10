@@ -1,6 +1,8 @@
 import json
+import logging
 import os
-from datetime import datetime, timezone
+import sys
+from datetime import datetime
 
 from crewai import LLM, Agent, Crew, Process, Task
 from crewai_tools import MCPServerAdapter
@@ -9,9 +11,14 @@ from mcp import StdioServerParameters
 
 from autogen_bridge import CompatibilityDebateEngine
 from config import gemini_api_key, gemini_model
+from edge.db import database_url
+from edge.files import client_collection_name, run_vector_dir
+from edge.repository import get_repository
+from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
 from error_handler import (
     StageCriticalError,
     build_partial_report,
+    current_run_id,
     log_error,
     resolve_errors,
 )
@@ -35,13 +42,6 @@ except ImportError:
 load_dotenv()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
-_live: dict = {
-    "emit_fn": None,
-    "set_agent_fn": None,
-    "active_agent": None,
-    "org_name": None,
-}
 
 _ROLE_TO_ID = {
     "Principal Company Analyst": "company_analyst",
@@ -75,24 +75,13 @@ _TOOL_LABELS = {
     "outreach_generation": "Personalised outreach sequence drafting",
 }
 
-# ── Tool log — append-only JSONL ───────────────────────────────────────────────
-# Uses .jsonl not .json — prevents concurrent-write JSONDecodeError when two
-# tools fire simultaneously (e.g. fetch_target_client_info + latest_news).
+logger = logging.getLogger("edge")
 
 
-def _tool_log_path(org: str) -> str:
-    return os.path.join(BASE_DIR, f"toollog_{org}.jsonl")
-
-
-def _append_tool_log_entry(org: str, entry: dict):
-    try:
-        with open(_tool_log_path(org), "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception as ex:
-        log_error("toollog_write", "pipeline", ex, {"org_name": org})
-
-
-_pending_tool_starts: dict = {}
+def _hook_agent(context):
+    agent = getattr(context, "agent", None)
+    role = getattr(agent, "role", "") or ""
+    return lookup(agent), _ROLE_TO_ID.get(role), _ROLE_TO_NAME.get(role, role)
 
 
 if HOOKS_AVAILABLE:
@@ -100,78 +89,63 @@ if HOOKS_AVAILABLE:
     @before_tool_call
     def _hook_before_tool(context):
         try:
-            role = getattr(getattr(context, "agent", None), "role", "") or ""
-            agent_id = _ROLE_TO_ID.get(role)
+            ctx, agent_id, _ = _hook_agent(context)
             tool = getattr(context, "tool_name", "unknown_tool")
-            now = _now_utc()
-            if agent_id:
-                _pending_tool_starts[f"{agent_id}:{tool}"] = now
-            if _live["emit_fn"] and agent_id:
-                if agent_id != _live["active_agent"] and _live["set_agent_fn"]:
-                    _live["set_agent_fn"](agent_id)
-                _live["emit_fn"](
-                    agent_id, tool, f"Initiating: {_TOOL_LABELS.get(tool, tool)}", "tool_start"
-                )
+            if ctx is None or not agent_id:
+                return None
+            ctx.pending_tool_starts[f"{agent_id}:{tool}"] = now_utc()
+            if agent_id != ctx.active_agent:
+                ctx.set_agent(agent_id)
+            ctx.emit(agent_id, tool, f"Initiating: {_TOOL_LABELS.get(tool, tool)}", "tool_start")
         except Exception:
-            pass
+            logger.exception("before_tool_call hook failed")
         return None
 
     @after_tool_call
     def _hook_after_tool(context):
         try:
-            role = getattr(getattr(context, "agent", None), "role", "") or ""
-            agent_id = _ROLE_TO_ID.get(role)
-            agent_name = _ROLE_TO_NAME.get(role, role)
+            ctx, agent_id, agent_name = _hook_agent(context)
             tool = getattr(context, "tool_name", "unknown_tool")
+            if ctx is None or not agent_id:
+                return None
             result = str(getattr(context, "tool_result", "") or "")
-            now = _now_utc()
-            start_key = f"{agent_id}:{tool}"
-            time_started = _pending_tool_starts.pop(start_key, now)
-            try:
-                t0 = datetime.fromisoformat(time_started)
-                t1 = datetime.fromisoformat(now)
-                duration_ms = int((t1 - t0).total_seconds() * 1000)
-            except Exception:
-                duration_ms = None
-            org = _live.get("org_name")
-            if org and agent_id:
-                _append_tool_log_entry(
-                    org,
-                    {
-                        "agent_name": agent_name,
-                        "tool_name": tool,
-                        "time_started": time_started,
-                        "time_ended": now,
-                        "duration_ms": duration_ms,
-                        "tool_output": result,
-                    },
-                )
+            now = now_utc()
+            time_started = ctx.pending_tool_starts.pop(f"{agent_id}:{tool}", now)
+            t0, t1 = datetime.fromisoformat(time_started), datetime.fromisoformat(now)
+            ctx.repo.add_tool_log(
+                ctx.run_id,
+                {
+                    "agent_name": agent_name,
+                    "tool_name": tool,
+                    "time_started": time_started,
+                    "time_ended": now,
+                    "duration_ms": int((t1 - t0).total_seconds() * 1000),
+                    "tool_output": result,
+                },
+            )
             preview = result[:100].replace("\n", " ") + ("…" if len(result) > 100 else "")
-            if _live["emit_fn"] and agent_id:
-                _live["emit_fn"](
-                    agent_id,
-                    tool,
-                    f"Completed: {_TOOL_LABELS.get(tool, tool)} — {preview}",
-                    "tool_end",
-                )
+            ctx.emit(
+                agent_id,
+                tool,
+                f"Completed: {_TOOL_LABELS.get(tool, tool)} — {preview}",
+                "tool_end",
+            )
         except Exception:
-            pass
+            logger.exception("after_tool_call hook failed")
         return None
 
     @before_llm_call
     def _hook_before_llm(context):
         try:
-            role = getattr(getattr(context, "agent", None), "role", "") or ""
-            agent_id = _ROLE_TO_ID.get(role)
+            ctx, agent_id, _ = _hook_agent(context)
+            if ctx is None or not agent_id:
+                return None
+            if agent_id != ctx.active_agent:
+                ctx.set_agent(agent_id)
             itr = getattr(context, "iterations", "?")
-            if _live["emit_fn"] and agent_id:
-                if agent_id != _live["active_agent"] and _live["set_agent_fn"]:
-                    _live["set_agent_fn"](agent_id)
-                _live["emit_fn"](
-                    agent_id, "reasoning", f"Analysing context — decision step {itr}", "llm"
-                )
+            ctx.emit(agent_id, "reasoning", f"Analysing context — decision step {itr}", "llm")
         except Exception:
-            pass
+            logger.exception("before_llm_call hook failed")
         return None
 
 
@@ -180,46 +154,7 @@ def llm() -> LLM:
     return LLM(model=gemini_model(), max_tokens=3000, temperature=0.0, api_key=gemini_api_key())
 
 
-def _now_utc() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _state_path(org: str) -> str:
-    return os.path.join(BASE_DIR, f"state_{org}.json")
-
-
-def _steps_path(org: str) -> str:
-    return os.path.join(BASE_DIR, f"steps_{org}.jsonl")
-
-
-def _write_state(org: str, state: dict):
-    try:
-        with open(_state_path(org), "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
-    except Exception as ex:
-        log_error("state_write", "pipeline", ex, {"org_name": org})
-
-
-def _append_step(org: str, entry: dict):
-    try:
-        with open(_steps_path(org), "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
-    except Exception as ex:
-        log_error("steps_append", "pipeline", ex, {"org_name": org})
-
-
-def _read_steps(org: str) -> list:
-    steps, path = [], _steps_path(org)
-    try:
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                for line in f:
-                    s = line.strip()
-                    if s:
-                        steps.append(json.loads(s))
-    except Exception:
-        pass
-    return steps
+_now_utc = now_utc
 
 
 def _build_pipeline_output(
@@ -230,7 +165,12 @@ def _build_pipeline_output(
     zoho_success = zoho_result.get("status") == "success"
     outreach_saved = outreach_result is not None and bool(outreach_result)
 
-    if score >= 0.6:
+    if score is None or classification == "insufficient_evidence":
+        rating_label, next_action = (
+            "Insufficient evidence",
+            "Not enough evidence to rate this lead — gather more data before deciding",
+        )
+    elif score >= 0.6:
         rating_label, next_action = (
             "High",
             "High priority lead — schedule follow-up within 48 hours",
@@ -251,7 +191,10 @@ def _build_pipeline_output(
             "label": "Proceed" if classification == "proceed" else "Do Not Proceed",
             "type": "success" if classification == "proceed" else "danger",
         },
-        {"label": f"Score: {score:.2f}", "type": "info"},
+        {
+            "label": f"Score: {score:.2f}" if score is not None else "Score: insufficient evidence",
+            "type": "info",
+        },
         {
             "label": f"Rating: {rating_label}",
             "type": "success"
@@ -295,21 +238,18 @@ def _build_pipeline_output(
         "scores": {
             "initial_score": state["initial_score"],
             "reviewed_score": score,
-            "delta": round(score - state["initial_score"], 3),
+            "delta": (
+                None
+                if score is None or state["initial_score"] is None
+                else round(score - state["initial_score"], 3)
+            ),
             "reviewed_dimensions": state.get("reviewed_dimensions", []),
             "reasoning_breakdown": state.get("reasoning_breakdown", {}),
             # Use the actual LLM governance reasoning if available.
             # Fall back to a directional note only if the Reviewer produced no reason.
-            "adjustment_note": (
-                state.get("adjustment_reason")
-                or (
-                    "Score adjusted upward after governance review"
-                    if score > state["initial_score"]
-                    else "Score adjusted downward after governance review"
-                    if score < state["initial_score"]
-                    else "Score unchanged after governance review"
-                )
-            ),
+            "adjustment_note": state.get("adjustment_reason", ""),
+            "scoring_status": state.get("scoring_status"),
+            "review_status": state.get("review_status"),
         },
         "report_summary": {
             "principal_company_summary": report.principal_company_summary,
@@ -338,7 +278,7 @@ def _build_pipeline_output(
             "steps": f"steps_{org_name}.jsonl",
             "zoho": f"zoho_{org_name}.json",
             "pipeline": f"pipeline_{org_name}.json",
-            "errors": "error_log.json",
+            "errors": f"errors_{org_name}.json",
             "toollog": f"toollog_{org_name}.jsonl",
             "outreach": f"outreach_{org_name}.json" if outreach_saved else None,
         },
@@ -372,54 +312,22 @@ def _build_pipeline_output(
     }
 
 
-def main(org_name: str, principal_company_name: str = ""):
-
-    _state = {
-        "current_agent": None,
-        "current_stage": "initializing",
-        "timeline": [],
-        "initial_score": 0.0,
-        "reviewed_score": 0.0,
-        "reviewed_classification": "",
-        "reviewed_dimensions": [],
-        "reasoning_breakdown": {},
-        "adjustment_reason": "",  # actual LLM governance reasoning — populated by _on_audit_done
-    }
+def main(org_name: str, principal_company_name: str = "", run_id: str = None, repo=None):
+    """Run the 7-agent pipeline for one run. All state is stored under run_id."""
+    repo = repo or get_repository()
+    if run_id is None:
+        run_id = repo.create_run(org_name, principal_company_name)
+    repo.update_run(run_id, status="running", current_stage="initializing")
+    ctx = RunContext(run_id, org_name, repo)
+    _state = ctx.state
     _current_stage = "initializing"
-
-    def _flush():
-        _write_state(org_name, _state)
-
-    def _set_agent(agent_id: str):
-        _state["current_agent"] = agent_id
-        _live["active_agent"] = agent_id
-        _flush()
-
-    def _log_stage(label: str):
-        _state["current_stage"] = label
-        _state["timeline"].append({"stage": label, "timestamp": _now_utc()})
-        _flush()
-
-    def _emit(agent_id: str, tool: str, detail: str, kind: str = "tool"):
-        _append_step(
-            org_name,
-            {
-                "agent": agent_id,
-                "tool": tool,
-                "detail": detail,
-                "kind": kind,
-                "timestamp": _now_utc(),
-            },
-        )
-
-    _live["emit_fn"] = _emit
-    _live["set_agent_fn"] = _set_agent
-    _live["active_agent"] = None
-    _live["org_name"] = org_name
+    run_token = current_run_id.set(run_id)
+    _set_agent, _log_stage, _emit = ctx.set_agent, ctx.log_stage, ctx.emit
+    _err_ctx = {"org_name": org_name, "run_id": run_id}
 
     def _step_fallback(step_output):
         try:
-            agent_id = _live["active_agent"] or "unknown"
+            agent_id = ctx.active_agent or "unknown"
             if hasattr(step_output, "tool"):
                 t = step_output.tool
                 _emit(agent_id, t, f"Initiating: {_TOOL_LABELS.get(t, t)}", "tool_start")
@@ -431,7 +339,7 @@ def main(org_name: str, principal_company_name: str = ""):
                     "llm",
                 )
         except Exception:
-            pass
+            logger.exception("step callback failed")
 
     sc = _step_fallback if not HOOKS_AVAILABLE else None
 
@@ -477,19 +385,25 @@ def main(org_name: str, principal_company_name: str = ""):
                 if (hasattr(output, "pydantic") and output.pydantic)
                 else json.loads(getattr(output, "raw", str(output)))
             )
-            _state["initial_score"] = data.get("score", 0.0)
+            _state["initial_score"] = data.get("score")
             _state["reasoning_breakdown"] = data.get("reasoning_breakdown", {})
+            _state["scoring_status"] = data.get("status", "scored")
+            score_txt = (
+                f"{_state['initial_score']:.3f}"
+                if _state["initial_score"] is not None
+                else "no score (insufficient evidence)"
+            )
             _emit(
                 "scorer",
                 "calculate_relevance_score",
-                f"Compatibility score computed — {_state['initial_score']:.3f} across 6 weighted dimensions",
+                f"Compatibility score computed — {score_txt}; status: {_state['scoring_status']}",
                 "milestone",
             )
             _log_stage("Compatibility Scoring — Complete")
             _set_agent("auditor")
             _log_stage("Governance Audit — Started")
         except Exception as ex:
-            log_error("compatibility_callback", "scorer", ex, {"org_name": org_name})
+            log_error("compatibility_callback", "scorer", ex, _err_ctx)
 
     def _on_audit_done(output):
         nonlocal _current_stage
@@ -500,23 +414,20 @@ def main(org_name: str, principal_company_name: str = ""):
                 if (hasattr(output, "pydantic") and output.pydantic)
                 else json.loads(getattr(output, "raw", str(output)))
             )
-            _state["reviewed_score"] = data.get("reviewed_score", _state["initial_score"])
-            _state["reviewed_classification"] = data.get("classification", "do_not_proceed")
-            _state["reviewed_dimensions"] = data.get("reviewed_dimensions", [])
-            # Preserve the actual LLM-generated governance reasoning from the Reviewer agent
-            _state["adjustment_reason"] = data.get("adjustment_reason", "")
+            # The authoritative review result is read from the tool after the crew
+            # finishes; this callback only records what the auditor agent returned.
             _emit(
                 "auditor",
                 "CompatibilityDebateEngine",
-                f"Governance debate concluded — reviewed score: {_state['reviewed_score']:.3f}, "
-                f"verdict: {_state['reviewed_classification']}",
+                f"Auditor returned: classification={data.get('classification')}, "
+                f"review_status={data.get('review_status', 'unknown')}",
                 "milestone",
             )
             _log_stage("Governance Audit — Complete")
             _set_agent("reporter")
             _log_stage("Report Generation — Started")
         except Exception as ex:
-            log_error("audit_callback", "auditor", ex, {"org_name": org_name})
+            log_error("audit_callback", "auditor", ex, _err_ctx)
 
     def _on_outreach_done(output):
         nonlocal _current_stage
@@ -530,11 +441,22 @@ def main(org_name: str, principal_company_name: str = ""):
             )
             _log_stage("Outreach Drafting — Complete")
         except Exception as ex:
-            log_error("outreach_callback", "outreach_strategist", ex, {"org_name": org_name})
+            log_error("outreach_callback", "outreach_strategist", ex, _err_ctx)
 
     try:
+        # Per-run settings for the tool subprocess: errors are recorded under this
+        # run and client-document retrieval only sees this run's collection.
+        mcp_env = {
+            "EDGE_RUN_ID": run_id,
+            "DATABASE_URL": database_url(),
+            "EDGE_CLIENT_VECTOR_DIR": run_vector_dir(run_id),
+            "EDGE_CLIENT_COLLECTION": client_collection_name(run_id),
+        }
+        for key in ("EDGE_DATA_DIR", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+            if os.getenv(key):
+                mcp_env[key] = os.environ[key]
         server_params = StdioServerParameters(
-            command="python", args=[os.path.join(BASE_DIR, "mcp_server.py")]
+            command=sys.executable, args=[os.path.join(BASE_DIR, "mcp_server.py")], env=mcp_env
         )
         autogen_tool = CompatibilityDebateEngine()
         print(
@@ -823,6 +745,17 @@ def main(org_name: str, principal_company_name: str = ""):
                 step_callback=sc,
             )
 
+            for _agent in (
+                company_agent,
+                target_client_collector,
+                target_client_synthesizer,
+                compatibility_scorer,
+                auditor_agent,
+                reporting_agent,
+                outreach_agent,
+            ):
+                register(_agent, ctx)
+
             task_company = Task(
                 description=(
                     "Retrieve the principal company's intelligence profile and map it to the "
@@ -1035,10 +968,37 @@ def main(org_name: str, principal_company_name: str = ""):
             stage1.kickoff()
             _current_stage = "stage1_complete"
 
-            if not _state["reviewed_classification"]:
-                raise StageCriticalError("Audit stage produced no classification.")
-            if _state["reviewed_score"] == 0.0 and _state["initial_score"] == 0.0:
-                raise StageCriticalError("Both scores are 0 — compatibility scorer likely failed.")
+            if _state.get("scoring_status") in (None, "failed"):
+                raise StageCriticalError("Compatibility scoring failed or produced no result.")
+            review = autogen_tool.last_result
+            if review is None:
+                _state["review_status"] = "failed"
+                _state["review_error"] = "The review tool was never called."
+            else:
+                _state["reviewed_score"] = review["reviewed_score"]
+                _state["reviewed_classification"] = review["classification"]
+                _state["reviewed_dimensions"] = review.get("reviewed_dimensions", [])
+                _state["adjustment_reason"] = review.get("adjustment_reason", "")
+                _state["review_status"] = review["review_status"]
+                _state["review_error"] = review.get("review_error")
+            ctx.flush()
+            repo.update_run(run_id, review_status=_state["review_status"])
+            if _state["review_status"] != "completed":
+                _emit(
+                    "auditor",
+                    "CompatibilityDebateEngine",
+                    f"Review FAILED — {_state['review_error']}",
+                    "error",
+                )
+                _log_stage("Governance Audit — FAILED")
+                raise StageCriticalError(f"Review step failed: {_state['review_error']}")
+            _emit(
+                "auditor",
+                "CompatibilityDebateEngine",
+                f"Review completed — reviewed score: {_state['reviewed_score']}, "
+                f"verdict: {_state['reviewed_classification']}",
+                "milestone",
+            )
 
             # Stage 2 — reporter already set + "Report Generation — Started" already logged
             # by _on_audit_done. Do NOT log it again here (avoids duplicate timeline entry).
@@ -1142,10 +1102,7 @@ def main(org_name: str, principal_company_name: str = ""):
             _log_stage("Report Generation — Complete")
             _current_stage = "stage2_complete"
 
-            with open(
-                os.path.join(BASE_DIR, f"report_{org_name}.json"), "w", encoding="utf-8"
-            ) as f:
-                f.write(result.pydantic.model_dump_json(indent=2))
+            repo.save_artifact(run_id, "report", result.pydantic.model_dump(mode="json"))
 
             # ── Stage 3 — Outreach drafting (only for qualified leads) ────────
             outreach_result_json = None
@@ -1238,7 +1195,7 @@ def main(org_name: str, principal_company_name: str = ""):
                             outreach_report.model_dump() if outreach_report else None
                         )
                 except Exception as ex:
-                    log_error("outreach_parse", "outreach_strategist", ex, {"org_name": org_name})
+                    log_error("outreach_parse", "outreach_strategist", ex, _err_ctx)
                     outreach_result_json = None
 
                 outreach_payload = (
@@ -1257,10 +1214,7 @@ def main(org_name: str, principal_company_name: str = ""):
                     "DRAFT — Review and personalise all emails before sending. "
                     "All claims are grounded in the compatibility intelligence report."
                 )
-                with open(
-                    os.path.join(BASE_DIR, f"outreach_{org_name}.json"), "w", encoding="utf-8"
-                ) as f:
-                    json.dump(outreach_payload, f, indent=2)
+                repo.save_artifact(run_id, "outreach", outreach_payload)
 
                 _emit(
                     "outreach_strategist",
@@ -1296,32 +1250,35 @@ def main(org_name: str, principal_company_name: str = ""):
                 score=_state["reviewed_score"],
                 classification=_state["reviewed_classification"],
             )
-            with open(os.path.join(BASE_DIR, f"zoho_{org_name}.json"), "w", encoding="utf-8") as f:
-                json.dump(zoho_result, f, indent=2)
+            repo.save_artifact(run_id, "zoho", zoho_result)
 
-            resolved = resolve_errors(org_name)
+            resolved = resolve_errors(run_id)
             if resolved:
-                print(f"[pipeline] {resolved} prior errors marked recovered for '{org_name}'.")
+                logger.info("%d earlier errors in run %s marked recovered", resolved, run_id)
 
             pipeline_output = _build_pipeline_output(
                 org_name, result.pydantic, _state, zoho_result, outreach_result_json
             )
-            with open(
-                os.path.join(BASE_DIR, f"pipeline_{org_name}.json"), "w", encoding="utf-8"
-            ) as f:
-                json.dump(pipeline_output, f, indent=2)
+            pipeline_output["run_id"] = run_id
+            repo.save_artifact(run_id, "pipeline", pipeline_output)
 
             _log_stage("Pipeline — Complete")
+            repo.update_run(run_id, status="completed", current_stage="complete")
             return pipeline_output
 
     except Exception as e:
-        log_error(_current_stage, "pipeline", e, {"org_name": org_name})
+        log_error(_current_stage, "pipeline", e, _err_ctx)
         partial = build_partial_report(org_name, _state, e, _current_stage)
-        with open(
-            os.path.join(BASE_DIR, f"partial_report_{org_name}.json"), "w", encoding="utf-8"
-        ) as f:
-            json.dump(partial, f, indent=2)
+        partial["run_id"] = run_id
+        partial["review_status"] = _state.get("review_status")
+        partial["review_error"] = _state.get("review_error")
+        repo.save_artifact(run_id, "partial_report", partial)
+        repo.fail_run(run_id, partial["error_message"], stage="failed")
         return partial
+
+    finally:
+        unregister_run(ctx)
+        current_run_id.reset(run_token)
 
 
 if __name__ == "__main__":

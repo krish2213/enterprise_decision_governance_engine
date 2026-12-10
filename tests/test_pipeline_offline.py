@@ -1,0 +1,154 @@
+"""main.main() with CrewAI, MCP and the reviewer replaced by fakes (no network)."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from model_schemas import AgentResponse, CompatibilityResult, FinalCompatibilityReport
+
+SCORE = {
+    "score": 0.42,
+    "proceed": False,
+    "status": "scored",
+    "reasoning_breakdown": {},
+    "decision_note": "Do not proceed",
+}
+
+REPORT = FinalCompatibilityReport(
+    principal_company_summary="p",
+    target_client_summary="t",
+    initial_score=0.42,
+    reviewed_score=0.42,
+    reviewed_classification="do_not_proceed",
+    reviewed_dimensions=[],
+    suitability_statement="s",
+    positioning_note="n",
+    reasoning_breakdown={},
+    final_verdict="Do Not Proceed",
+    confidence_level="Medium",
+    confidence_reasoning="c",
+    primary_reason="r",
+)
+
+
+class FakeAgent:
+    def __init__(self, **kw):
+        self.role = kw.get("role")
+
+
+class FakeTask:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+class FakeCrew:
+    def __init__(self, agents, tasks, **kw):
+        self.tasks = tasks
+
+    def kickoff(self):
+        for t in self.tasks:
+            model = getattr(t, "output_pydantic", None)
+            raw = "{}"
+            if model is CompatibilityResult:
+                raw = json.dumps(SCORE)
+            elif model is AgentResponse:
+                raw = json.dumps({"classification": "do_not_proceed", "adjustment_reason": "x"})
+            cb = getattr(t, "callback", None)
+            if cb:
+                cb(SimpleNamespace(pydantic=None, raw=raw))
+        if self.tasks[-1].output_pydantic is FinalCompatibilityReport:
+            return SimpleNamespace(pydantic=REPORT.model_copy())
+        return SimpleNamespace(pydantic=None, raw="{}")
+
+
+class FakeAdapter:
+    def __init__(self, *a, **kw):
+        pass
+
+    def __enter__(self):
+        return []
+
+    def __exit__(self, *a):
+        return False
+
+
+def make_engine(result):
+    class FakeEngine:
+        def __init__(self):
+            self.last_result = result
+
+    return FakeEngine
+
+
+@pytest.fixture
+def pipeline(monkeypatch, repo):
+    import main
+
+    monkeypatch.setenv("GEMINI_MODEL", "fake-model")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setattr(main, "LLM", lambda **kw: None)
+    monkeypatch.setattr(main, "Agent", FakeAgent)
+    monkeypatch.setattr(main, "Task", FakeTask)
+    monkeypatch.setattr(main, "Crew", FakeCrew)
+    monkeypatch.setattr(main, "MCPServerAdapter", FakeAdapter)
+    monkeypatch.setattr(
+        main,
+        "push_lead_to_zoho",
+        lambda **kw: {"status": "failed", "error": "CRM disabled in tests"},
+    )
+    return main
+
+
+def test_failed_review_fails_the_run(pipeline, repo, monkeypatch):
+    failed = {
+        "base_score": 0.42,
+        "reviewed_score": 0.42,
+        "classification": "review_failed",
+        "adjustment_reason": "Review FAILED",
+        "reviewed_dimensions": [],
+        "review_status": "failed",
+        "review_error": "RuntimeError: 503",
+    }
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(failed))
+    run_id = repo.create_run("Acme")
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "partial"
+    run = repo.get_run(run_id)
+    assert run["status"] == "failed"
+    assert run["review_status"] == "failed"
+    assert "Review step failed" in run["error_message"]
+    partial = repo.get_artifact(run_id, "partial_report")
+    assert partial["review_status"] == "failed" and "503" in partial["review_error"]
+    assert repo.get_artifact(run_id, "pipeline") is None
+    assert any(s["kind"] == "error" for s in repo.list_steps(run_id))
+
+
+def test_review_tool_never_called_fails_the_run(pipeline, repo, monkeypatch):
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert repo.get_run(run_id)["status"] == "failed"
+    assert "never called" in repo.get_run(run_id)["error_message"]
+
+
+def test_completed_review_completes_the_run(pipeline, repo, monkeypatch):
+    ok = {
+        "base_score": 0.42,
+        "reviewed_score": 0.42,
+        "classification": "do_not_proceed",
+        "adjustment_reason": "Review completed: no change.",
+        "reviewed_dimensions": [],
+        "review_status": "completed",
+        "review_error": None,
+    }
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(ok))
+    run_id = repo.create_run("Acme")
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "success"
+    assert repo.get_run(run_id)["status"] == "completed"
+    stored = repo.get_artifact(run_id, "pipeline")
+    assert stored["scores"]["review_status"] == "completed"
+    assert stored["run_id"] == run_id
+    assert repo.get_artifact(run_id, "report")["final_verdict"] == "Do Not Proceed"
+    assert repo.get_artifact(run_id, "outreach") is None  # do_not_proceed: skipped
