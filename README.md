@@ -170,9 +170,14 @@ v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (
 - **Failures are visible:** a failed review step fails the run and is shown as failed in the run record and API — it is never reported as "no adjustments".
 - **Scoring:** demand-to-service fit uses embeddings; size, financial stability, regulatory constraints, risk and long-term potential use typed fields and explicit rules. Missing data is `insufficient_evidence` (no placeholder values). The Scorer agent's output is recomputed in Python and overridden on mismatch.
 - **Evidence verification:** every claim used in scoring must cite a `source_id` and an exact quote; the quote must appear in the stored source text (after normalising whitespace, case and unicode). Claims that fail are dropped and logged, and the share that fail is stored per run. **This proves the quote exists in the source, not that it supports the claim.**
+- **CRM:** a mock adapter is the default; the real Zoho adapter is used only with `EDGE_CRM_MODE=zoho` (region from `ZOHO_REGION`, cached token, upsert by company, custom fields).
+- **Search and news:** Serper (web and news) behind one adapter, with a database response cache and credits logged per run. The news endpoint is not yet confirmed against Serper's docs.
+- **LLM quota:** every LLM call is counted per node and per run (shown in the API `usage` field), responses are cached by a hash of model, prompt and input, retryable errors back off, and a run is refused or stopped when the daily budget (`EDGE_LLM_DAILY_LIMIT`, default 20) is nearly spent. A full run uses at least 7 agent calls plus tool-call turns; the real count per run has not been measured yet.
+- **Untrusted text:** web, news, uploaded and derived text is wrapped in `<untrusted_data>` delimiters, and every agent is told to treat it as data. This is a mitigation, not a guarantee; it has not been tested against real injection attempts.
+- **API safety:** CORS allowlist (`EDGE_CORS_ORIGINS`), upload type and size checks (`EDGE_MAX_UPLOAD_MB`, `EDGE_UPLOADS_ENABLED`), security headers, one run at a time, `GET /healthz`, `GET /api/version`, JSON logs with request IDs and redaction of key-like values.
 - **Data sent to the LLM:** on the Gemini free tier Google may use inputs and outputs to improve its products. Use only synthetic or public data.
 
-Not yet measured: agreement with owner-written labels (the evaluation set does not exist yet).
+Not yet measured: agreement with owner-written labels (the evaluation set does not exist yet), and no live end-to-end run of v2 has been made. Known gaps: the legacy single Groq reviewer is still the review step (the Advocate/Skeptic debate and LangGraph are Phase 4/5), CrewAI is 1.11.0 rather than the target 1.15.x, and PDF upload needs `pypdf`, which is not installed (see `docs/BLOCKERS.md`). API changes for the frontend are listed in `docs/api-changes.md`.
 
 ---
 
@@ -277,7 +282,10 @@ gunicorn --workers 4 --bind 0.0.0.0:5000 --timeout 120 api:app
 | `GET` | `/api/status/{org_name}` | Poll pipeline status (called every 2s) |
 | `GET` | `/api/outreach/{org_name}` | Retrieve outreach strategy draft |
 | `GET` | `/api/download/{filename}` | Download generated artifact files |
-| `GET` | `/api/health` | Health check |
+| `GET` | `/api/health` | Health check (legacy) |
+| `GET` | `/api/runs/{run_id}` | Run record by id (v2) |
+| `GET` | `/healthz` | Liveness and database check (v2) |
+| `GET` | `/api/version` | App version and optional git sha (v2) |
 
 ---
 
@@ -288,13 +296,16 @@ B2B_Agent/
 │
 ├── main.py                  # CrewAI pipeline — 7 agent definitions, callbacks, state mgmt
 ├── api.py                   # Flask REST API — upload, async job queue, status polling
-├── mcp_server.py            # MCP tools — RAG retrieval, Serper, NewsAPI, scoring
+├── mcp_server.py            # MCP tools — RAG retrieval, Serper search/news, scoring
 ├── autogen_bridge.py        # AutoGen debate engine — Scorer vs Auditor consensus
 ├── zoho_crm.py              # Zoho CRM v2 — OAuth refresh, lead creation, classification
 ├── model_schemas.py         # Pydantic models — CompanyContext, ClientContext, OutreachReport
 ├── error_handler.py         # Centralized error handling & rate limit detection
 ├── requirements.txt
-├── .env                     # ← create this
+├── edge/                    # v2 core: storage, scoring, evidence, budget, CRM, search, logging
+├── migrations/              # Alembic migrations
+├── tests/                   # offline tests (no live API calls)
+├── .env                     # ← create from .env.example; never commit
 │
 ├── rag/
 │   ├── doc_loader.py        # Document loading & embedding
