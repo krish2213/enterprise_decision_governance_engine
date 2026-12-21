@@ -394,6 +394,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
     def _on_company_done(output):
         _contexts["company"] = _output_dict(output, "company_context_parse")
+        # The scoring tool reads this stored copy; it never takes contexts from an agent.
+        repo.save_artifact(run_id, "company_context", _contexts["company"])
         _emit(
             "company_analyst",
             "retrieve_principal_company_context",
@@ -417,6 +419,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
     def _on_client_synth_done(output):
         _contexts["client"] = _output_dict(output, "client_context_parse")
+        repo.save_artifact(run_id, "client_context", _contexts["client"])
         _emit(
             "client_synthesizer",
             "retrieve_target_client_internal_docs",
@@ -679,8 +682,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "verifies the cited quotes; dimensions without verified evidence are "
                     "insufficient_evidence. The pipeline recomputes the score independently and "
                     "overrides any output that differs from the tool's.\n\n"
-                    "Your discipline: pass CompanyContext and ClientContext directly into the tool "
-                    "without modification. The tool produces deterministic outputs — do not round, "
+                    "Your discipline: call the tool once, with only the run_id; it reads the "
+                    "stored contexts itself. The tool produces deterministic outputs — do not round, "
                     "interpret, or editorialize the scores. Return the raw CompatibilityResult "
                     "exactly as the tool produced it. A score ≥ 0.6 suggests proceed; below 0.6 "
                     "suggests do not proceed — but the auditor will review this threshold. "
@@ -954,13 +957,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 description=(
                     "Compute the B2B compatibility score between the principal company and the "
                     "target client.\n\n"
-                    "STEP 1 — Take the CompanyContext output from the Principal Company Analyst "
-                    "(available in your context from the previous task).\n"
-                    "STEP 2 — Take the ClientContext output from the Client Context Synthesizer "
-                    "(available in your context from the previous task).\n"
-                    "STEP 3 — Pass BOTH dicts EXACTLY as received into 'calculate_relevance_score'. "
-                    "Do not modify, subset, or reformat either dict before passing.\n"
-                    "STEP 4 — Return the raw tool output unchanged.\n\n"
+                    f"STEP 1 — Call 'calculate_relevance_score' ONCE with run_id='{run_id}' and "
+                    "no other arguments. It reads this run's stored CompanyContext and "
+                    "ClientContext itself; do not pass them.\n"
+                    "STEP 2 — Return the raw tool output unchanged.\n\n"
                     "The tool scores 6 weighted dimensions (demand fit by embedding similarity; the "
                     "rest by rules over typed fields; unverified evidence → insufficient_evidence):\n"
                     "  target_priority_demands (weight 0.40) — highest weight: demand-service fit\n"

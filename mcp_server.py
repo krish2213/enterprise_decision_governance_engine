@@ -160,22 +160,48 @@ def fetch_target_client_info(org_name: str):
 # ── Tool: Calculate deterministic compatibility score ─────────────────────────
 
 
+CONTEXT_ARTIFACTS = ("company_context", "client_context")
+
+
+def _scoring_failed(note: str) -> dict:
+    return {
+        "score": None,
+        "proceed": False,
+        "status": "failed",
+        "reasoning_breakdown": {},
+        "decision_note": note,
+    }
+
+
 @tool
-def calculate_relevance_score(company_context_json: dict, client_context_json: dict):
+def calculate_relevance_score(run_id: str = ""):
     """
-    Deterministic compatibility score. Demand fit uses embeddings; size, financial,
-    regulatory, risk and long-term use typed fields and rules. Claims are verified
-    against this run's stored sources; unverified dimensions are insufficient_evidence.
+    Deterministic compatibility score for this run. Takes no context: it reads the
+    run's stored CompanyContext and ClientContext (saved by the pipeline) and its
+    stored sources, verifies the cited quotes, and scores 6 dimensions. Demand fit
+    uses embeddings; size, financial, regulatory, risk and long-term use typed
+    fields and rules; unverified dimensions are insufficient_evidence.
     args:
-        company_context_json: CompanyContext dict (including profile and claims)
-        client_context_json: ClientContext dict (including profile and claims)
+        run_id: optional; the run is always the one this tool server serves.
     returns:
         {score, proceed, status, coverage, reasoning_breakdown, evidence, decision_note}
     """
+    # The run is fixed by the pipeline (EDGE_RUN_ID); an id or dicts passed by the
+    # agent never change what is scored.
+    run_id = os.getenv("EDGE_RUN_ID") or ""
+    if not run_id:
+        return _scoring_failed("Scoring failed: no run is set for this tool server.")
     try:
-        run_id = os.getenv("EDGE_RUN_ID")
-        sources = get_repository().list_sources(run_id) if run_id else {}
-        result = score_contexts(company_context_json, client_context_json, sources)
+        repo = get_repository()
+        stored = {kind: repo.get_artifact(run_id, kind) for kind in CONTEXT_ARTIFACTS}
+        missing = [kind for kind, value in stored.items() if not value]
+        if missing:
+            return _scoring_failed(
+                "Scoring failed: missing or empty for this run: " + ", ".join(missing) + "."
+            )
+        result = score_contexts(
+            stored["company_context"], stored["client_context"], repo.list_sources(run_id)
+        )
         for dim in result.get("failed_dimensions", []):
             log_error(
                 "scoring",
@@ -185,13 +211,7 @@ def calculate_relevance_score(company_context_json: dict, client_context_json: d
         return result
     except Exception as e:
         log_error("scoring", "calculate_relevance_score", e)
-        return {
-            "score": None,
-            "proceed": False,
-            "status": "failed",
-            "reasoning_breakdown": {},
-            "decision_note": f"Scoring failed: {type(e).__name__}: {e}",
-        }
+        return _scoring_failed(f"Scoring failed: {type(e).__name__}: {e}")
 
 
 # Native libraries the tools load. They must be imported before the stdio transport
