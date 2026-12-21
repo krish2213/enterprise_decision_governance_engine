@@ -8,7 +8,9 @@ Every environment variable EDGE v2 reads. `.env.example` lists the variables you
 - Never commit a real `.env`. Production secrets belong in the host's secret store.
 - Send only synthetic or public data to the LLM. On the Gemini free tier, Google may use inputs and outputs to improve its products.
 
-**Checks.** `tests/test_config.py` checks that `.env.example` lists every variable the code reads, except the internal ones.
+**Checks** (`tests/test_config.py`).
+- Every variable the code reads is listed on this page. The test scans all upper-snake-case strings in the app code; the few that are not environment variables are excluded in `tests/env_names.py`.
+- Every variable in `.env.example` is listed here, and every non-internal variable listed here is in `.env.example`.
 
 **Columns.**
 - **Required:** *yes*, *conditional* (required only in the stated case), *optional* or *internal*. Internal variables are set by the app itself or are library switches; do not set them in `.env`.

@@ -26,32 +26,36 @@ def test_gemini_api_key_read_from_env(monkeypatch):
 
 
 def test_env_example_lists_every_name_the_code_reads():
-    import pathlib
-    import re
+    from tests.env_names import documented, names_in_code, names_in_env_example
 
-    root = pathlib.Path(__file__).resolve().parent.parent
-    example = (root / ".env.example").read_text(encoding="utf-8")
-    declared = set(re.findall(r"^([A-Z][A-Z0-9_]+)=", example, flags=re.M))
-    read = set()
-    for path in (
-        list(root.glob("*.py"))
-        + list((root / "rag").glob("*.py"))
-        + list((root / "edge").rglob("*.py"))
-    ):
-        text = path.read_text(encoding="utf-8")
-        read |= set(re.findall(r"getenv\(\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
-        read |= set(re.findall(r"environ(?:\.get)?[\[(]\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
-    # Set by the pipeline for its own tool subprocess, or test/runtime switches.
-    internal = {
-        "EDGE_RUN_ID",
-        "EDGE_CLIENT_VECTOR_DIR",
-        "EDGE_CLIENT_COLLECTION",
-        "HF_HUB_OFFLINE",
-        "TRANSFORMERS_OFFLINE",
-    }
-    missing = read - declared - internal
+    declared = names_in_env_example()
+    internal = {n for n, req in documented().items() if req.startswith("internal")}
+    missing = set(names_in_code()) - declared - internal
     assert not missing, f".env.example is missing: {sorted(missing)}"
     assert "NEWS_API_KEY" not in declared and "NEWSAPI_KEY" not in declared
+
+
+def test_every_env_example_variable_is_documented():
+    from tests.env_names import documented, names_in_env_example
+
+    missing = names_in_env_example() - set(documented())
+    assert not missing, f"docs/configuration.md is missing: {sorted(missing)}"
+
+
+def test_every_variable_the_code_reads_is_documented():
+    from tests.env_names import documented, names_in_code
+
+    code = names_in_code()
+    missing = {n: sorted(code[n]) for n in set(code) - set(documented())}
+    assert not missing, f"docs/configuration.md is missing (name: files): {missing}"
+
+
+def test_documented_non_internal_variables_are_in_env_example():
+    from tests.env_names import documented, names_in_env_example
+
+    user_facing = {n for n, req in documented().items() if not req.startswith("internal")}
+    missing = user_facing - names_in_env_example()
+    assert not missing, f".env.example is missing documented variables: {sorted(missing)}"
 
 
 @pytest.mark.parametrize(
