@@ -21,4 +21,6 @@
 - GitHub Actions as a backend: against GitHub's terms for Actions.
 - The whole app on one host: Render's free service could serve the static build too, but the owner prefers the `vercel.app` address and Vercel's per-PR previews.
 
-**Risks.** 512 MB is tight with two processes: Phase B measures peak memory with a faked full run, and a contingency (tool server in-process) is decided only if needed. Render or Neon free terms may change: keep the repository layer and standard SQL so a move is a configuration change.
+**Measured (Phase B, 2026-12-21, Windows, offline, `scripts/measure_memory.py`):** after removing PyTorch, the API process with the pipeline and CrewAI loaded uses 222 MB and the tool server 139 MB: a floor of 361 MB of 512. A real run adds agent conversations on top; Render's Linux figure is measured in Phase G.
+
+**Risks.** 512 MB is tight with two processes. If a real run on Render goes over, the contingency (tool server in-process) is decided then, not pre-emptively. Render or Neon free terms may change: keep the repository layer and standard SQL so a move is a configuration change.
