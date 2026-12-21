@@ -41,17 +41,6 @@ def _redact(text) -> str:
     return redact(str(text))
 
 
-# Stages of a run, for "calls per stage". Node names come from main._ROLE_TO_ID and
-# the review's Advocate/Skeptic roles.
-STAGES = (
-    (
-        "context and scoring",
-        ("company_analyst", "client_collector", "client_synthesizer", "scorer"),
-    ),
-    ("review", ("auditor", "advocate", "skeptic")),
-    ("report", ("reporter",)),
-    ("outreach", ("outreach_strategist",)),
-)
 # Display only (EDGE does not pace calls yet): the requests-per-minute limit AI Studio
 # showed for gemini-3.5-flash-lite on this project, checked 2026-12-21.
 RPM_LIMIT = 15
@@ -92,16 +81,12 @@ def confirm(stdin=None, stderr=None) -> bool:
 
 
 def _stage_lines(by_node: dict) -> list[str]:
-    lines, seen = [], set()
-    for stage, nodes in STAGES:
-        parts = [f"{n} {by_node[n]}" for n in nodes if by_node.get(n)]
-        seen.update(nodes)
-        total = sum(by_node.get(n, 0) for n in nodes)
-        lines.append(f"  - {stage}: {total}" + (f" ({', '.join(parts)})" if parts else ""))
-    other = {n: u for n, u in by_node.items() if n not in seen}
-    if other:
-        parts = ", ".join(f"{n} {u}" for n, u in sorted(other.items()))
-        lines.append(f"  - other: {sum(other.values())} ({parts})")
+    from edge.run_summary import calls_per_stage
+
+    lines = []
+    for row in calls_per_stage(by_node):
+        parts = ", ".join(f"{n} {u}" for n, u in row["by_node"].items())
+        lines.append(f"  - {row['stage']}: {row['calls']}" + (f" ({parts})" if parts else ""))
     return lines
 
 
