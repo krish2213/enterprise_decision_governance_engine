@@ -38,8 +38,8 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 
 ## B8 — Gemini quota numbers and CrewAI call path
 - Gemini free-tier limits are per project and not published exactly. Default applied: `EDGE_LLM_DAILY_LIMIT=20` (lowest figure in CLAUDE.md). Owner: check the real limits for the chosen Flash-Lite model in AI Studio, set the env value, and record the date. Also confirm when the daily quota resets (resolved: see B11).
-- Calls per run were not measured (no live run). Owner: after the first recorded run, read `usage.gemini.calls` from `/api/runs/<id>` and put the number in the README.
-- The LLM wrapper replaces the `call` method on CrewAI's LLM instance. Confirm in one live run that all agent calls are counted (compare `usage` with AI Studio's request count).
+- Calls per run: not yet measured for a complete run. Smoke run 640a0f19 (2026-12-21) used 17 Gemini calls before failing at the review step. `EDGE_LLM_MIN_CALLS_PER_RUN` now defaults to 25 as a placeholder. Owner: after the first complete run, read `usage.gemini.calls` from `/api/runs/<id>`, set the minimum from it and put the number in the README.
+- The LLM wrapper replaces the `call` method on CrewAI's LLM instance. Checked 2026-12-21: AI Studio showed 18 requests per day for the project and EDGE recorded 18 (runs f9c82e3b and 640a0f19), so all agent calls were counted. AI Studio showed RPD 500 for gemini-3.5-flash-lite on this project; set `EDGE_LLM_DAILY_LIMIT` from that page.
 
 ## B9 — Gemini dependencies dropped from requirements (found 2026-12-11, fixed 2026-12-21)
 - Phase 1 trimmed `requirements.txt` to direct dependencies and dropped `google-genai` (and `litellm`). CrewAI installs `google-genai` only through its `google-genai` extra, so a clean install could not build any Gemini LLM: `LLM(model="gemini/...")` raised `ImportError` (LiteLLM fallback not installed). The tests did not catch it because they fake the LLM, and the Phase 1 install check ran against a venv that already had the packages.

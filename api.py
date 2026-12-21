@@ -244,16 +244,10 @@ def run_pipeline():
         from edge.llm_budget import LlmBudget
 
         budget = LlmBudget(repo, None)
-        if not budget.can_start_run():
-            return jsonify(
-                {
-                    "success": False,
-                    "error": (
-                        f"Daily LLM budget nearly spent ({budget.used_today()} of "
-                        f"{budget.config.daily_limit} calls used today). Try again tomorrow."
-                    ),
-                }
-            ), 429
+        refusal = budget.start_refusal()
+        if refusal:
+            status = 503 if budget.limit_too_low() else 429
+            return jsonify({"success": False, "error": refusal}), status
         run_id = repo.create_run(org_name, principal_company_name)
     uploads = repo.claim_uploads(run_id, upload_ids)
     _start_thread(run_id, org_name, principal_company_name, uploads)

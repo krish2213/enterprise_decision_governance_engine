@@ -10,6 +10,9 @@ def client(repo, monkeypatch, tmp_path):
     import api
 
     monkeypatch.setenv("EDGE_DATA_DIR", str(tmp_path))
+    # Tests set the budget explicitly: the default daily limit is below one run's
+    # placeholder minimum until the owner sets it from AI Studio.
+    monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "100")
     started = []
     monkeypatch.setattr(api, "_start_thread", lambda *a: started.append(a))
     api.app.config["EDGE_REPO"] = repo
@@ -115,10 +118,20 @@ def test_status_includes_usage(client, repo):
 
 def test_run_refused_when_daily_budget_nearly_spent(client, repo, monkeypatch):
     monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "10")
-    for _ in range(5):
+    monkeypatch.setenv("EDGE_LLM_MIN_CALLS_PER_RUN", "3")
+    for _ in range(6):
         repo.record_usage(None, "gemini", "n", "llm", 1, cached=False)
     r = client.post("/api/run", json={"org_name": "Acme"})
-    assert r.status_code == 429 and "budget" in r.get_json()["error"]
+    assert r.status_code == 429 and "nearly spent" in r.get_json()["error"]
+
+
+def test_run_refused_when_daily_limit_below_one_run(client, monkeypatch):
+    monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "20")
+    monkeypatch.delenv("EDGE_LLM_MIN_CALLS_PER_RUN", raising=False)
+    r = client.post("/api/run", json={"org_name": "Acme"})
+    error = r.get_json()["error"]
+    assert r.status_code == 503
+    assert "EDGE_LLM_DAILY_LIMIT (20)" in error and "AI Studio" in error
 
 
 def test_run_rejects_overlong_or_control_char_names(client):

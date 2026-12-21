@@ -118,6 +118,26 @@ def test_can_start_run(repo):
     for i in range(3):
         b.call("n", "m", f"p{i}", "", lambda: "x")
     assert not b.can_start_run()  # remaining 2, minus margin 1 < min 2
+    assert "nearly spent" in b.start_refusal()
+
+
+def test_min_calls_per_run_placeholder_default(monkeypatch):
+    from edge.llm_budget import BudgetConfig, config_from_env
+
+    monkeypatch.delenv("EDGE_LLM_MIN_CALLS_PER_RUN", raising=False)
+    assert BudgetConfig().min_calls_per_run == 25
+    assert config_from_env().min_calls_per_run == 25
+
+
+def test_start_refusal_names_a_too_low_daily_limit(repo):
+    from edge.llm_budget import BudgetConfig, LlmBudget
+
+    b = LlmBudget(repo, None, config=BudgetConfig(daily_limit=20))
+    assert b.limit_too_low()
+    msg = b.start_refusal()
+    assert "EDGE_LLM_DAILY_LIMIT (20)" in msg and "AI Studio" in msg
+    ok = LlmBudget(repo, None, config=BudgetConfig(daily_limit=500))
+    assert not ok.limit_too_low() and ok.start_refusal() is None
 
 
 class FakeLLM:
