@@ -63,3 +63,6 @@
 
 ## End of session (09:42 IST)
 - All brief tasks done; nothing dropped. Final suite: 179 passed, 1 skipped; ruff check and format clean. Summary in `docs/run-summary.md`. Nothing pushed or merged.
+
+## Fix session: fix-deps-and-pdf (started 10:28 IST 2026-12-21)
+- Fresh venv `.venv-fresh` with Python 3.13.0 (`python --version`), installed only from `requirements-dev.txt`. Found and fixed: `google-genai` missing on a clean install (CrewAI native Gemini provider). Added `pypdf==7.4.2`. Generated `constraints.txt` (UTF-8, every package pinned) from `.venv-fresh` with `pip freeze --all --exclude pip`.

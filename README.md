@@ -218,10 +218,12 @@ source venv/bin/activate
 # Windows:
 venv\Scripts\activate
 
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt
 # for tests and lint:
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt -c constraints.txt
 ```
+
+`requirements.txt` lists the direct dependencies, pinned exactly. `constraints.txt` pins every package, including transitive ones, as generated from a clean install with Python 3.13.0 on Windows 11. That clean install was tested; installs on Linux or macOS have not been tested yet. A test checks that all three files are UTF-8 and exactly pinned.
 
 Run the offline tests with `pytest -q` and lint with `ruff check . && ruff format --check .`.
 
