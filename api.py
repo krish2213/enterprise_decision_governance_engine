@@ -21,7 +21,6 @@ from flask_cors import CORS
 load_dotenv()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-RAG_DIR = os.path.join(BASE_DIR, "rag")
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
@@ -103,10 +102,6 @@ def _too_large(_e):
     return jsonify({"success": False, "error": f"Upload too large (max {mb} MB)."}), 413
 
 
-DATA_DIR = os.path.join(BASE_DIR, "data")
-PRINCIPAL_DOCS_DIR = os.path.join(DATA_DIR, "principal_company_docs")
-PRINCIPAL_VECTOR_DIR = os.path.join(RAG_DIR, "vector_store", "principal_company")
-
 # Serialises the "is a run active? → create run" check (live concurrency cap: 1).
 _start_lock = threading.Lock()
 
@@ -133,16 +128,17 @@ def upload_principal():
         edge_files.validate_upload(data, filename)
     except ValueError as e:
         return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
-    os.makedirs(PRINCIPAL_DOCS_DIR, exist_ok=True)
-    filepath = os.path.join(PRINCIPAL_DOCS_DIR, filename)
-    with open(filepath, "wb") as f:
-        f.write(data)
     try:
-        from rag.doc_loader import embed_and_store_documents
+        import tempfile
 
-        embed_and_store_documents(
-            PRINCIPAL_DOCS_DIR, PRINCIPAL_VECTOR_DIR, "principal_company_docs"
-        )
+        from rag.doc_loader import PRINCIPAL_SCOPE, embed_and_store_documents
+
+        # Index only this file. Chunks live in the database (the host's disk is not
+        # kept), so the file itself is not kept either.
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, filename), "wb") as f:
+                f.write(data)
+            embed_and_store_documents(tmp, PRINCIPAL_SCOPE, repo=_repo())
         return jsonify(
             {
                 "success": True,
@@ -152,8 +148,6 @@ def upload_principal():
         )
     except Exception as e:
         log_error("upload_principal", "api", e, {"filename": filename})
-        if os.path.exists(filepath):
-            os.remove(filepath)
         return jsonify({"success": False, "error": f"Indexing failed: {public_message(e)}"}), 500
 
 
@@ -192,14 +186,12 @@ def _run_pipeline(run_id: str, org_name: str, principal_company_name: str, uploa
     try:
         repo.update_run(run_id, status="running", current_stage="initializing")
         if uploads:
+            from edge.embeddings import use_run
             from rag.doc_loader import embed_and_store_documents
 
             folder = edge_files.move_uploads_to_run(run_id, uploads)
-            embed_and_store_documents(
-                folder,
-                edge_files.run_vector_dir(run_id),
-                edge_files.client_collection_name(run_id),
-            )
+            with use_run(run_id):  # embedding requests are counted against this run
+                embed_and_store_documents(folder, run_id, repo=repo)
         from main import main as run_main
 
         run_main(org_name, principal_company_name, run_id=run_id, repo=repo)
@@ -377,14 +369,11 @@ def download_file(filename):
 
 @app.route("/api/check/principal", methods=["GET"])
 def check_principal():
-    has_docs = bool(
-        os.path.exists(PRINCIPAL_DOCS_DIR)
-        and [f for f in os.listdir(PRINCIPAL_DOCS_DIR) if f.lower().endswith((".pdf", ".txt"))]
-    )
-    has_vectors = os.path.exists(PRINCIPAL_VECTOR_DIR) and bool(os.listdir(PRINCIPAL_VECTOR_DIR))
-    return jsonify(
-        {"ready": has_docs and has_vectors, "has_docs": has_docs, "has_vectors": has_vectors}
-    )
+    from rag.doc_loader import PRINCIPAL_SCOPE
+
+    chunks = _repo().count_chunks(PRINCIPAL_SCOPE)
+    ready = chunks > 0
+    return jsonify({"ready": ready, "has_docs": ready, "has_vectors": ready, "chunks": chunks})
 
 
 @app.route("/api/outreach/<path:org_name>", methods=["GET"])
@@ -441,16 +430,14 @@ def startup() -> None:
     removed = edge_files.cleanup_expired(_retention_days())
     if removed:
         logger.info("retention cleanup removed %d folders", len(removed))
+    from datetime import datetime, timedelta, timezone
 
+    from rag.doc_loader import PRINCIPAL_SCOPE
 
-def _prewarm_embeddings():
-    try:
-        from edge.embeddings import get_embedder
-
-        get_embedder().embed_query("warm-up")
-        logger.info("embedding model pre-warmed")
-    except Exception:
-        logger.exception("embedding pre-warm failed (non-fatal; first run will load it)")
+    cutoff = datetime.now(timezone.utc) - timedelta(days=_retention_days())
+    chunks = get_repository().delete_chunks_before(cutoff, keep_scope=PRINCIPAL_SCOPE)
+    if chunks:
+        logger.info("retention cleanup removed %d document chunks", chunks)
 
 
 if __name__ == "__main__":
@@ -463,5 +450,4 @@ if __name__ == "__main__":
         startup()
     except config.ConfigError as e:
         raise SystemExit(f"EDGE did not start: {e}") from None
-    _prewarm_embeddings()
     app.run(debug=False, port=5000, threaded=True)

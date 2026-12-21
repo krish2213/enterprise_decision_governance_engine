@@ -57,9 +57,5 @@ Set by the app or the tests, or read by libraries. Do not put these in `.env`.
 
 | Name | Required | Default | Example | What it does | Read by | Notes |
 |---|---|---|---|---|---|---|
-| `EDGE_RUN_ID` | internal | — | `f9c82e3b…` | Run ID inside the tool server. | Set by `main.py` for the tool server; read by `edge/search.py`, `edge/sources.py`, `error_handler.py` | Lets the tool server store sources, errors and Serper usage under the right run. |
-| `EDGE_CLIENT_VECTOR_DIR` | internal | — | `rag/vector_store/runs/<run_id>` | This run's client-document vector store. | Set by `main.py`; read by `rag/doc_retriever.py` | Client retrieval sees only this run's documents. With no value, it returns nothing. |
-| `EDGE_CLIENT_COLLECTION` | internal | — | `client_<run_id>` | This run's Chroma collection name. | Set by `main.py`; read by `rag/doc_retriever.py` | As above. |
-| `HF_HUB_OFFLINE` | internal (library switch) | — | `1` | Stops Hugging Face Hub downloads. | Passed to the tool server by `main.py`; read by huggingface_hub | Set to `1` by `tests/conftest.py`. The embedding model must then already be cached. |
-| `TRANSFORMERS_OFFLINE` | internal (library switch) | — | `1` | Stops transformers downloads. | Passed to the tool server by `main.py`; read by transformers | Set to `1` by `tests/conftest.py`. |
-| `ANONYMIZED_TELEMETRY` | internal (library switch) | — | `False` | Chroma's telemetry switch. | Read by chromadb (not by EDGE code) | Set to `False` by `tests/conftest.py` so tests make no telemetry calls. |
+| `EDGE_RUN_ID` | internal | — | `f9c82e3b…` | Run ID inside the tool server. | Set by `main.py` for the tool server; read by `edge/search.py`, `edge/sources.py`, `error_handler.py`, `edge/embeddings.py`, `rag/doc_retriever.py` | Lets the tool server store sources, errors, Serper and embedding usage under the right run, and limits client-document retrieval to this run's chunks. |
+| `ANONYMIZED_TELEMETRY` | internal (library switch) | — | `False` | Chroma's telemetry switch. | Read by chromadb, which CrewAI may load (EDGE no longer uses Chroma) | Set to `False` by `tests/conftest.py` so tests make no telemetry calls. |

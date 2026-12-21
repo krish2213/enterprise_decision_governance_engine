@@ -15,22 +15,16 @@ from pathlib import Path
 from mcp.client.stdio import get_default_environment
 
 ROOT = Path(__file__).resolve().parent.parent
-TIMEOUT_S = 240  # cold start imports torch; observed ~45 s on the dev machine
+TIMEOUT_S = 240  # generous: cold start imports CrewAI's dependencies
 
 
 def _session(repo, tmp_path):
     run_id = repo.create_run("stdio-test", "stdio-test")
-    store = tmp_path / "client_store"
-    store.mkdir()
     env = {
         **get_default_environment(),
         "EDGE_RUN_ID": run_id,
         "DATABASE_URL": os.environ["DATABASE_URL"],
-        "EDGE_CLIENT_VECTOR_DIR": str(store),
-        "EDGE_CLIENT_COLLECTION": "client_test",
         "EDGE_DATA_DIR": str(tmp_path / "data"),
-        "HF_HUB_OFFLINE": "1",
-        "TRANSFORMERS_OFFLINE": "1",
         "ANONYMIZED_TELEMETRY": "False",
     }
     return subprocess.Popen(
@@ -76,7 +70,7 @@ def test_tool_call_answers_and_stdout_is_protocol_only(repo, tmp_path):
         )
         assert answered(1, deadline), "server did not answer initialize"
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        # This tool imports chromadb/numpy on first use (the call that used to hang).
+        # This tool uses numpy on first call (the import that used to hang on Windows).
         send(
             {
                 "jsonrpc": "2.0",

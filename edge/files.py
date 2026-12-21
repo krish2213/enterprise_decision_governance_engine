@@ -102,14 +102,6 @@ def run_docs_dir(run_id: str) -> str:
     return os.path.join(data_root(), "runs", _check_run_id(run_id), "client_docs")
 
 
-def run_vector_dir(run_id: str) -> str:
-    return os.path.join(data_root(), "rag", "vector_store", "runs", _check_run_id(run_id))
-
-
-def client_collection_name(run_id: str) -> str:
-    return f"client_{_check_run_id(run_id)}"
-
-
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -148,14 +140,13 @@ def move_uploads_to_run(run_id: str, uploads: list[dict]) -> str:
 
 
 def cleanup_expired(retention_days: float, now: float | None = None) -> list[str]:
-    """Delete per-run folders, per-run vector stores and stale staging folders
-    older than the retention period. Returns the removed paths."""
+    """Delete per-run folders and stale staging folders older than the retention
+    period. Returns the removed paths. (Document chunks are in the database.)"""
     now = now or time.time()
     cutoff = now - retention_days * 86400
     removed = []
     for parent in (
         os.path.join(data_root(), "runs"),
-        os.path.join(data_root(), "rag", "vector_store", "runs"),
         staging_dir(),
     ):
         if not os.path.isdir(parent):

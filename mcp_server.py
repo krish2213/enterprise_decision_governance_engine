@@ -217,7 +217,7 @@ def calculate_relevance_score(run_id: str = ""):
 # Native libraries the tools load. They must be imported before the stdio transport
 # starts reading stdin: on Windows, importing numpy during a tool call (while another
 # thread blocks reading the stdin pipe) was observed to hang forever (2026-12-21).
-PRELOAD_MODULES = ("numpy", "chromadb", "langchain_chroma", "sentence_transformers")
+PRELOAD_MODULES = ("numpy", "google.genai")
 
 
 def preload_native_modules() -> None:

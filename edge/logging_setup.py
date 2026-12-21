@@ -61,7 +61,6 @@ NOISY_LOGGERS = (
     "httpx",
     "mcp",
     "openai",
-    "sentence_transformers",
     "urllib3",
 )
 

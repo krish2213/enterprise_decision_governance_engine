@@ -143,6 +143,23 @@ class RunProfile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class DocChunk(Base):
+    """A document chunk and its embedding (decision 0007: replaces Chroma). scope is a
+    run id for client documents, or "principal" for the principal's shared documents."""
+
+    __tablename__ = "doc_chunks"
+    __table_args__ = (UniqueConstraint("scope", "chunk_id", name="uq_doc_chunk_scope_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(36), index=True)
+    chunk_id: Mapped[str] = mapped_column(String(64))
+    filename: Mapped[str] = mapped_column(String(255))
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    embedding_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ApiCache(Base):
     """Cached external responses (search, news, LLM). Key = sha256 of the request."""
 

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from edge.db import (
     ApiCache,
     ApiUsage,
+    DocChunk,
     Run,
     RunArtifact,
     RunError,
@@ -68,6 +69,10 @@ class RunRepository(Protocol):
     def list_sources(self, run_id: str) -> dict[str, str]: ...
     def save_profiles(self, run_id: str, profiles: dict[str, dict]) -> None: ...
     def get_profiles(self, run_id: str) -> dict[str, dict]: ...
+    def save_chunks(self, scope: str, chunks: list[dict]) -> None: ...
+    def list_chunks(self, scope: str) -> list[dict]: ...
+    def count_chunks(self, scope: str) -> int: ...
+    def delete_chunks_before(self, before: datetime, keep_scope: str) -> int: ...
 
 
 class SqlRunRepository:
@@ -331,6 +336,56 @@ class SqlRunRepository:
         with self._session() as s:
             rows = s.scalars(select(RunProfile).where(RunProfile.run_id == run_id))
             return {r.side: json.loads(r.profile_json) for r in rows}
+
+    # ── document chunks (vectors) ───────────────────────────────────────────
+    def save_chunks(self, scope: str, chunks: list[dict]) -> None:
+        """Upsert by (scope, chunk_id). Each chunk: chunk_id, filename, chunk_index,
+        text, embedding (list of floats)."""
+        with self._session() as s, s.begin():
+            for c in chunks:
+                row = s.scalars(
+                    select(DocChunk).where(
+                        DocChunk.scope == scope, DocChunk.chunk_id == c["chunk_id"]
+                    )
+                ).first()
+                if row is None:
+                    row = DocChunk(scope=scope, chunk_id=c["chunk_id"])
+                    s.add(row)
+                row.filename = c["filename"]
+                row.chunk_index = int(c["chunk_index"])
+                row.text = c["text"]
+                row.embedding_json = json.dumps(c["embedding"])
+
+    def list_chunks(self, scope: str) -> list[dict]:
+        with self._session() as s:
+            rows = s.scalars(select(DocChunk).where(DocChunk.scope == scope).order_by(DocChunk.id))
+            return [
+                {
+                    "chunk_id": r.chunk_id,
+                    "filename": r.filename,
+                    "chunk_index": r.chunk_index,
+                    "text": r.text,
+                    "embedding": json.loads(r.embedding_json),
+                }
+                for r in rows
+            ]
+
+    def count_chunks(self, scope: str) -> int:
+        with self._session() as s:
+            return int(
+                s.scalar(select(func.count()).select_from(DocChunk).where(DocChunk.scope == scope))
+                or 0
+            )
+
+    def delete_chunks_before(self, before: datetime, keep_scope: str) -> int:
+        """Retention: delete chunks created before `before`, except keep_scope's."""
+        with self._session() as s, s.begin():
+            rows = s.scalars(
+                select(DocChunk).where(DocChunk.created_at < before, DocChunk.scope != keep_scope)
+            ).all()
+            for r in rows:
+                s.delete(r)
+            return len(rows)
 
     # ── external API cache and usage ────────────────────────────────────────
     def cache_get(self, key: str) -> Any | None:

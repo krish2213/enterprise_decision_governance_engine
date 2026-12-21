@@ -2,8 +2,6 @@ import os
 import sys
 
 # Unit tests never reach the network: force Hugging Face offline mode.
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")  # Chroma telemetry off
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
