@@ -8,9 +8,11 @@ quotas at midnight Pacific time), including across daylight-saving changes.
 
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -49,6 +51,9 @@ class BudgetConfig:
     min_calls_per_run: int = 25
     max_retries: int = 3
     base_delay: float = 2.0
+    # Requests per minute for the model (15 for gemini-3.5-flash-lite on this project,
+    # AI Studio, 2026-12-21). 0 turns the limiter off.
+    rpm_limit: int = 15
 
 
 def config_from_env() -> BudgetConfig:
@@ -56,6 +61,7 @@ def config_from_env() -> BudgetConfig:
         daily_limit=int(os.getenv("EDGE_LLM_DAILY_LIMIT", "20")),
         safety_margin=int(os.getenv("EDGE_LLM_SAFETY_MARGIN", "2")),
         min_calls_per_run=int(os.getenv("EDGE_LLM_MIN_CALLS_PER_RUN", "25")),
+        rpm_limit=int(os.getenv("EDGE_LLM_RPM_LIMIT", "15")),
     )
 
 
@@ -99,11 +105,15 @@ class LlmBudget:
         config: BudgetConfig | None = None,
         sleep=time.sleep,
         clock=None,
+        monotonic=time.monotonic,
     ):
         self.repo, self.run_id = repo, run_id
         self.config = config or config_from_env()
         self._sleep = sleep
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._monotonic = monotonic
+        self._recent: collections.deque[float] = collections.deque()  # request times
+        self._rate_lock = threading.Lock()
         self.abort_reason: str | None = None
 
     def abort(self, reason: str) -> None:
@@ -158,6 +168,24 @@ class LlmBudget:
             )
         return None
 
+    # ── rate ────────────────────────────────────────────────────────────────
+    def _throttle(self) -> None:
+        """Wait so that at most rpm_limit requests start in any 60 seconds."""
+        limit = self.config.rpm_limit
+        if limit <= 0:
+            return
+        with self._rate_lock:
+            now = self._monotonic()
+            while self._recent and now - self._recent[0] >= 60:
+                self._recent.popleft()
+            if len(self._recent) >= limit:
+                wait = 60 - (now - self._recent[0])
+                self._sleep(wait)
+                now += wait
+                while self._recent and now - self._recent[0] >= 60:
+                    self._recent.popleft()
+            self._recent.append(now)
+
     # ── calls ───────────────────────────────────────────────────────────────
     def call(self, node: str, model: str, prompt: str, input_text: str, fn, cacheable=True):
         if self.abort_reason:
@@ -171,6 +199,7 @@ class LlmBudget:
         attempt = 0
         while True:
             self.check(node)
+            self._throttle()
             try:
                 result = fn()
             except Exception as e:

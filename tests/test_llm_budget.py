@@ -249,3 +249,52 @@ def test_quota_window_handles_dst_change():
     start, reset = quota_window(datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc))
     assert start == datetime(2026, 11, 1, 7, 0, tzinfo=timezone.utc)  # 00:00 PDT
     assert reset == datetime(2026, 11, 2, 8, 0, tzinfo=timezone.utc)  # 00:00 PST
+
+
+def test_calls_are_spaced_to_the_per_minute_limit(repo):
+    t = [0.0]
+    sleeps = []
+
+    def sleep(s):
+        sleeps.append(s)
+        t[0] += s
+
+    b = LlmBudget(
+        repo,
+        repo.create_run("A"),
+        BudgetConfig(daily_limit=100, rpm_limit=2),
+        sleep=sleep,
+        monotonic=lambda: t[0],
+    )
+    for i in range(3):
+        b.call("n", "m", f"p{i}", "", lambda: "ok")
+    assert sleeps == [60.0]  # the third call waits until the first is a minute old
+    t[0] += 30  # t=90: only the call at t=60 is inside the last minute
+    b.call("n", "m", "p3", "", lambda: "ok")
+    assert sleeps == [60.0]
+    b.call("n", "m", "p4", "", lambda: "ok")  # third in the window: waits for t=60 to age out
+    assert sleeps == [60.0, 30.0]
+
+
+def test_cached_replies_do_not_count_toward_the_minute(repo):
+    t = [0.0]
+    sleeps = []
+    b = LlmBudget(
+        repo,
+        repo.create_run("A"),
+        BudgetConfig(daily_limit=100, rpm_limit=1),
+        sleep=sleeps.append,
+        monotonic=lambda: t[0],
+    )
+    b.call("n", "m", "same", "", lambda: "ok")
+    b.call("n", "m", "same", "", lambda: "ok")  # cache hit
+    assert sleeps == []
+
+
+def test_rpm_limit_default_and_env(monkeypatch):
+    from edge.llm_budget import config_from_env
+
+    monkeypatch.delenv("EDGE_LLM_RPM_LIMIT", raising=False)
+    assert config_from_env().rpm_limit == 15
+    monkeypatch.setenv("EDGE_LLM_RPM_LIMIT", "0")  # 0 turns the limiter off
+    assert config_from_env().rpm_limit == 0
