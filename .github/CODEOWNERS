@@ -1,0 +1,4 @@
+# Owner of every file; GitHub requests this reviewer on each pull request.
+# Effective as a required review only if the main-branch ruleset turns on
+# "Require review from Code Owners" (see docs/ci.md).
+* @krish2213

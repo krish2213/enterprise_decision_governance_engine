@@ -225,7 +225,7 @@ pip install -r requirements-dev.txt -c constraints.txt
 
 `requirements.txt` lists the direct dependencies, pinned exactly. `constraints.txt` pins every package, including transitive ones, as generated from a clean install with Python 3.13.0 on Windows 11. That clean install was tested; installs on Linux or macOS have not been tested yet. A test checks that all three files are UTF-8 and exactly pinned.
 
-Run the offline tests with `pytest -q` and lint with `ruff check . && ruff format --check .`.
+Run the offline tests with `pytest -q` and lint with `ruff check . && ruff format --check .`. The same checks, plus the frontend build and a secret scan, run in GitHub Actions on every pull request to `main` (see `docs/ci.md`).
 
 **Live smoke test (manual, uses quota):** `python scripts/smoke_live.py` runs one principal/client pair from `inputs/` (synthetic test documents) through all 7 agents, with the CRM forced to the mock adapter. It refuses to start if another run is active or the daily LLM budget is too low. It prints the run id, LLM calls used by node, Serper credits, claims verified and failed, and the final status, but never key values. It makes live Gemini and Serper calls, so the tests never run it.
 
