@@ -44,6 +44,8 @@ class RunAborted(RuntimeError):
 class BudgetConfig:
     daily_limit: int = 20
     safety_margin: int = 2
+    # 19 measured for a complete run (2d376f15, 2026-12-21) plus a margin of 6 (about
+    # 30%) for retries and extra tool-call turns.
     min_calls_per_run: int = 25
     max_retries: int = 3
     base_delay: float = 2.0
@@ -53,7 +55,6 @@ def config_from_env() -> BudgetConfig:
     return BudgetConfig(
         daily_limit=int(os.getenv("EDGE_LLM_DAILY_LIMIT", "20")),
         safety_margin=int(os.getenv("EDGE_LLM_SAFETY_MARGIN", "2")),
-        # Placeholder: measure after the first complete run (docs/configuration.md).
         min_calls_per_run=int(os.getenv("EDGE_LLM_MIN_CALLS_PER_RUN", "25")),
     )
 

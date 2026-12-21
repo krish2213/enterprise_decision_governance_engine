@@ -11,7 +11,7 @@ def client(repo, monkeypatch, tmp_path):
 
     monkeypatch.setenv("EDGE_DATA_DIR", str(tmp_path))
     # Tests set the budget explicitly: the default daily limit is below one run's
-    # placeholder minimum until the owner sets it from AI Studio.
+    # minimum calls per run (25) until the owner sets it from AI Studio.
     monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "100")
     started = []
     monkeypatch.setattr(api, "_start_thread", lambda *a: started.append(a))

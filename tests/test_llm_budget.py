@@ -121,7 +121,7 @@ def test_can_start_run(repo):
     assert "nearly spent" in b.start_refusal()
 
 
-def test_min_calls_per_run_placeholder_default(monkeypatch):
+def test_min_calls_per_run_default_is_measured_plus_margin(monkeypatch):
     from edge.llm_budget import BudgetConfig, config_from_env
 
     monkeypatch.delenv("EDGE_LLM_MIN_CALLS_PER_RUN", raising=False)
