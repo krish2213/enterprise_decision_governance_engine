@@ -2,7 +2,8 @@
 of model, prompt and input, retries with backoff, and a daily budget guard that stops
 a run cleanly before the free-tier quota runs out.
 
-The day window is UTC midnight. Gemini's reset time may differ (VERIFY in AI Studio).
+The quota day starts at midnight America/Los_Angeles (Google resets Gemini daily
+quotas at midnight Pacific time), including across daylight-saving changes.
 """
 
 from __future__ import annotations
@@ -13,8 +14,10 @@ import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 PROVIDER = "gemini"
+QUOTA_TZ = ZoneInfo("America/Los_Angeles")  # needs tzdata on Windows (in constraints.txt)
 _RETRYABLE = (
     "429",
     "rate limit",
@@ -50,6 +53,17 @@ def config_from_env() -> BudgetConfig:
     )
 
 
+def quota_day_start(now: datetime) -> datetime:
+    """Start of the current quota day (midnight Pacific), returned in UTC because
+    usage timestamps are stored in UTC. Midnight is never ambiguous or skipped in
+    this zone (US clocks change at 02:00), so the result is always well defined."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    local = now.astimezone(QUOTA_TZ)
+    start = datetime(local.year, local.month, local.day, tzinfo=QUOTA_TZ)
+    return start.astimezone(timezone.utc)
+
+
 def llm_cache_key(model: str, prompt: str, input_text: str) -> str:
     raw = json.dumps([PROVIDER, model, prompt, input_text], ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -76,8 +90,7 @@ class LlmBudget:
 
     # ── quota ───────────────────────────────────────────────────────────────
     def _day_start(self) -> datetime:
-        now = self._clock()
-        return now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return quota_day_start(self._clock())
 
     def used_today(self) -> int:
         return self.repo.usage_units_since(PROVIDER, self._day_start())

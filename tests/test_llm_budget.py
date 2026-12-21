@@ -109,7 +109,7 @@ def test_daily_guard_counts_all_runs_today_only(repo):
     assert b.used_today() == 4  # usage from any run today counts
     tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
     b2, _ = make(repo, now=tomorrow)
-    assert b2.used_today() == 0  # the window resets at the next UTC midnight
+    assert b2.used_today() == 0  # the window resets at the next Pacific midnight
 
 
 def test_can_start_run(repo):
@@ -155,3 +155,53 @@ def test_wrap_llm_does_not_cache_tool_calls(repo):
     tools = [{"name": "t"}]
     assert llm.call("x", tools=tools) == "answer 1"
     assert llm.call("x", tools=tools) == "answer 2"
+
+
+UTC = timezone.utc
+
+
+@pytest.mark.parametrize(
+    "now, expected_start",
+    [
+        # Winter (PST, UTC-8): the quota day starts at 08:00 UTC.
+        (datetime(2026, 1, 15, 7, 59, tzinfo=UTC), datetime(2026, 1, 14, 8, 0, tzinfo=UTC)),
+        (datetime(2026, 1, 15, 8, 0, tzinfo=UTC), datetime(2026, 1, 15, 8, 0, tzinfo=UTC)),
+        # Summer (PDT, UTC-7): the quota day starts at 07:00 UTC.
+        (datetime(2026, 7, 15, 6, 59, tzinfo=UTC), datetime(2026, 7, 14, 7, 0, tzinfo=UTC)),
+        (datetime(2026, 7, 15, 7, 0, tzinfo=UTC), datetime(2026, 7, 15, 7, 0, tzinfo=UTC)),
+        # Spring forward, Sun 8 Mar 2026: the day starts in PST and lasts 23 hours.
+        (datetime(2026, 3, 8, 12, 0, tzinfo=UTC), datetime(2026, 3, 8, 8, 0, tzinfo=UTC)),
+        (datetime(2026, 3, 9, 6, 59, tzinfo=UTC), datetime(2026, 3, 8, 8, 0, tzinfo=UTC)),
+        (datetime(2026, 3, 9, 7, 0, tzinfo=UTC), datetime(2026, 3, 9, 7, 0, tzinfo=UTC)),
+        # Fall back, Sun 1 Nov 2026: the day starts in PDT and lasts 25 hours.
+        (datetime(2026, 11, 2, 7, 30, tzinfo=UTC), datetime(2026, 11, 1, 7, 0, tzinfo=UTC)),
+        (datetime(2026, 11, 2, 8, 0, tzinfo=UTC), datetime(2026, 11, 2, 8, 0, tzinfo=UTC)),
+    ],
+)
+def test_quota_day_starts_at_pacific_midnight_across_dst(now, expected_start):
+    from edge.llm_budget import quota_day_start
+
+    start = quota_day_start(now)
+    assert start == expected_start
+    assert start.tzinfo is not None and start.utcoffset() == timedelta(0)  # stored as UTC
+
+
+def test_daily_guard_resets_at_next_pacific_midnight(repo):
+    from zoneinfo import ZoneInfo
+
+    from edge.llm_budget import quota_day_start
+
+    for _ in range(3):
+        repo.record_usage(None, "gemini", "n", "llm", 1, cached=False)
+    now = datetime.now(UTC)
+    pacific = ZoneInfo("America/Los_Angeles")
+    la = now.astimezone(pacific)
+    # Wall-clock arithmetic: midnight of the next Pacific calendar day.
+    next_midnight = datetime(la.year, la.month, la.day, tzinfo=pacific) + timedelta(days=1)
+    just_before = next_midnight.astimezone(UTC) - timedelta(minutes=1)
+    just_after = next_midnight.astimezone(UTC) + timedelta(minutes=1)
+    assert quota_day_start(just_before) <= now
+    b_before, _ = make(repo, now=just_before)
+    b_after, _ = make(repo, now=just_after)
+    assert b_before.used_today() >= 3
+    assert b_after.used_today() == 0
