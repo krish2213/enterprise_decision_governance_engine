@@ -23,6 +23,7 @@ export default function ClientInputStep({ onNext, onBack, addToast, principalCom
   const [orgName, setOrgName] = useState('')
   const [clientFile, setClientFile] = useState(null)
   const [clientUploaded, setClientUploaded] = useState(false)
+  const [uploadId, setUploadId] = useState(null)
   const [uploading, setUploading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [apiError, setApiError] = useState(null)
@@ -37,6 +38,7 @@ export default function ClientInputStep({ onNext, onBack, addToast, principalCom
     }
     setClientFile(f)
     setClientUploaded(false)
+    setUploadId(null)
   }
 
   const uploadClientDoc = async () => {
@@ -50,6 +52,7 @@ export default function ClientInputStep({ onNext, onBack, addToast, principalCom
       const data = await res.json()
       if (data.success) {
         setClientUploaded(true)
+        setUploadId(data.upload_id || null)
         addToast('success', data.message || `Client document uploaded.`)
       } else {
         addToast('error', data.error || 'Upload failed.')
@@ -74,7 +77,11 @@ export default function ClientInputStep({ onNext, onBack, addToast, principalCom
       const res = await fetch('/api/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ org_name: orgName.trim(), principal_company_name: principalCompanyName || '' }),
+        body: JSON.stringify({
+          org_name: orgName.trim(),
+          principal_company_name: principalCompanyName || '',
+          upload_ids: uploadId ? [uploadId] : [],
+        }),
       })
       const data = await res.json()
       if (res.status === 409) {
@@ -197,7 +204,7 @@ export default function ClientInputStep({ onNext, onBack, addToast, principalCom
                       : <><Upload size={11} /> Upload</>}
                   </button>
                 ) : (
-                  <button onClick={() => { setClientFile(null); setClientUploaded(false) }}
+                  <button onClick={() => { setClientFile(null); setClientUploaded(false); setUploadId(null) }}
                     className="text-xs px-2 py-1 rounded-lg"
                     style={{ color: 'var(--text-muted)', border: '1px solid var(--border)' }}>
                     Remove

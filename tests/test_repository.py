@@ -73,15 +73,16 @@ def test_resolve_errors_only_touches_that_run(repo):
     assert repo.list_errors(b)[0]["resolved"] is False
 
 
-def test_claim_uploads_explicit_and_legacy(repo):
+def test_claim_uploads_only_the_named_ones(repo):
     u1 = repo.create_upload("a.txt", "a.txt", "/x/a.txt", 3, "h1")
-    u2 = repo.create_upload("b.txt", "b.txt", "/x/b.txt", 3, "h2")
+    u2 = repo.create_upload("b.txt", "b.txt", "/x/b.txt", 3, "h2")  # another visitor's
     r1 = repo.create_run("A")
     assert [u["upload_id"] for u in repo.claim_uploads(r1, [u1])] == [u1]
     r2 = repo.create_run("B")
-    assert [u["upload_id"] for u in repo.claim_uploads(r2)] == [u2]  # u1 already claimed
-    r3 = repo.create_run("C")
-    assert repo.claim_uploads(r3) == []
+    assert repo.claim_uploads(r2) == []  # no ids: nothing, never someone else's file
+    assert repo.claim_uploads(r2, []) == []
+    assert repo.claim_uploads(r2, [u1]) == []  # already claimed by run A
+    assert [u["upload_id"] for u in repo.claim_uploads(r2, [u2])] == [u2]
 
 
 def test_update_run_rejects_unknown_fields(repo):

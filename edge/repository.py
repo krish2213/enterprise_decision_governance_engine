@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import threading
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from sqlalchemy import func, select, update
@@ -472,18 +472,13 @@ class SqlRunRepository:
             )
         return upload_id
 
-    def claim_uploads(
-        self, run_id: str, upload_ids: list[str] | None = None, max_age_minutes: int = 30
-    ) -> list[dict]:
-        """Attach staged uploads to a run. With explicit ids, claim exactly those;
-        otherwise (legacy frontend) claim unclaimed uploads from the last N minutes."""
+    def claim_uploads(self, run_id: str, upload_ids: list[str] | None = None) -> list[dict]:
+        """Attach the named, still unclaimed uploads to a run. Without ids nothing is
+        claimed: a run never picks up a file another visitor uploaded."""
+        if not upload_ids:
+            return []
         with self._session() as s, s.begin():
-            q = select(Upload).where(Upload.run_id.is_(None))
-            if upload_ids:
-                q = q.where(Upload.id.in_(upload_ids))
-            else:
-                cutoff = utcnow() - timedelta(minutes=max_age_minutes)
-                q = q.where(Upload.created_at >= cutoff)
+            q = select(Upload).where(Upload.run_id.is_(None), Upload.id.in_(upload_ids))
             rows = s.scalars(q.order_by(Upload.created_at)).all()
             now = utcnow()
             out = []

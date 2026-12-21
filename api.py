@@ -153,8 +153,8 @@ def upload_principal():
 
 @app.route("/api/upload/client", methods=["POST"])
 def upload_client():
-    """Stage a client document. It is attached to the next run (or to the run
-    whose /api/run request lists its upload_id) and indexed only for that run."""
+    """Stage a client document. It is attached only to the run whose /api/run request
+    lists its upload_id, and indexed only for that run."""
     if not edge_files.uploads_enabled():
         return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
     if "file" not in request.files:
@@ -175,7 +175,7 @@ def upload_client():
             "success": True,
             "filename": stored_name,
             "upload_id": upload_id,
-            "message": f'"{stored_name}" uploaded. It will be used by the next run only.',
+            "message": f'"{stored_name}" uploaded. It will be used by the run you start next.',
         }
     )
 
