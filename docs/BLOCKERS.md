@@ -31,6 +31,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Create custom Lead fields with API names `EDGE_Score` (decimal), `EDGE_Verdict` (single line), `EDGE_Run_ID` (single line) before using `EDGE_CRM_MODE=zoho`.
 - Default applied: mock adapter everywhere; nothing was sent to Zoho.
 - Note: the CRM push still runs automatically at the end of a run; the approval step (`awaiting_approval`, approve/reject) is Phase 5.
+- Update 2026-12-21: the design changes in Phase D (decision 0006): per-push OAuth on `accounts.zoho.in`, no stored refresh token, score and verdict in the Description, `EDGE_*` custom fields only if they exist. The open checks move to B16.
 
 ## B7 — Serper news endpoint and credit cost
 - Could not read Serper's docs offline. Assumed `POST https://google.serper.dev/news` with `{"q", "num"}` returning a `news` list (title, snippet, date, source), and 1 credit per request. Marked `# VERIFY endpoint` in `edge/search.py`.
@@ -83,3 +84,11 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Limitation of this finding: the typed profile values of that run were not stored (fixed going forward by item 3 of branch `scoring-hardening`), so the empty `minimum_client_scale` is inferred from the reason string and the stored source text, not read directly.
 - Not fixed: closing the gap means new typed fields (principal capacity; client's minimum partner capacity) and a second size rule, which is a scoring-model change, not a prompt or parser defect. Owner decision; scores were not tuned.
 
+
+## B16 — Open checks for the live MVP (added 2026-12-21; each is verified when its phase is reached, not assumed)
+- **Gemini embedding model:** current model name and its free-tier limits (owner, in AI Studio). Needed for Phase B (`GEMINI_EMBED_MODEL`; no default in code).
+- **Render:** whether the final "Deploy Web Service" click asks for a card (seen: none up to the instance-type step); peak memory of API plus tool server during a real run against the 512 MB limit; cold-start time.
+- **Vercel:** behaviour of the `/api/*` external rewrite while Render is waking (the UI retries either way); Hobby terms for a personal portfolio demo.
+- **Zoho (India, Free edition):** scopes needed for `Leads/upsert` versus insert; whether Free edition allows the `EDGE_*` custom fields; the `api_domain` and `accounts-server` values returned for an India account. Checked on the first real push.
+- **LangGraph + CrewAI:** spike result (hooks, tool log and the MCP subprocess inside a node; Postgres and SQLite checkpointers).
+- **Package pins:** exact versions of `langgraph`, its checkpointers, `psycopg[binary]`, `waitress` and the frontend packages, resolved in a fresh venv / lockfile in their phase.
