@@ -7,7 +7,7 @@ class ConfigError(RuntimeError):
     """A required setting is missing or invalid. Messages never include values."""
 
 
-REQUIRED = ("GEMINI_API_KEY", "GEMINI_MODEL", "SERPER_API_KEY")
+REQUIRED = ("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_EMBED_MODEL", "SERPER_API_KEY")
 ZOHO_REQUIRED = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN")
 
 
@@ -60,6 +60,19 @@ def gemini_model() -> str:
 
 def gemini_api_key() -> str:
     return _required("GEMINI_API_KEY")
+
+
+def gemini_embed_model() -> str:
+    """Embedding model id (e.g. gemini-embedding-001). No default: confirm the current
+    name in Google's docs or AI Studio. A "models/" prefix is accepted and dropped."""
+    value = _required("GEMINI_EMBED_MODEL")
+    model_id = value[len("models/") :] if value.startswith("models/") else value
+    if "/" in model_id or not model_id.startswith("gemini-"):
+        raise ConfigError(
+            "GEMINI_EMBED_MODEL must be a Gemini embedding model id starting with gemini- "
+            "(for example gemini-embedding-001). See .env.example."
+        )
+    return model_id
 
 
 def review_debate_enabled() -> bool:

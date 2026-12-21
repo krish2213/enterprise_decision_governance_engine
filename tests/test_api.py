@@ -199,10 +199,18 @@ def test_startup_reports_missing_settings_before_touching_the_database(monkeypat
     import api
     import config
 
-    for name in ("GEMINI_API_KEY", "GEMINI_MODEL", "SERPER_API_KEY", "EDGE_CRM_MODE"):
+    for name in (
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "GEMINI_EMBED_MODEL",
+        "SERPER_API_KEY",
+        "EDGE_CRM_MODE",
+    ):
         monkeypatch.delenv(name, raising=False)
     migrated = []
     monkeypatch.setattr(api, "init_db", lambda *a, **k: migrated.append(1))
-    with pytest.raises(config.ConfigError, match="GEMINI_API_KEY, GEMINI_MODEL, SERPER_API_KEY"):
+    with pytest.raises(
+        config.ConfigError, match="GEMINI_API_KEY, GEMINI_MODEL, GEMINI_EMBED_MODEL, SERPER_API_KEY"
+    ):
         api.startup()
     assert migrated == []

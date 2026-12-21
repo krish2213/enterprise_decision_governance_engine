@@ -1,19 +1,143 @@
 """Embedding provider behind a small interface, so tests can inject a fake.
 
-The real model is loaded lazily on first use (not at import time).
+The default is Gemini's embedding API (decision 0007): no local model, so the backend
+fits Render's 512 MB. Requests are batched, every vector is cached in the database by
+a hash of model, task and text, and each request is counted per run under provider
+`gemini_embed`, node `embedding`. The client is built lazily on first use.
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
+import os
 import threading
-from typing import Protocol
+import time
+from typing import Callable, Protocol
 
-EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+EMBED_PROVIDER = "gemini_embed"
+EMBED_NODE = "embedding"
+EMBED_DIM = 768  # smaller vectors than the model's default; plenty for similarity
+BATCH_SIZE = 100
 
 
 class Embedder(Protocol):
     def embed_query(self, text: str) -> list[float]: ...
     def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
+
+
+@contextlib.contextmanager
+def use_run(run_id: str | None):
+    """Count embedding requests made inside this block against run_id."""
+    from error_handler import current_run_id as run_var
+
+    token = run_var.set(run_id)
+    try:
+        yield
+    finally:
+        run_var.reset(token)
+
+
+def current_run_id() -> str | None:
+    """The pipeline's run (error_handler.current_run_id, set by main and use_run), else
+    EDGE_RUN_ID (the tool server's run)."""
+    from error_handler import current_run_id as run_var
+
+    return run_var.get() or os.getenv("EDGE_RUN_ID") or None
+
+
+def _cache_key(model: str, task: str, text: str) -> str:
+    raw = json.dumps([EMBED_PROVIDER, model, EMBED_DIM, task, text], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+class GeminiEmbedder:
+    """embed_fn(texts, task_type) -> one vector per text (the API call, injectable)."""
+
+    def __init__(
+        self,
+        model: str,
+        embed_fn: Callable[[list[str], str], list[list[float]]],
+        repo=None,
+        batch_size: int = BATCH_SIZE,
+        max_retries: int = 3,
+        base_delay: float = 2.0,
+        sleep=time.sleep,
+    ):
+        self.model, self._embed_fn, self.repo = model, embed_fn, repo
+        self.batch_size, self.max_retries, self.base_delay = batch_size, max_retries, base_delay
+        self._sleep = sleep
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed([str(text)], "RETRIEVAL_QUERY")[0]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._embed([str(t) for t in texts], "RETRIEVAL_DOCUMENT")
+
+    def _record(self, units: int, cached: bool) -> None:
+        if self.repo is not None:
+            self.repo.record_usage(
+                current_run_id(), EMBED_PROVIDER, EMBED_NODE, "embed", units, cached
+            )
+
+    def _embed(self, texts: list[str], task: str) -> list[list[float]]:
+        keys = [_cache_key(self.model, task, t) for t in texts]
+        out: list[list[float] | None] = [None] * len(texts)
+        if self.repo is not None:
+            for i, k in enumerate(keys):
+                out[i] = self.repo.cache_get(k)
+            if any(v is not None for v in out):
+                self._record(0, cached=True)
+        missing = [i for i, v in enumerate(out) if v is None]
+        for start in range(0, len(missing), self.batch_size):
+            batch = missing[start : start + self.batch_size]
+            vectors = self._request([texts[i] for i in batch], task)
+            for i, vec in zip(batch, vectors, strict=True):
+                out[i] = vec
+                if self.repo is not None:
+                    self.repo.cache_put(
+                        keys[i], EMBED_PROVIDER, {"model": self.model, "task": task}, vec
+                    )
+        return out  # type: ignore[return-value]
+
+    def _request(self, texts: list[str], task: str) -> list[list[float]]:
+        from edge.llm_budget import _retryable
+
+        attempt = 0
+        while True:
+            try:
+                vectors = self._embed_fn(texts, task)
+            except Exception as e:
+                self._record(1, cached=False)
+                if attempt >= self.max_retries or not _retryable(e):
+                    raise
+                self._sleep(self.base_delay * (2**attempt))
+                attempt += 1
+                continue
+            self._record(1, cached=False)
+            if len(vectors) != len(texts):
+                raise RuntimeError(
+                    f"Embedding API returned {len(vectors)} vectors for {len(texts)} texts."
+                )
+            return [list(map(float, v)) for v in vectors]
+
+
+def gemini_embed_fn(model: str, api_key: str) -> Callable[[list[str], str], list[list[float]]]:
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+
+    def embed(texts: list[str], task: str) -> list[list[float]]:
+        resp = client.models.embed_content(
+            model=model,
+            contents=texts,
+            config=types.EmbedContentConfig(task_type=task, output_dimensionality=EMBED_DIM),
+        )
+        return [e.values for e in (resp.embeddings or [])]
+
+    return embed
 
 
 _lock = threading.Lock()
@@ -24,9 +148,13 @@ def get_embedder() -> Embedder:
     global _embedder
     with _lock:
         if _embedder is None:
-            from langchain_huggingface.embeddings import HuggingFaceEmbeddings
+            import config
+            from edge.repository import get_repository
 
-            _embedder = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
+            model = config.gemini_embed_model()
+            _embedder = GeminiEmbedder(
+                model, gemini_embed_fn(model, config.gemini_api_key()), repo=get_repository()
+            )
         return _embedder
 
 

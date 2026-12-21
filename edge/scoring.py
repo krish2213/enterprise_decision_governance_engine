@@ -206,9 +206,9 @@ def score_contexts(company: dict, client: dict, sources: dict[str, str], embedde
                     from edge.embeddings import get_embedder
 
                     embedder = get_embedder()
-                sims[dim] = _cosine(
-                    embedder.embed_query(source_text), embedder.embed_query(str(target_text))
-                )
+                # one request for both texts (same task type, so comparable)
+                a, b = embedder.embed_documents([source_text, str(target_text)])
+                sims[dim] = _cosine(a, b)
             except Exception as e:  # surfaced as a failed dimension, and logged by caller
                 sims[dim] = None
                 errors[dim] = f"{type(e).__name__}: {e}"
