@@ -12,7 +12,10 @@ python-dotenv==1.1.1
 # Agents and tool server
 # CLAUDE.md asks for a tested CrewAI 1.15.x; 1.11.0 is what is installed and
 # is kept until an upgrade can be tested (see docs/BLOCKERS.md).
-crewai==1.11.0
+# The google-genai extra installs CrewAI's native Gemini provider; without it
+# LLM(model="gemini/...") raises ImportError on a clean install.
+crewai[google-genai]==1.11.0
+google-genai==1.65.0  # Apache-2.0; matches crewai 1.11.0's ~=1.65.0 extra
 crewai-tools[mcp]==1.11.0
 mcp==1.26.0
 pydantic==2.11.10

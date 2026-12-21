@@ -5,7 +5,7 @@ import config
 
 def test_gemini_model_read_from_env(monkeypatch):
     monkeypatch.setenv("GEMINI_MODEL", "gemini-test-lite")
-    assert config.gemini_model() == "gemini-test-lite"
+    assert config.gemini_model() == "gemini/gemini-test-lite"
 
 
 def test_gemini_model_missing_raises_clear_error(monkeypatch):
@@ -52,3 +52,35 @@ def test_env_example_lists_every_name_the_code_reads():
     missing = read - declared - internal
     assert not missing, f".env.example is missing: {sorted(missing)}"
     assert "NEWS_API_KEY" not in declared and "NEWSAPI_KEY" not in declared
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("gemini-test-lite", "gemini/gemini-test-lite"),
+        ("gemini/gemini-test-lite", "gemini/gemini-test-lite"),
+        (" gemini/gemma-test ", "gemini/gemma-test"),
+    ],
+)
+def test_gemini_model_is_routed_to_native_gemini_provider(monkeypatch, value, expected):
+    monkeypatch.setenv("GEMINI_MODEL", value)
+    assert config.gemini_model() == expected
+
+
+@pytest.mark.parametrize("value", ["gemini/placeholder", "gpt-4o", "openai/gemini-x", "flash"])
+def test_gemini_model_rejects_names_crewai_would_not_send_to_gemini(monkeypatch, value):
+    # CrewAI 1.11 sends "gemini/<x>" to LiteLLM unless <x> starts with gemini-, gemma-
+    # or learnlm-, and sends a bare "gemini-x" to its OpenAI provider.
+    monkeypatch.setenv("GEMINI_MODEL", value)
+    with pytest.raises(config.ConfigError, match="GEMINI_MODEL"):
+        config.gemini_model()
+
+
+def test_crewai_builds_native_gemini_provider_offline():
+    """Guards the crewai[google-genai] dependency: fails on an install without google-genai."""
+    pytest.importorskip("crewai")
+    from crewai import LLM
+
+    llm = LLM(model="gemini/gemini-placeholder", api_key="dummy")
+    assert type(llm).__name__ == "GeminiCompletion"
+    assert type(llm).__module__.startswith("crewai.llms.providers.gemini")

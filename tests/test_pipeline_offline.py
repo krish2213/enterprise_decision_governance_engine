@@ -85,7 +85,7 @@ def make_engine(result):
 def pipeline(monkeypatch, repo):
     import main
 
-    monkeypatch.setenv("GEMINI_MODEL", "fake-model")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-fake-model")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
     monkeypatch.setattr(main, "LLM", lambda **kw: SimpleNamespace(model="fake", call=None))
     monkeypatch.setattr(main, "Agent", FakeAgent)
