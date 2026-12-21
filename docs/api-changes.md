@@ -23,3 +23,4 @@ changes below are additive unless marked **changed**.
 | `GET /healthz` | **New.** `200 {"status":"ok","database":"ok"}`; `503 {"status":"degraded","database":"error"}` if the database check fails. The legacy `/api/health` is unchanged. |
 | `GET /api/version` | **New.** `{"version": "2.0.0.dev0", "git_sha": <EDGE_GIT_SHA or null>}`. |
 | All responses | Add `X-Request-ID`: the client's value if it matches `[A-Za-z0-9._-]{1,64}`, otherwise a generated 32-char hex id. |
+| PDF uploads | **Changed.** Both upload endpoints parse PDFs with `pypdf` at upload time. An unreadable, encrypted, page-less or text-less (scanned) PDF returns 400 with a message starting `Invalid file:`; a bad client PDF is no longer staged and then fails the next run. |

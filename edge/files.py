@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 import shutil
@@ -40,6 +41,33 @@ def uploads_enabled() -> bool:
     return os.getenv("EDGE_UPLOADS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
 
 
+_PDF_TEXT_CHECK_PAGES = 20
+
+
+def check_pdf(data: bytes) -> None:
+    """Parse the PDF now so a bad file fails at upload, not later in the run.
+    Rejects unreadable, encrypted, page-less and text-less (e.g. scanned) PDFs.
+    Raises ValueError with a message safe to show the user."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        encrypted = reader.is_encrypted
+        pages = [] if encrypted else reader.pages[:_PDF_TEXT_CHECK_PAGES]
+        page_count = 0 if encrypted else len(reader.pages)
+        has_text = any((page.extract_text() or "").strip() for page in pages)
+    except Exception as e:  # any parser error means the file is unusable
+        raise ValueError(f"File is not a readable PDF ({type(e).__name__}).") from e
+    if encrypted:
+        raise ValueError("PDF is encrypted; upload an unencrypted copy.")
+    if page_count == 0:
+        raise ValueError("File is not a readable PDF (no pages).")
+    if not has_text:
+        raise ValueError(
+            "PDF has no extractable text in its first pages (scanned PDFs are not supported)."
+        )
+
+
 def validate_upload(data: bytes, safe_name: str) -> None:
     """Check size and that the content matches the extension. Raises ValueError."""
     if not data:
@@ -47,8 +75,10 @@ def validate_upload(data: bytes, safe_name: str) -> None:
     if len(data) > max_upload_bytes():
         raise ValueError(f"File is larger than {max_upload_bytes() // (1024 * 1024)} MB.")
     ext = safe_name.rsplit(".", 1)[-1].lower()
-    if ext == "pdf" and not data.startswith(b"%PDF-"):
-        raise ValueError("File does not look like a PDF.")
+    if ext == "pdf":
+        if not data.startswith(b"%PDF-"):
+            raise ValueError("File does not look like a PDF.")
+        check_pdf(data)
     if ext == "txt":
         if b"\x00" in data:
             raise ValueError("Text file contains binary data.")

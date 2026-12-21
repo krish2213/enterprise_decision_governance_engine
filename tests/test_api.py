@@ -2,6 +2,8 @@ import io
 
 import pytest
 
+from tests.pdf_fixture import make_pdf
+
 
 @pytest.fixture
 def client(repo, monkeypatch, tmp_path):
@@ -135,7 +137,16 @@ def test_upload_content_must_match_type(client):
     assert _upload(client, "bin.txt", b"abc\x00def").status_code == 400
     assert _upload(client, "latin1.txt", "caf\u00e9".encode("latin-1")).status_code == 400
     assert _upload(client, "empty.txt", b"").status_code == 400
-    assert _upload(client, "ok.pdf", b"%PDF-1.4 minimal").status_code == 200
+    assert _upload(client, "ok.pdf", make_pdf("Hello EDGE")).status_code == 200
+
+
+@pytest.mark.parametrize("endpoint", ["/api/upload/client", "/api/upload/principal"])
+def test_unparseable_pdf_fails_at_upload_time(client, repo, endpoint):
+    r = _upload(client, "broken.pdf", b"%PDF-1.4 minimal", endpoint)
+    assert r.status_code == 400
+    assert "not a readable PDF" in r.get_json()["error"]
+    if endpoint == "/api/upload/client":
+        assert repo.claim_uploads("any-run", None) == []  # nothing was staged
 
 
 def test_upload_size_limit(client, monkeypatch):
