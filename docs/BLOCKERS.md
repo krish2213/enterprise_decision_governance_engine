@@ -69,3 +69,8 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Cause, found offline with a stack dump: the tool server hung while importing numpy during the call (chromadb ← langchain_chroma), while another thread was reading stdin. Likely a Windows-specific lock between the pipe read and native library start-up (inferred, not proven). The stdout channel was clean: only protocol messages.
 - Fixed: native libraries are imported before the server starts (`5394359`); tool prints go to stderr (`95c2cd4`); every tool call has a time limit and a timeout fails the run (`dc3c75a`); Ctrl+C in `scripts/smoke_live.py` marks the run failed (`3d10b3d`).
 - Still to verify: one live smoke run end to end. Cold start of the tool server takes about 45 s on this machine (CrewAI allows 120 s).
+
+## B14 — Advocate/Skeptic review not yet run live (Phase 5a)
+- The review is tested with a fake LLM only. Unknown until a live run: whether `gemini-3.5-flash-lite` returns parseable findings JSON for both roles, how often its citations pass the verified-claim check, and the real number of Gemini calls per run (expected +2 over the earlier smoke run's stages, plus retries).
+- An unparseable reply fails the review and therefore the run (by design: never reported as "no adjustments"). If this happens often, the fix belongs in the prompt or in structured output, not in a lenient parser.
+- Owner: run `python scripts/smoke_live.py` once, check the run's `review` artifact and `usage.gemini.by_node` (`advocate`, `skeptic`), then update `EDGE_LLM_MIN_CALLS_PER_RUN` (B8).

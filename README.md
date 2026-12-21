@@ -5,7 +5,7 @@
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
 [![React 18](https://img.shields.io/badge/React-18.2.0-61dafb)](https://react.dev/)
-[![CrewAI + AutoGen](https://img.shields.io/badge/CrewAI%20%2B%20AutoGen-Multi--Agent-FF6B35)](https://www.crewai.com/)
+[![CrewAI](https://img.shields.io/badge/CrewAI-Multi--Agent-FF6B35)](https://www.crewai.com/)
 [![Google Gemini](https://img.shields.io/badge/LLM-Google%20Gemini%202.5%20Flash-4285F4)](https://ai.google.dev/)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
@@ -30,7 +30,7 @@
 
 ## Overview
 
-B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lead qualification and outreach strategy generation. It leverages **multi-agent AI** (CrewAI + AutoGen), **advanced RAG** (Retrieval-Augmented Generation), and **LLMs** to analyze company data, score compatibility, and generate personalized sales strategies.
+B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lead qualification and outreach strategy generation. It leverages **multi-agent AI** (CrewAI), **advanced RAG** (Retrieval-Augmented Generation), and **LLMs** to analyze company data, score compatibility, and generate personalized sales strategies.
 
 **What it does:**
 
@@ -48,7 +48,7 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 | Feature | Description |
 |---|---|
 | Multi-Agent AI System | 6+ specialized agents: Analyst, Synthesizer, Scorer, Auditor, Presenter, Outreach Strategist |
-| Debate & Review | AutoGen-powered compatibility debate for objective, consensus-driven scoring |
+| Debate & Review | Advocate and Skeptic argue from verified claims; a deterministic Python arbiter applies a bounded change |
 | RAG-Enhanced Analysis | Semantic document retrieval with HuggingFace embeddings |
 | Intelligent Lead Scoring | Multi-factor compatibility scoring with explainable reasoning |
 | Automated Outreach | AI-generated email sequences tailored to decision-maker roles |
@@ -68,7 +68,6 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 |---|---|---|
 | Framework | Flask + Flask-CORS | REST API, file upload handling, CORS support |
 | Agent Orchestration | CrewAI | Multi-agent workflow management & task execution |
-| Agent Framework | AutoGen (Microsoft) | Debate engine for score governance & consensus |
 | LLM | Google Gemini 2.5-Flash | Language model inference (sole LLM provider) |
 | RAG System | LangChain + Chroma | Document retrieval & semantic search |
 | Embeddings | Sentence-Transformers | Text embedding model: all-MiniLM-L6-v2 |
@@ -115,9 +114,10 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
     │  HuggingFace │   │  · Collector       │  │  Zoho CRM      │
     │  MiniLM-L6   │   │  · Synthesizer     │  │  MCP Tools     │
     │              │   │  · Scorer          │  └────────────────┘
-    │  + AutoGen   │   │  · Auditor         │
-    │    Debate    │   │  · Presenter       │
-    │    Engine    │   │  · Outreach        │
+    │              │   │  · Auditor →       │
+    │              │   │    review tool     │
+    │              │   │  · Presenter       │
+    │              │   │  · Outreach        │
     └──────────────┘   └────────────────────┘
 
     ┌───────────────────────────────────────────────────────┐
@@ -143,7 +143,7 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 | 4 | Client Intelligence | Collector calls Serper + NewsAPI for target signals |
 | 5 | Synthesis | Synthesizer merges internal docs, web signals, and news |
 | 6 | Scoring | Scorer computes 6-dimensional compatibility score |
-| 7 | Governance | Auditor debates score with AutoGen, applies adjustments |
+| 7 | Governance | Auditor runs the review tool: Advocate/Skeptic findings, bounded change by a Python arbiter |
 | 8 | Reporting | Presenter generates executive report from finalized data |
 | 9 | Outreach | Strategist creates role-specific 3-email sequences |
 | 10 | CRM + Export | Push lead to Zoho, generate PDF report, return to UI |
@@ -156,7 +156,7 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 | Client Data Collector | Research specialist | Gather & structure target client information |
 | Client Synthesizer | Context aggregator | Synthesize multi-source client data into unified profile |
 | Lead Scorer | Quantitative analyst | Generate initial compatibility scores |
-| Senior Auditor | Quality reviewer | Debate & validate scores; engage AutoGen for second opinion |
+| Senior Auditor | Quality reviewer | Runs the review tool (Advocate, Skeptic, Python arbiter); its result is read from code |
 | Report Presenter | Executive communicator | Format findings into executive-ready reports |
 | Outreach Strategist | Sales strategist | Design personalized outreach campaigns & email sequences |
 
@@ -167,6 +167,7 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (see `docs/v1-known-limitations.md`). Done so far (offline, unit-tested; no live run yet):
 
 - **Run storage:** every run is stored in a database (SQLite by default, `DATABASE_URL`) under its own `run_id`; no global pipeline state and no per-org JSON files. Client documents are scoped to one run.
+- **Review step (Phase 5a):** an Advocate and a Skeptic (one Gemini call each, through the same budget) propose findings that must cite verified claims for the same dimension; a deterministic Python arbiter moves each argued dimension score by at most `EDGE_REVIEW_MAX_CHANGE` (default 0.10), leaves dimensions argued both ways unchanged, and ignores unverified citations. The result comes from code, never from agent text, and is stored per run (`review` artifact). `EDGE_REVIEW_DEBATE=off` turns the debate off for an ablation (no adjustment, status `disabled`). Not yet run live. See `docs/decisions/0004-review-debate.md`.
 - **Failures are visible:** a failed review step fails the run and is shown as failed in the run record and API — it is never reported as "no adjustments". Error messages in the API and run record are one short line with no traceback or file paths (`edge/errors.py`); full tracebacks go to the logs only.
 - **Scoring:** demand-to-service fit uses embeddings; size, financial stability, regulatory constraints, risk and long-term potential use typed fields and explicit rules. Missing data is `insufficient_evidence` (no placeholder values). The Scorer agent's output is recomputed in Python and overridden on mismatch.
 - **Evidence verification:** every claim used in scoring must cite a `source_id` and an exact quote; the quote must appear in the stored source text (after normalising whitespace, case and unicode). Claims that fail are dropped and logged, and the share that fail is stored per run. **This proves the quote exists in the source, not that it supports the claim.**
@@ -177,7 +178,7 @@ v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (
 - **API safety:** CORS allowlist (`EDGE_CORS_ORIGINS`), upload type and size checks (PDFs are parsed with `pypdf` at upload, so an unreadable, encrypted or text-less PDF is rejected immediately) (`EDGE_MAX_UPLOAD_MB`, `EDGE_UPLOADS_ENABLED`), security headers, one run at a time, a time limit on every agent tool call (`EDGE_TOOL_TIMEOUT_SECONDS`, default 120; a timeout fails the run), `GET /healthz`, `GET /api/version`, JSON logs with request IDs and redaction of key-like values.
 - **Data sent to the LLM:** on the Gemini free tier Google may use inputs and outputs to improve its products. Use only synthetic or public data.
 
-Not yet measured: agreement with owner-written labels (the evaluation set does not exist yet), and no live end-to-end run of v2 has been made. Known gaps: the legacy single Groq reviewer is still the review step (the Advocate/Skeptic debate and LangGraph are Phase 4/5), CrewAI is 1.11.0 rather than the target 1.15.x (see `docs/BLOCKERS.md`). API changes for the frontend are listed in `docs/api-changes.md`.
+Not yet measured: agreement with owner-written labels (the evaluation set does not exist yet), and no live end-to-end run of v2 has been made. Not yet measured either: whether the Advocate/Skeptic review improves agreement with the labels. Known gaps: LangGraph and the approval step are Phase 5b, CrewAI is 1.11.0 rather than the target 1.15.x (see `docs/BLOCKERS.md`). API changes for the frontend are listed in `docs/api-changes.md`.
 
 ---
 
@@ -191,7 +192,6 @@ Not yet measured: agreement with owner-written labels (the evaluation set does n
 |---|---|---|---|
 | Google Gemini | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key (`GEMINI_API_KEY`) and a model name (`GEMINI_MODEL`; documented value `gemini-3.5-flash-lite`). Free-tier daily quotas reset at midnight Pacific time. Free-tier limits are per project. Send only synthetic or public data. |
 | Serper API | Web search (news adapter planned) | [serper.dev](https://serper.dev/) | 2,500 one-time free credits |
-| Groq (legacy) | AutoGen reviewer in the current review step | — | Scheduled for removal in Phase 5 |
 | Zoho CRM | Lead push (local only) | [Zoho Dev Console](https://www.zoho.com/crm/developer/docs/v7/oauth-overview.html) | OAuth 2.0 credentials required |
 
 NewsAPI is no longer used (its free plan is development-only).
@@ -227,7 +227,7 @@ pip install -r requirements-dev.txt -c constraints.txt
 
 Run the offline tests with `pytest -q` and lint with `ruff check . && ruff format --check .`.
 
-**Live smoke test (manual, uses quota):** `python scripts/smoke_live.py` runs one principal/client pair from `inputs/` (synthetic test documents) through all 7 agents, with the CRM forced to the mock adapter. It refuses to start if another run is active or the daily LLM budget is too low. It prints the run id, LLM calls used by node, Serper credits, claims verified and failed, and the final status, but never key values. It makes live Gemini, Serper and Groq calls, so the tests never run it.
+**Live smoke test (manual, uses quota):** `python scripts/smoke_live.py` runs one principal/client pair from `inputs/` (synthetic test documents) through all 7 agents, with the CRM forced to the mock adapter. It refuses to start if another run is active or the daily LLM budget is too low. It prints the run id, LLM calls used by node, Serper credits, claims verified and failed, and the final status, but never key values. It makes live Gemini and Serper calls, so the tests never run it.
 
 ### 3 — Frontend Setup
 
@@ -301,12 +301,11 @@ B2B_Agent/
 ├── main.py                  # CrewAI pipeline — 7 agent definitions, callbacks, state mgmt
 ├── api.py                   # Flask REST API — upload, async job queue, status polling
 ├── mcp_server.py            # MCP tools — RAG retrieval, Serper search/news, scoring
-├── autogen_bridge.py        # AutoGen debate engine — Scorer vs Auditor consensus
 ├── zoho_crm.py              # Zoho CRM v2 — OAuth refresh, lead creation, classification
 ├── model_schemas.py         # Pydantic models — CompanyContext, ClientContext, OutreachReport
 ├── error_handler.py         # Centralized error handling & rate limit detection
 ├── requirements.txt
-├── edge/                    # v2 core: storage, scoring, evidence, budget, CRM, search, logging
+├── edge/                    # v2 core: storage, scoring, evidence, review, budget, CRM, search, logging
 ├── migrations/              # Alembic migrations
 ├── tests/                   # offline tests (no live API calls)
 ├── .env                     # ← create from .env.example; never commit
