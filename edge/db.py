@@ -193,6 +193,11 @@ def database_url() -> str:
     """DATABASE_URL, with relative SQLite paths resolved against the repo root so the
     API process and the MCP tool subprocess always open the same file."""
     url = os.getenv("DATABASE_URL", "").strip() or DEFAULT_DATABASE_URL
+    # Hosts (Neon, Render) hand out postgres:// or postgresql:// URLs; SQLAlchemy would
+    # pick psycopg2 for those, which is not installed. Use psycopg (v3).
+    for scheme in ("postgres://", "postgresql://"):
+        if url.startswith(scheme):
+            url = "postgresql+psycopg://" + url[len(scheme) :]
     prefix = "sqlite:///"
     if url.startswith(prefix) and not url.startswith("sqlite:////"):
         path = url[len(prefix) :]
@@ -203,9 +208,13 @@ def database_url() -> str:
 
 def make_engine(url: str | None = None) -> Engine:
     url = url or database_url()
-    kwargs = {}
+    kwargs: dict = {}
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
+    else:
+        # Neon closes idle connections and scales to zero: test each connection before
+        # use and replace connections older than 5 minutes. Keep the pool small.
+        kwargs.update(pool_pre_ping=True, pool_recycle=300, pool_size=3, max_overflow=2)
     engine = create_engine(url, future=True, **kwargs)
     if url.startswith("sqlite"):
 

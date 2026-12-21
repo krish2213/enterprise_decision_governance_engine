@@ -1,3 +1,4 @@
+import pytest
 from sqlalchemy import text
 
 from edge.db import Base, make_engine
@@ -98,3 +99,28 @@ def test_make_engine_relative_sqlite_resolves_to_repo_root(monkeypatch):
     assert database_url().endswith("/edge.db")
     assert BASE_DIR.replace("\\", "/") in database_url()
     assert make_engine("sqlite:///:memory:") is not None
+
+
+@pytest.mark.parametrize(
+    "given",
+    ["postgres://u:p@host/db?sslmode=require", "postgresql://u:p@host/db?sslmode=require"],
+)
+def test_postgres_urls_use_the_psycopg_driver(monkeypatch, given):
+    from edge.db import database_url
+
+    monkeypatch.setenv("DATABASE_URL", given)
+    assert database_url() == "postgresql+psycopg://u:p@host/db?sslmode=require"
+
+
+def test_explicit_driver_is_kept(monkeypatch):
+    from edge.db import database_url
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@host/db")
+    assert database_url() == "postgresql+psycopg://u:p@host/db"
+
+
+def test_server_databases_check_connections_before_use():
+    engine = make_engine("postgresql+psycopg://u:p@localhost:1/db")  # no connection made
+    assert engine.pool._pre_ping is True
+    assert engine.pool._recycle == 300
+    engine.dispose()

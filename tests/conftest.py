@@ -1,8 +1,7 @@
 import os
 import sys
 
-# Unit tests never reach the network: force Hugging Face offline mode.
-os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")  # Chroma telemetry off
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")  # Chroma (a CrewAI dependency) telemetry off
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -10,9 +9,26 @@ if ROOT not in sys.path:
 
 import pytest  # noqa: E402
 
+# CI also runs the suite against Postgres: set EDGE_TEST_DATABASE_URL to an empty,
+# disposable database (its public schema is dropped before every test that uses it).
+PG_TEST_URL = os.getenv("EDGE_TEST_DATABASE_URL", "").strip()
+
+
+def _reset_postgres(url: str) -> None:
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+    engine.dispose()
+
 
 @pytest.fixture
 def db_url(tmp_path):
+    if PG_TEST_URL:
+        _reset_postgres(PG_TEST_URL)
+        return PG_TEST_URL
     return "sqlite:///" + str(tmp_path / "edge-test.db").replace("\\", "/")
 
 
