@@ -14,6 +14,8 @@ def test_migration_matches_models(db_url, repo):
 
 
 def test_sqlite_uses_wal(repo):
+    if repo.engine.dialect.name != "sqlite":
+        pytest.skip("SQLite setting; the CI Postgres run has no journal mode")
     with repo.engine.connect() as conn:
         assert conn.execute(text("PRAGMA journal_mode")).scalar().lower() == "wal"
 
