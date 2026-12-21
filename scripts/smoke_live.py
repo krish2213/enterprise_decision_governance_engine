@@ -12,7 +12,8 @@ from the environment / .env by the app itself and are never printed: the script 
 only whether each key is set. The CRM push is forced to the mock adapter.
 
 Prints: run id, LLM calls used (by node), cache hits, Serper credits, claims verified /
-failed, and the final run status. Exit code 0 = completed, 1 = failed, 2 = not started.
+failed, and the final run status. Exit code 0 = completed, 1 = failed, 2 = not started, 130 = interrupted (Ctrl+C; the run is
+marked failed).
 """
 
 from __future__ import annotations
@@ -84,6 +85,17 @@ def preflight(repo, budget) -> list[str]:
     return problems
 
 
+def execute_run(repo, run_id: str, runner) -> bool:
+    """Run the pipeline. On Ctrl+C, mark the run failed (interrupted) so it does not
+    stay 'running' and block the next run. Returns False if interrupted."""
+    try:
+        runner()
+        return True
+    except KeyboardInterrupt:
+        repo.fail_run(run_id, "Interrupted: stopped with Ctrl+C during the run.", stage="failed")
+        return False
+
+
 def run(args) -> int:
     from dotenv import load_dotenv
 
@@ -148,7 +160,11 @@ def run(args) -> int:
 
     import api
 
-    api._run_pipeline(run_id, args.client, args.principal, uploads)
+    if not execute_run(
+        repo, run_id, lambda: api._run_pipeline(run_id, args.client, args.principal, uploads)
+    ):
+        print(f"\ninterrupted: run {run_id} marked failed (interrupted)")
+        return 130
 
     run_row = repo.get_run(run_id) or {"run_id": run_id, "status": "unknown"}
     print("\n=== smoke_live result ===")
