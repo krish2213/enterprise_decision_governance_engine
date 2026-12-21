@@ -84,3 +84,21 @@ def test_crewai_builds_native_gemini_provider_offline():
     llm = LLM(model="gemini/gemini-placeholder", api_key="dummy")
     assert type(llm).__name__ == "GeminiCompletion"
     assert type(llm).__module__.startswith("crewai.llms.providers.gemini")
+
+
+def test_documented_gemini_model_is_accepted_and_routed_natively(monkeypatch):
+    from pathlib import Path
+
+    example = Path(__file__).resolve().parent.parent / ".env.example"
+    line = next(
+        ln
+        for ln in example.read_text(encoding="utf-8").splitlines()
+        if ln.startswith("GEMINI_MODEL=")
+    )
+    monkeypatch.setenv("GEMINI_MODEL", line.split("=", 1)[1])
+    model = config.gemini_model()
+    assert model == "gemini/gemini-3.5-flash-lite"
+
+    from crewai import LLM
+
+    assert type(LLM(model=model, api_key="dummy")).__name__ == "GeminiCompletion"

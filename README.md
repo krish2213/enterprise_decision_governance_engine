@@ -189,7 +189,7 @@ Not yet measured: agreement with owner-written labels (the evaluation set does n
 
 | Service | Used For | Where to Get | Notes |
 |---|---|---|---|
-| Google Gemini | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key (`GEMINI_API_KEY`) and a model name (`GEMINI_MODEL`). Free-tier limits are per project. Send only synthetic or public data. |
+| Google Gemini | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key (`GEMINI_API_KEY`) and a model name (`GEMINI_MODEL`; documented value `gemini-3.5-flash-lite`). Free-tier daily quotas reset at midnight Pacific time. Free-tier limits are per project. Send only synthetic or public data. |
 | Serper API | Web search (news adapter planned) | [serper.dev](https://serper.dev/) | 2,500 one-time free credits |
 | Groq (legacy) | AutoGen reviewer in the current review step | — | Scheduled for removal in Phase 5 |
 | Zoho CRM | Lead push (local only) | [Zoho Dev Console](https://www.zoho.com/crm/developer/docs/v7/oauth-overview.html) | OAuth 2.0 credentials required |
