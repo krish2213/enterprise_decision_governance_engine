@@ -217,6 +217,8 @@ class CompatibilityDebateEngine(BaseTool):
         model_client = OpenAIChatCompletionClient(
             model="llama-3.1-8b-instant",
             api_key=os.getenv("GROQ_API_KEY"),
+            # Lowers variance on Groq but does not make output repeatable; nothing
+            # relies on that: the rescore is applied in Python (edge.review).
             temperature=0.0,
             base_url="https://api.groq.com/openai/v1",
             model_info=ModelInfo(

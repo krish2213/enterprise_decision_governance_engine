@@ -160,8 +160,12 @@ def _node_for(agent) -> str:
 def llm(budget: LlmBudget = None) -> LLM:
     """One provider, one key. Model name comes from GEMINI_MODEL (no hard-coded default).
     With a budget, every call is counted per node and run, cached, retried with
-    backoff and stopped when the daily budget is nearly spent."""
-    instance = LLM(model=gemini_model(), max_tokens=3000, temperature=0.0, api_key=gemini_api_key())
+    backoff and stopped when the daily budget is nearly spent.
+
+    No temperature/top_k/top_p: the Flash-Lite model ignores them, so output is not
+    repeatable between live calls. Repeatability comes only from the response cache
+    (same model, prompt and input) and from recomputing scores in Python."""
+    instance = LLM(model=gemini_model(), max_tokens=3000, api_key=gemini_api_key())
     return wrap_llm(instance, budget, _node_for) if budget is not None else instance
 
 

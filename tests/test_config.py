@@ -102,3 +102,22 @@ def test_documented_gemini_model_is_accepted_and_routed_natively(monkeypatch):
     from crewai import LLM
 
     assert type(LLM(model=model, api_key="dummy")).__name__ == "GeminiCompletion"
+
+
+def test_gemini_llm_is_built_without_sampling_settings(monkeypatch):
+    """gemini-3.5-flash-lite ignores temperature/top-K/top-P, so the code must not
+    set them or rely on them for repeatable output (only the response cache is)."""
+    import main
+
+    captured = {}
+
+    def fake_llm(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    monkeypatch.setattr(main, "LLM", fake_llm)
+    main.llm()
+    assert captured["model"] == "gemini/gemini-3.5-flash-lite"
+    assert not {"temperature", "top_k", "top_p", "seed"} & set(captured)
