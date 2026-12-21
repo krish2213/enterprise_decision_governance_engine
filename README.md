@@ -178,7 +178,7 @@ v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (
 - **API safety:** CORS allowlist (`EDGE_CORS_ORIGINS`), upload type and size checks (PDFs are parsed with `pypdf` at upload, so an unreadable, encrypted or text-less PDF is rejected immediately) (`EDGE_MAX_UPLOAD_MB`, `EDGE_UPLOADS_ENABLED`), security headers, one run at a time, a time limit on every agent tool call (`EDGE_TOOL_TIMEOUT_SECONDS`, default 120; a timeout fails the run), `GET /healthz`, `GET /api/version`, JSON logs with request IDs and redaction of key-like values.
 - **Data sent to the LLM:** on the Gemini free tier Google may use inputs and outputs to improve its products. Use only synthetic or public data.
 
-Not yet measured: agreement with owner-written labels (the evaluation set does not exist yet), and no live end-to-end run of v2 has been made. Not yet measured either: whether the Advocate/Skeptic review improves agreement with the labels. Known gaps: LangGraph and the approval step are Phase 5b, CrewAI is 1.11.0 rather than the target 1.15.x (see `docs/BLOCKERS.md`). API changes for the frontend are listed in `docs/api-changes.md`.
+**First release direction (redrafted 2026-12-21):** a live, end-to-end MVP: real runs on the deployed site behind an access code, a LangGraph workflow with an approval step, and a real Zoho CRM push (India) after approval, hosted free on Vercel + Render + Neon. There is no labelled evaluation, so this README makes no accuracy or agreement claims; it reports measured facts only. One complete live run so far (2d376f15). Known gaps: LangGraph and the approval step (Phase C), the new UI (Phase F) and the deployment (Phase G) are not built yet; CrewAI is 1.11.0 rather than the target 1.15.x. Plan: `PLAN.md`; hosting: `DEPLOYMENT.md`; why: `docs/decisions/0005`–`0008`. API changes for the frontend are listed in `docs/api-changes.md`.
 
 ---
 
@@ -347,36 +347,7 @@ B2B_Agent/
 
 ## Deployment
 
-### Docker
-
-```dockerfile
-FROM python:3.11-slim
-WORKDIR /app
-
-RUN apt-get update && apt-get install -y npm nodejs
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt gunicorn
-
-COPY . .
-RUN cd frontend && npm install && npm run build
-
-EXPOSE 5000
-CMD ["gunicorn", "--workers", "4", "--bind", "0.0.0.0:5000", "--timeout", "120", "api:app"]
-```
-
-```bash
-docker build -t b2b-engine .
-docker run -p 5000:5000 --env-file .env b2b-engine
-```
-
-### Cloud Platforms
-
-| Platform | Notes |
-|---|---|
-| AWS EC2 | Ubuntu 22.04 LTS · Python 3.11 · Node 18 · CloudWatch logs · ALB for load balancing |
-| Google Cloud Run | Docker image · 2 GB RAM · 120s timeout · Secret Manager for API keys |
-| Heroku | `heroku buildpacks:add heroku/python` + `heroku/nodejs` · `git push heroku main` |
+Planned for the first release (not deployed yet): frontend on Vercel (`edge-business.vercel.app`), backend on Render's free web service, database on Neon's free Postgres. No Docker is needed locally. Hosts, limits, safeguards and the wake-up behaviour of the free backend are in `DEPLOYMENT.md`.
 
 ---
 
