@@ -75,3 +75,11 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - The review is tested with a fake LLM only. Unknown until a live run: whether `gemini-3.5-flash-lite` returns parseable findings JSON for both roles, how often its citations pass the verified-claim check, and the real number of Gemini calls per run (expected +2 over the earlier smoke run's stages, plus retries).
 - An unparseable reply fails the review and therefore the run (by design: never reported as "no adjustments"). If this happens often, the fix belongs in the prompt or in structured output, not in a lenient parser.
 - Owner: run `python scripts/smoke_live.py` once, check the run's `review` artifact and `usage.gemini.by_node` (`advocate`, `skeptic`), then update `EDGE_LLM_MIN_CALLS_PER_RUN` (B8).
+
+## B15 — `target_size_fit` was insufficient_evidence in live run 2d376f15 (investigated 2026-12-21; not a prompt or parser defect)
+- Stored reason: `no scale figure known on both sides`. Both sides had a verified size claim, so evidence was not the cause; the rule had nothing to compare.
+- The rule (`edge/rules.py: size_fit`) compares the client's own scale with the principal's `minimum_client_scale` (the smallest client it serves). The principal document never states a minimum client size; it states its own capacity ("supports over 4,000 QSR locations ... $420M in annual revenue"). The prompt asks for null when not stated, so `minimum_client_scale` is empty and the dimension is correctly `insufficient_evidence` under the current rule.
+- What the documents do state is the reverse requirement: the client "requires partners capable of serving at least 5,000 locations", and the principal serves 4,000. The typed profiles have no field for the principal's capacity or the client's required partner capacity, so this fact cannot be scored.
+- Limitation of this finding: the typed profile values of that run were not stored (fixed going forward by item 3 of branch `scoring-hardening`), so the empty `minimum_client_scale` is inferred from the reason string and the stored source text, not read directly.
+- Not fixed: closing the gap means new typed fields (principal capacity; client's minimum partner capacity) and a second size rule, which is a scoring-model change, not a prompt or parser defect. Owner decision; scores were not tuned.
+
