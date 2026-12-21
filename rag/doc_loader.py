@@ -6,9 +6,6 @@ the principal's shared documents."""
 import hashlib
 import os
 
-from langchain_community.document_loaders import PyPDFLoader, TextLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
 PRINCIPAL_SCOPE = "principal"
 
 
@@ -22,6 +19,10 @@ def _file_sha256(path: str) -> str:
 
 def load_documents_from_folder(folder_path: str):
     """Return [(file_sha256, filename, [Document, ...]), ...] for PDF/TXT files."""
+    # Imported here, not at module level: the tool server imports this module only for
+    # PRINCIPAL_SCOPE and must stay small (Render's 512 MB).
+    from langchain_community.document_loaders import PyPDFLoader, TextLoader
+
     loaded = []
     for file in sorted(os.listdir(folder_path)):
         path = os.path.join(folder_path, file)
@@ -40,6 +41,8 @@ def load_documents_from_folder(folder_path: str):
 
 def chunk_documents(loaded):
     """Split per file; chunk id = sha256(file content hash + chunk index)."""
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=1000,
         chunk_overlap=150,
