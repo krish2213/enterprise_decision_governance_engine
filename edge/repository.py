@@ -28,6 +28,7 @@ from edge.db import (
     make_engine,
     utcnow,
 )
+from edge.errors import public_message
 
 ACTIVE_STATUSES = ("queued", "running")
 
@@ -130,6 +131,8 @@ class SqlRunRepository:
         bad = set(fields) - self._UPDATABLE
         if bad:
             raise ValueError(f"Cannot update run fields: {sorted(bad)}")
+        if fields.get("error_message") is not None:
+            fields["error_message"] = public_message(fields["error_message"])
         with self._session() as s, s.begin():
             s.execute(update(Run).where(Run.id == run_id).values(updated_at=utcnow(), **fields))
 
@@ -248,7 +251,7 @@ class SqlRunRepository:
                     stage=str(entry.get("stage", "")),
                     agent=str(entry.get("agent", "")),
                     error_type=str(entry.get("error_type", "")),
-                    message=str(entry.get("error_message", "")),
+                    message=public_message(entry.get("error_message", "")),
                     is_rate_limit=bool(entry.get("is_rate_limit", False)),
                     traceback=str(entry.get("traceback", "")),
                     context_json=_dumps(entry.get("context", {})),

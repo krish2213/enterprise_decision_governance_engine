@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 
+from edge.errors import public_message
 from edge.scoring import INSUFFICIENT, PROCEED_THRESHOLD, WEIGHTS
 
 DEFAULT_MAX_CHANGE = 0.10
@@ -137,7 +138,7 @@ def finalize_review(
 ) -> dict:
     if error is not None or not parsed_any:
         reason = (
-            f"{type(error).__name__}: {error}"
+            public_message(f"{type(error).__name__}: {error}")
             if error is not None
             else "Reviewer returned no parseable findings JSON."
         )
