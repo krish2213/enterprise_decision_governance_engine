@@ -67,3 +67,4 @@
 ## Fix session: fix-deps-and-pdf (started 10:28 IST 2026-12-21)
 - Fresh venv `.venv-fresh` with Python 3.13.0 (`python --version`), installed only from `requirements-dev.txt`. Found and fixed: `google-genai` missing on a clean install (CrewAI native Gemini provider). Added `pypdf==7.4.2`. Generated `constraints.txt` (UTF-8, every package pinned) from `.venv-fresh` with `pip freeze --all --exclude pip`.
 - Follow-up (11:22 IST 2026-12-21): LLM quota day now starts at midnight America/Los_Angeles (`edge.llm_budget.quota_day_start`, returned in UTC to match stored timestamps); tests cover PST, PDT and both 2026 DST changes. `zoneinfo` needs `tzdata` on Windows: present via `python-dateutil` and pinned in `constraints.txt`, not a direct requirement.
+- Follow-up: added `scripts/smoke_live.py` (one live pair, budget pre-check, CRM forced to mock, redacted output). **Not run** in this session.

@@ -227,6 +227,8 @@ pip install -r requirements-dev.txt -c constraints.txt
 
 Run the offline tests with `pytest -q` and lint with `ruff check . && ruff format --check .`.
 
+**Live smoke test (manual, uses quota):** `python scripts/smoke_live.py` runs one principal/client pair from `inputs/` (synthetic test documents) through all 7 agents, with the CRM forced to the mock adapter. It refuses to start if another run is active or the daily LLM budget is too low. It prints the run id, LLM calls used by node, Serper credits, claims verified and failed, and the final status, but never key values. It makes live Gemini, Serper and Groq calls, so the tests never run it.
+
 ### 3 — Frontend Setup
 
 ```bash
