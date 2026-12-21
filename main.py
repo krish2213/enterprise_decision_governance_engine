@@ -18,6 +18,7 @@ from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RU
 from edge.repository import get_repository
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
 from edge.scoring import reconcile, score_contexts
+from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
 from error_handler import (
     StageCriticalError,
@@ -343,6 +344,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
     _err_ctx = {"org_name": org_name, "run_id": run_id}
     budget = LlmBudget(repo, run_id)
 
+    def _on_tool_timeout(tool_name: str, message: str) -> None:
+        # Record the failure and refuse further LLM calls; the run fails after the stage.
+        _state["tool_failure"] = message
+        budget.abort(message)
+        log_error("tool_timeout", tool_name, ToolTimeout(message), _err_ctx)
+
     def _step_fallback(step_output):
         try:
             agent_id = ctx.active_agent or "unknown"
@@ -517,7 +524,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
 
-        with MCPServerAdapter(server_params, connect_timeout=120) as tools:
+        with MCPServerAdapter(server_params, connect_timeout=120) as mcp_tools:
+            tool_limit = tool_timeout_seconds()
+            tools = limit_tool_time(mcp_tools, tool_limit, _on_tool_timeout)
+            limit_tool_time([autogen_tool], tool_limit, _on_tool_timeout)
             company_agent = Agent(
                 role="Principal Company Analyst",
                 goal=(
@@ -1035,6 +1045,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 verbose=True,
             )
             stage1.kickoff()
+            # Only stage 1 uses tools. A timed-out tool fails the run with its own message.
+            if _state.get("tool_failure"):
+                raise StageCriticalError(f"{_state['tool_failure']} The run was stopped.")
             _current_stage = "stage1_complete"
 
             if _state.get("scoring_status") in (None, "failed"):

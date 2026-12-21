@@ -205,3 +205,16 @@ def test_daily_guard_resets_at_next_pacific_midnight(repo):
     b_after, _ = make(repo, now=just_after)
     assert b_before.used_today() >= 3
     assert b_after.used_today() == 0
+
+
+def test_aborted_budget_refuses_further_calls(repo):
+    from edge.llm_budget import RunAborted
+
+    b, _ = make(repo)
+    b.abort("Tool 'x' did not respond within 120 s.")
+    called = []
+    with pytest.raises(RunAborted, match="did not respond"):
+        b.call("n", "m", "p", "", lambda: called.append(1) or "x")
+    with pytest.raises(RunAborted):
+        b.check("n")
+    assert called == []
