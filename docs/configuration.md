@@ -26,7 +26,7 @@ Every environment variable EDGE v2 reads. `.env.example` lists the variables you
 
 | Name | Required | Default | Example | What it does | Read by | Notes |
 |---|---|---|---|---|---|---|
-| `GROQ_API_KEY` | optional | — | *(empty)* | API key for the legacy AutoGen reviewer (Groq, `llama-3.1-8b-instant`). | `autogen_bridge.py`; `scripts/smoke_live.py` (reports set/missing only) | Still read by `autogen_bridge.py`; removed in Phase 5. Without it the review step fails, and a failed review fails the run. |
+| `GROQ_API_KEY` | optional | — | `your_groq_api_key_here` | API key for the legacy AutoGen reviewer (Groq, `llama-3.1-8b-instant`). | `autogen_bridge.py`; `scripts/smoke_live.py` (reports set/missing only) | Still read by `autogen_bridge.py`; removed in Phase 5. Without it the review step fails, and a failed review fails the run. |
 | `EDGE_LLM_DAILY_LIMIT` | optional | `20` | `20` | Daily LLM call budget for this project's key. | `edge/llm_budget.py` (`config_from_env`) | Free-tier limits are per project and not published exactly: VERIFY in AI Studio and record the date. 20 is the most conservative figure in CLAUDE.md. The quota day starts at midnight America/Los_Angeles (Google's reset time, owner-confirmed 2026-12-21). |
 | `EDGE_LLM_SAFETY_MARGIN` | optional | `2` | `2` | Calls kept in reserve. | `edge/llm_budget.py` | The run stops cleanly when this many calls or fewer remain. |
 | `EDGE_LLM_MIN_CALLS_PER_RUN` | optional | `12` | `12` | Calls a run needs before it may start. | `edge/llm_budget.py` | `/api/run` (and `scripts/smoke_live.py`) refuse to start a run unless this many calls are left after the safety margin (`remaining − margin ≥ min`); the API answers 429. |

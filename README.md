@@ -242,7 +242,7 @@ cd ..
 
 ## Environment Configuration
 
-Copy `.env.example` to `.env` and fill it in. `.env.example` lists exactly the names the code reads (a unit test checks this). Never commit `.env`.
+Copy `.env.example` to `.env` and fill in the required values. Every variable, with its default and notes, is described in [docs/configuration.md](docs/configuration.md). Never commit `.env`.
 
 > **Zoho regions:** use `.in` / `zohoapis.in` for India, `.eu` / `zohoapis.eu` for EU, `.com` / `zohoapis.com` for US.
 
