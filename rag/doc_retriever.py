@@ -4,14 +4,22 @@ The principal's documents are shared (it is the user's own company). Client docu
 are per run: the run is given explicitly or by EDGE_RUN_ID (the tool server's run).
 With no run, nothing is returned (never another run's documents)."""
 
+import math
 import os
 
 from rag.doc_loader import PRINCIPAL_SCOPE
 
 
-def _search(scope: str, query: str, k: int, embeddings=None, repo=None) -> list[str]:
-    import numpy as np
+def _cosine(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na and nb else 0.0
 
+
+def _search(scope: str, query: str, k: int, embeddings=None, repo=None) -> list[str]:
+    """Top-k chunk texts by cosine similarity. Plain Python: a run has a few hundred
+    chunks at most, so no vector library is needed."""
     if repo is None:
         from edge.repository import get_repository
 
@@ -23,12 +31,9 @@ def _search(scope: str, query: str, k: int, embeddings=None, repo=None) -> list[
         from edge.embeddings import get_embedder
 
         embeddings = get_embedder()
-    q = np.asarray(embeddings.embed_query(query), dtype=float)
-    m = np.asarray([c["embedding"] for c in chunks], dtype=float)
-    denom = np.linalg.norm(m, axis=1) * (np.linalg.norm(q) or 1.0)
-    sims = (m @ q) / np.where(denom == 0, 1.0, denom)
-    order = np.argsort(-sims, kind="stable")[:k]
-    return [chunks[i]["text"] for i in order]
+    q = embeddings.embed_query(query)
+    ranked = sorted(chunks, key=lambda c: _cosine(c["embedding"], q), reverse=True)
+    return [c["text"] for c in ranked[:k]]
 
 
 def retrieve_context(query: str, k: int = 5, embeddings=None, repo=None) -> list[str]:
