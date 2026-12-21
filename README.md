@@ -357,7 +357,7 @@ Planned for the first release (not deployed yet): frontend on Vercel (`edge-busi
 Yes — reuse keys, but you risk hitting the 15 RPM rate limit faster.
 
 **How are documents embedded?**
-Using HuggingFace `all-MiniLM-L6-v2` (384-dimensional vectors stored in ChromaDB).
+With Gemini's embedding API (`GEMINI_EMBED_MODEL`, 768-dimensional vectors), stored with their chunks in the run database (decision 0007).
 
 **How long does a full analysis take?**
 Typically 6–10 minutes depending on document size and API latency.

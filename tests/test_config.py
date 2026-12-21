@@ -127,7 +127,7 @@ def test_gemini_llm_is_built_without_sampling_settings(monkeypatch):
     assert not {"temperature", "top_k", "top_p", "seed"} & set(captured)
 
 
-REQUIRED_ENV = ("GEMINI_API_KEY", "GEMINI_MODEL", "SERPER_API_KEY")
+REQUIRED_ENV = ("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_EMBED_MODEL", "SERPER_API_KEY")
 ZOHO_ENV = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN")
 
 
@@ -150,10 +150,12 @@ def test_check_required_never_prints_values(monkeypatch):
     _clear(monkeypatch)
     monkeypatch.setenv("GEMINI_API_KEY", "AIza-secret-value-123")
     monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_EMBED_MODEL", "gemini-embedding-001")
     with pytest.raises(config.ConfigError) as exc:
         config.check_required()
     msg = str(exc.value)
     assert "SERPER_API_KEY" in msg and "GEMINI_API_KEY" not in msg
+    assert "GEMINI_EMBED_MODEL" not in msg
     assert "secret" not in msg and "flash-lite" not in msg
 
 

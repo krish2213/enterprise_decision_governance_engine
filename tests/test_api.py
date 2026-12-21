@@ -69,18 +69,26 @@ def test_status_uses_latest_run_only(client, repo):
     assert body["run_id"] == new and body["steps"] == []
 
 
-def test_client_upload_is_staged_and_claimed_by_next_run_only(client, repo):
+def test_client_upload_is_used_only_by_the_run_that_names_it(client, repo):
     data = {"file": (io.BytesIO(b"alpha client doc"), "../evil name.txt")}
     up = client.post("/api/upload/client", data=data, content_type="multipart/form-data")
     body = up.get_json()
     assert body["success"] and body["filename"] == "evil_name.txt" and body["upload_id"]
-    r = client.post("/api/run", json={"org_name": "Acme"}).get_json()
+    # A run that does not name the upload never picks it up (another visitor's file).
+    r0 = client.post("/api/run", json={"org_name": "Other"}).get_json()
+    assert r0["client_documents"] == 0
+    repo.update_run(r0["run_id"], status="completed")
+    r = client.post(
+        "/api/run", json={"org_name": "Acme", "upload_ids": [body["upload_id"]]}
+    ).get_json()
     assert r["client_documents"] == 1
-    uploads = client.started[0][3]
+    uploads = client.started[1][3]
     assert uploads[0]["upload_id"] == body["upload_id"]
     repo.update_run(r["run_id"], status="completed")
-    r2 = client.post("/api/run", json={"org_name": "Beta"}).get_json()
-    assert r2["client_documents"] == 0
+    r2 = client.post(
+        "/api/run", json={"org_name": "Beta", "upload_ids": [body["upload_id"]]}
+    ).get_json()
+    assert r2["client_documents"] == 0  # already used
 
 
 def test_client_upload_rejects_bad_type(client):
@@ -199,10 +207,18 @@ def test_startup_reports_missing_settings_before_touching_the_database(monkeypat
     import api
     import config
 
-    for name in ("GEMINI_API_KEY", "GEMINI_MODEL", "SERPER_API_KEY", "EDGE_CRM_MODE"):
+    for name in (
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "GEMINI_EMBED_MODEL",
+        "SERPER_API_KEY",
+        "EDGE_CRM_MODE",
+    ):
         monkeypatch.delenv(name, raising=False)
     migrated = []
     monkeypatch.setattr(api, "init_db", lambda *a, **k: migrated.append(1))
-    with pytest.raises(config.ConfigError, match="GEMINI_API_KEY, GEMINI_MODEL, SERPER_API_KEY"):
+    with pytest.raises(
+        config.ConfigError, match="GEMINI_API_KEY, GEMINI_MODEL, GEMINI_EMBED_MODEL, SERPER_API_KEY"
+    ):
         api.startup()
     assert migrated == []

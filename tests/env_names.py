@@ -11,6 +11,8 @@ _NAME = re.compile(r"^[A-Z][A-Z0-9]*_[A-Z0-9_]+$")
 NOT_ENV = {
     "EDGE_REPO",  # Flask app.config key (test injection)
     "MAX_CONTENT_LENGTH",  # Flask app.config key
+    "RETRIEVAL_DOCUMENT",  # Gemini embedding task type
+    "RETRIEVAL_QUERY",  # Gemini embedding task type
 }
 
 

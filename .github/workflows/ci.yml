@@ -24,9 +24,17 @@ jobs:
     timeout-minutes: 30
     env:
       # Tests use fakes and set their own dummy values; no real keys exist here.
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
       ANONYMIZED_TELEMETRY: "False"
+    services:
+      # Disposable Postgres for the second test run (production uses Neon).
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: edge-ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,7 +54,11 @@ jobs:
         run: ruff check .
       - name: Ruff format
         run: ruff format --check .
-      - name: Tests
+      - name: Tests (SQLite)
+        run: pytest -q
+      - name: Tests (Postgres)
+        env:
+          EDGE_TEST_DATABASE_URL: postgresql+psycopg://postgres:edge-ci-only@localhost:5432/postgres
         run: pytest -q
 
   frontend:

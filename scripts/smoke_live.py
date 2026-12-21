@@ -217,12 +217,11 @@ def run(args) -> int:
         return 2
 
     # Principal document: index only this file into the (shared) principal store.
-    from rag.doc_loader import embed_and_store_documents
-    from rag.doc_retriever import VECTOR_DIR as PRINCIPAL_VECTOR_DIR
+    from rag.doc_loader import PRINCIPAL_SCOPE, embed_and_store_documents
 
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy(args.principal_doc, tmp)
-        chunks = embed_and_store_documents(tmp, PRINCIPAL_VECTOR_DIR, "principal_company_docs")
+        chunks = embed_and_store_documents(tmp, PRINCIPAL_SCOPE, repo=repo)
     print(f"principal doc indexed: {chunks} chunks (the principal store is shared and may")
     print("  also hold documents uploaded earlier through the UI)")
 

@@ -98,6 +98,7 @@ def pipeline(monkeypatch, repo):
     import main
 
     monkeypatch.setenv("GEMINI_MODEL", "gemini-fake-model")
+    monkeypatch.setenv("GEMINI_EMBED_MODEL", "gemini-embedding-fake")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
     monkeypatch.setenv("SERPER_API_KEY", "fake-key")
     monkeypatch.setattr(main, "LLM", lambda **kw: SimpleNamespace(model="fake", call=None))

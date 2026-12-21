@@ -22,13 +22,13 @@ The owner changed the direction from a replay-only demo to a **live, end-to-end 
 **Accept:** the docs describe one consistent live-MVP plan; no doc still promises replay-only, a mock CRM in deployment, the evaluation table or Docker.
 
 ## Phase B — Fit the free backend (`render-ready`)
-- [ ] Gemini embedding API behind `edge/embeddings.get_embedder()`; model from `GEMINI_EMBED_MODEL`; cached and counted in the LLM budget. Remove `sentence-transformers`, `langchain-huggingface`, PyTorch preloads.
-- [ ] Vectors stored in the database (`chunks` table, migration 0005) instead of Chroma; principal documents survive restarts. Remove `langchain-chroma`.
-- [ ] Postgres driver; `pool_pre_ping` and `pool_recycle` for non-SQLite URLs; CI runs the suite against Postgres too.
-- [ ] `edge/serve.py` (waitress) and `render.yaml` (free plan, health check `/healthz`).
-- [ ] `/api/run` must name its uploads (no claiming other visitors' files); 15 requests-per-minute limiter.
-- [ ] Measure peak memory of API + tool server during a faked full run; target under 400 MB.
-**Accept:** tests pass on SQLite and Postgres; the backend starts with `python -m edge.serve`; measured peak memory recorded.
+- [x] Gemini embedding API behind `edge/embeddings.get_embedder()`; model from `GEMINI_EMBED_MODEL` (`gemini-embedding-001`); cached and counted per run (provider `gemini_embed`). `sentence-transformers`, `langchain-huggingface` and PyTorch removed.
+- [x] Vectors stored in the database (`doc_chunks` table, migration 0005) instead of Chroma; principal documents survive restarts. `langchain-chroma` removed.
+- [x] Postgres driver (`psycopg[binary]==3.3.10`); `pool_pre_ping` and `pool_recycle` for non-SQLite URLs; CI runs the suite against Postgres too (first run happens on GitHub, not checked locally).
+- [x] `edge/serve.py` (`waitress==3.0.2`) and `render.yaml` (free plan, health check `/healthz`).
+- [x] `/api/run` uses only the uploads it names; at most 15 LLM requests per minute.
+- [x] Memory floor measured offline on Windows (`scripts/measure_memory.py`): API process 222 MB + tool server 139 MB = 361 MB of 512 MB. Not a real run's peak; Render (Linux) is measured in Phase G.
+**Accept:** tests pass on SQLite (345 passed, 2026-12-21) and on Postgres in CI; the backend starts with `python -m edge.serve`; memory floor recorded.
 
 ## Phase C — LangGraph workflow and approval (`phase-5b-langgraph`)
 - [ ] Spike: one CrewAI crew as a LangGraph node, checkpointed, interrupted and resumed.

@@ -87,7 +87,8 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 
 ## B16 — Open checks for the live MVP (added 2026-12-21; each is verified when its phase is reached, not assumed)
 - **Gemini embedding model:** current model name and its free-tier limits (owner, in AI Studio). Needed for Phase B (`GEMINI_EMBED_MODEL`; no default in code).
-- **Render:** whether the final "Deploy Web Service" click asks for a card (seen: none up to the instance-type step); peak memory of API plus tool server during a real run against the 512 MB limit; cold-start time.
+- **Render:** whether the final "Deploy Web Service" click asks for a card (seen: none up to the instance-type step); peak memory of API plus tool server during a real run against the 512 MB limit (offline floor on Windows: 361 MB, Phase B); cold-start time; the Blueprint field names in `render.yaml`.
+- **Postgres:** the suite has run on SQLite only on the owner's machine; the Postgres CI job runs for the first time on GitHub.
 - **Vercel:** behaviour of the `/api/*` external rewrite while Render is waking (the UI retries either way); Hobby terms for a personal portfolio demo.
 - **Zoho (India, Free edition):** scopes needed for `Leads/upsert` versus insert; whether Free edition allows the `EDGE_*` custom fields; the `api_domain` and `accounts-server` values returned for an India account. Checked on the first real push.
 - **LangGraph + CrewAI:** spike result (hooks, tool log and the MCP subprocess inside a node; Postgres and SQLite checkpointers).

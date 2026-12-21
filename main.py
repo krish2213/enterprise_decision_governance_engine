@@ -17,7 +17,6 @@ from config import (
     review_max_change,
 )
 from edge.db import database_url
-from edge.files import client_collection_name, run_vector_dir
 from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
 from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RULES
 from edge.repository import get_repository
@@ -540,15 +539,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             log_error("outreach_callback", "outreach_strategist", ex, _err_ctx)
 
     try:
-        # Per-run settings for the tool subprocess: errors are recorded under this
-        # run and client-document retrieval only sees this run's collection.
-        mcp_env = {
-            "EDGE_RUN_ID": run_id,
-            "DATABASE_URL": database_url(),
-            "EDGE_CLIENT_VECTOR_DIR": run_vector_dir(run_id),
-            "EDGE_CLIENT_COLLECTION": client_collection_name(run_id),
-        }
-        for key in ("EDGE_DATA_DIR", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        # Per-run settings for the tool subprocess: errors, usage and client-document
+        # retrieval are scoped to this run.
+        mcp_env = {"EDGE_RUN_ID": run_id, "DATABASE_URL": database_url()}
+        for key in ("EDGE_DATA_DIR",):
             if os.getenv(key):
                 mcp_env[key] = os.environ[key]
         server_params = StdioServerParameters(

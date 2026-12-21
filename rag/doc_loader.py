@@ -1,14 +1,12 @@
-"""Load documents and index them into Chroma with deterministic chunk ids,
-so re-indexing the same file updates chunks instead of duplicating them."""
+"""Load documents, split them into chunks with deterministic ids, embed them and store
+them in the run database (decision 0007), so re-indexing the same file updates chunks
+instead of duplicating them. Scope: a run id for client documents, PRINCIPAL_SCOPE for
+the principal's shared documents."""
 
 import hashlib
 import os
 
-from langchain_community.document_loaders import PyPDFLoader, TextLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-VECTOR_DIR = os.path.join(BASE_DIR, "vector_store", "principal_company")
+PRINCIPAL_SCOPE = "principal"
 
 
 def _file_sha256(path: str) -> str:
@@ -21,6 +19,10 @@ def _file_sha256(path: str) -> str:
 
 def load_documents_from_folder(folder_path: str):
     """Return [(file_sha256, filename, [Document, ...]), ...] for PDF/TXT files."""
+    # Imported here, not at module level: the tool server imports this module only for
+    # PRINCIPAL_SCOPE and must stay small (Render's 512 MB).
+    from langchain_community.document_loaders import PyPDFLoader, TextLoader
+
     loaded = []
     for file in sorted(os.listdir(folder_path)):
         path = os.path.join(folder_path, file)
@@ -39,6 +41,8 @@ def load_documents_from_folder(folder_path: str):
 
 def chunk_documents(loaded):
     """Split per file; chunk id = sha256(file content hash + chunk index)."""
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=1000,
         chunk_overlap=150,
@@ -55,23 +59,31 @@ def chunk_documents(loaded):
     return list(by_id.keys()), list(by_id.values())
 
 
-def embed_and_store_documents(
-    folder_path: str, persist_dir: str, collection_name: str, embeddings=None
-) -> int:
-    """Index every file in folder_path. Returns the number of chunks upserted."""
-    from langchain_chroma import Chroma
-
+def embed_and_store_documents(folder_path: str, scope: str, embeddings=None, repo=None) -> int:
+    """Index every PDF/TXT file in folder_path under scope. Returns the number of chunks."""
     if embeddings is None:
         from edge.embeddings import get_embedder
 
         embeddings = get_embedder()
+    if repo is None:
+        from edge.repository import get_repository
+
+        repo = get_repository()
     ids, chunks = chunk_documents(load_documents_from_folder(folder_path))
     if not chunks:
         return 0
-    store = Chroma(
-        persist_directory=persist_dir,
-        embedding_function=embeddings,
-        collection_name=collection_name,
+    vectors = embeddings.embed_documents([c.page_content for c in chunks])
+    repo.save_chunks(
+        scope,
+        [
+            {
+                "chunk_id": cid,
+                "filename": c.metadata.get("source", ""),
+                "chunk_index": c.metadata.get("chunk_index", 0),
+                "text": c.page_content,
+                "embedding": vec,
+            }
+            for cid, c, vec in zip(ids, chunks, vectors, strict=True)
+        ],
     )
-    store.add_documents(documents=chunks, ids=ids)  # upsert by id
     return len(chunks)
