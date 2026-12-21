@@ -67,7 +67,7 @@ class AgentResponse(BaseModel):
     classification: str
     adjustment_reason: str
     reviewed_dimensions: list[str] = Field(default_factory=list)
-    review_status: str = "completed"  # "completed" | "failed"
+    review_status: str = "completed"  # completed | disabled | skipped | failed
     review_error: Optional[str] = None
 
 

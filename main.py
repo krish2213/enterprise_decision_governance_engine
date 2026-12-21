@@ -9,13 +9,19 @@ from crewai_tools import MCPServerAdapter
 from dotenv import load_dotenv
 from mcp import StdioServerParameters
 
-from autogen_bridge import CompatibilityDebateEngine
-from config import check_required, gemini_api_key, gemini_model
+from config import (
+    check_required,
+    gemini_api_key,
+    gemini_model,
+    review_debate_enabled,
+    review_max_change,
+)
 from edge.db import database_url
 from edge.files import client_collection_name, run_vector_dir
-from edge.llm_budget import LlmBudget, wrap_llm
+from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
 from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RULES
 from edge.repository import get_repository
+from edge.review_tool import CompatibilityDebateEngine
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
 from edge.scoring import reconcile, score_contexts
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
@@ -74,7 +80,7 @@ _TOOL_LABELS = {
     "fetch_target_client_info": "Client profile acquisition — web intelligence",
     "fetch_target_client_latest_news": "Client signal scan — execution & risk channels",
     "calculate_relevance_score": "Lead compatibility scoring — 6-dimension evaluation",
-    "CompatibilityDebateEngine": "Governance review — multi-agent debate consensus",
+    "CompatibilityDebateEngine": "Governance review — Advocate, Skeptic and arbiter",
     "push_lead_to_zoho": "CRM lead registration",
     "reasoning": "Agent reasoning cycle",
     "outreach_generation": "Personalised outreach sequence drafting",
@@ -166,11 +172,18 @@ def llm(budget: LlmBudget = None) -> LLM:
     No temperature/top_k/top_p: the Flash-Lite model ignores them, so output is not
     repeatable between live calls. Repeatability comes only from the response cache
     (same model, prompt and input) and from recomputing scores in Python."""
-    instance = LLM(model=gemini_model(), max_tokens=3000, api_key=gemini_api_key())
+    instance = _gemini_llm()
     return wrap_llm(instance, budget, _node_for) if budget is not None else instance
 
 
+def _gemini_llm() -> LLM:
+    return LLM(model=gemini_model(), max_tokens=3000, api_key=gemini_api_key())
+
+
 _now_utc = now_utc
+
+# Review outcomes that let the run continue. "failed" (or anything unknown) stops it.
+REVIEW_OK_STATUSES = ("completed", "disabled", "skipped")
 
 
 def _build_pipeline_output(
@@ -261,13 +274,13 @@ def _build_pipeline_output(
             ),
             "reviewed_dimensions": state.get("reviewed_dimensions", []),
             "reasoning_breakdown": state.get("reasoning_breakdown", {}),
-            # Use the actual LLM governance reasoning if available.
-            # Fall back to a directional note only if the Reviewer produced no reason.
+            # Written by the arbiter in Python (edge.review), not by an agent.
             "adjustment_note": state.get("adjustment_reason", ""),
             "scoring_status": state.get("scoring_status"),
             "evidence": state.get("evidence"),
             "scorer_override": state.get("scorer_override"),
             "review_status": state.get("review_status"),
+            "review_debate": state.get("review_debate"),
         },
         "report_summary": {
             "principal_company_summary": report.principal_company_summary,
@@ -440,7 +453,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     f"agent={mismatch['agent_score']} recomputed={mismatch['recomputed_score']}",
                     "override",
                 )
-            autogen_tool.authoritative_score = data
+            # The review starts from code-held inputs, never from what an agent passes.
+            review_tool.score = data
+            review_tool.company_context = _contexts.get("company", {})
+            review_tool.client_context = _contexts.get("client", {})
             repo.save_artifact(run_id, "scoring", data)
             ev = data.get("evidence") or {}
             _state["evidence"] = {
@@ -519,8 +535,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         server_params = StdioServerParameters(
             command=sys.executable, args=[os.path.join(BASE_DIR, "mcp_server.py")], env=mcp_env
         )
-        autogen_tool = CompatibilityDebateEngine()
-        autogen_tool.run_id = run_id
+        review_tool = CompatibilityDebateEngine()
+        review_tool.debate = review_debate_enabled()
+        review_tool.max_change = review_max_change()
+        if review_tool.debate:
+            # Advocate and Skeptic calls go through the same budget as the agents.
+            review_tool.ask = budgeted_ask(_gemini_llm(), budget)
         print(
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
@@ -528,7 +548,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         with MCPServerAdapter(server_params, connect_timeout=120) as mcp_tools:
             tool_limit = tool_timeout_seconds()
             tools = limit_tool_time(mcp_tools, tool_limit, _on_tool_timeout)
-            limit_tool_time([autogen_tool], tool_limit, _on_tool_timeout)
+            limit_tool_time([review_tool], tool_limit, _on_tool_timeout)
             company_agent = Agent(
                 role="Principal Company Analyst",
                 goal=(
@@ -685,24 +705,16 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "enterprise sales qualification. Your role exists because quantitative scoring "
                     "models can misread evidence in either direction: a dimension can be scored "
                     "too high or too low for what the cited evidence shows.\n\n"
-                    "You use the CompatibilityDebateEngine to run a multi-agent Reviewer–Scorer "
-                    "review that identifies dimensions inconsistent with the evidence "
-                    "and applies a calibrated adjustment (maximum ±0.1 per dimension). This is not "
-                    "a gut-feel override — it is a structured semantic audit that leaves a clear "
-                    "audit trail in 'reviewed_dimensions' and 'adjustment_reason'.\n\n"
-                    "Call CompatibilityDebateEngine with exactly three arguments:\n"
-                    "  company_context — dict with 4 keys: principal_problem_domain, "
-                    "principal_company_services, risk_tolerance_profile, long_term_positioning.\n"
-                    "  client_context — dict with 4 keys: target_priority_demands, "
-                    "target_size_fit, target_risk_profile, target_long_term_potential.\n"
-                    "  score_json — the full CompatibilityResult dict from the scorer.\n\n"
+                    "You use the CompatibilityDebateEngine: an Advocate and a Skeptic argue, "
+                    "from verified claims only, whether any dimension is scored too low or too "
+                    "high, and a deterministic arbiter applies a bounded change per dimension. "
+                    "The tool reads the run's score, claims and contexts itself; call it once "
+                    "with no arguments.\n\n"
                     "Return the tool output exactly as received — no markdown, no extra text, "
-                    "no reinterpretation. The AgentResponse you return becomes the final "
-                    "reviewed score that the reporting agent uses to make the business case."
-                    + "\n\n"
-                    + UNTRUSTED_NOTICE
+                    "no reinterpretation. The pipeline takes the reviewed result from the tool "
+                    "itself, not from your answer." + "\n\n" + UNTRUSTED_NOTICE
                 ),
-                tools=[autogen_tool],
+                tools=[review_tool],
                 verbose=True,
                 allow_delegation=False,
                 step_callback=sc,
@@ -977,41 +989,31 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
             task_audit = Task(
                 description=(
-                    "Conduct a semantic governance review of the compatibility score and return "
-                    "a calibrated, audited AgentResponse.\n\n"
-                    "CONTEXT: The quantitative scorer produces a weighted similarity score, but "
-                    "numerical models can miss commercial nuance. Your job is to identify the "
-                    "single dimension that is most likely mis-weighted given the strategic context, "
-                    "and apply a calibrated adjustment via the CompatibilityDebateEngine.\n\n"
-                    "STEP 1 — Call 'CompatibilityDebateEngine' with exactly these three arguments:\n"
-                    "  company_context — dict with exactly 4 keys extracted from CompanyContext:\n"
-                    "    principal_problem_domain, principal_company_services, "
-                    "risk_tolerance_profile, long_term_positioning\n"
-                    "  client_context — dict with exactly 4 keys extracted from ClientContext:\n"
-                    "    target_priority_demands, target_size_fit, "
-                    "target_risk_profile, target_long_term_potential\n"
-                    "  score_json — the full CompatibilityResult dict from the scorer\n\n"
-                    "STEP 2 — The engine runs a Reviewer–Scorer multi-agent debate internally. "
-                    "The Reviewer identifies the most underweighted or overweighted dimension. "
-                    "The Scorer applies a calibrated adjustment (maximum ±0.1 per dimension). "
-                    "The result is a reviewed score that reflects both quantitative fit and "
-                    "qualitative commercial judgment.\n\n"
-                    "STEP 3 — Return the tool output EXACTLY as received as a dict with 5 keys:\n"
+                    "Run the governance review of the compatibility score and return the "
+                    "tool's result.\n\n"
+                    "STEP 1 — Call 'CompatibilityDebateEngine' once, with no arguments. It "
+                    "reviews this run's recomputed score using its verified claims: the Advocate "
+                    "and the Skeptic propose findings, and a deterministic arbiter applies a "
+                    "bounded change.\n\n"
+                    "STEP 2 — Return the tool output EXACTLY as received as a dict with these keys:\n"
                     "  base_score          : float — original score before review\n"
                     "  reviewed_score      : float — adjusted score after governance review\n"
-                    "  classification      : str   — 'proceed' (≥0.6) or 'do_not_proceed' (<0.6)\n"
-                    "  adjustment_reason   : str   — which dimension was adjusted and why\n"
-                    "  reviewed_dimensions : list  — dimension keys that were reviewed\n"
+                    "  classification      : str   — proceed, do_not_proceed, "
+                    "insufficient_evidence or review_failed\n"
+                    "  adjustment_reason   : str   — what changed and why, or why nothing did\n"
+                    "  reviewed_dimensions : list  — dimension keys that were changed\n"
+                    "  review_status       : str   — completed, disabled, skipped or failed\n"
+                    "  review_error        : str or null\n"
                     "No markdown. No extra commentary. No backticks."
                 ),
                 expected_output=(
-                    "Valid JSON dict with 5 fields: base_score (float), reviewed_score (float), "
-                    "classification (str: 'proceed' or 'do_not_proceed'), "
-                    "adjustment_reason (str), reviewed_dimensions (list of str)."
+                    "Valid JSON dict with the tool's fields: base_score, reviewed_score, "
+                    "classification, adjustment_reason, reviewed_dimensions, review_status, "
+                    "review_error."
                 ),
                 output_pydantic=AgentResponse,
                 agent=auditor_agent,
-                context=[task_company, task_client_synthesize, task_compatibility],
+                context=[task_compatibility],
                 callback=_on_audit_done,
             )
 
@@ -1053,7 +1055,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
             if _state.get("scoring_status") in (None, "failed"):
                 raise StageCriticalError("Compatibility scoring failed or produced no result.")
-            review = autogen_tool.last_result
+            review = review_tool.last_result
             if review is None:
                 _state["review_status"] = "failed"
                 _state["review_error"] = "The review tool was never called."
@@ -1064,9 +1066,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 _state["adjustment_reason"] = review.get("adjustment_reason", "")
                 _state["review_status"] = review["review_status"]
                 _state["review_error"] = review.get("review_error")
+                _state["review_debate"] = review.get("debate")
+                # Full result (findings, rejections, adjustments) for the Review screen.
+                repo.save_artifact(run_id, "review", review)
             ctx.flush()
             repo.update_run(run_id, review_status=_state["review_status"])
-            if _state["review_status"] != "completed":
+            if _state["review_status"] not in REVIEW_OK_STATUSES:
                 _emit(
                     "auditor",
                     "CompatibilityDebateEngine",
@@ -1078,7 +1083,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             _emit(
                 "auditor",
                 "CompatibilityDebateEngine",
-                f"Review completed — reviewed score: {_state['reviewed_score']}, "
+                f"Review {_state['review_status']} — reviewed score: {_state['reviewed_score']}, "
                 f"verdict: {_state['reviewed_classification']}",
                 "milestone",
             )

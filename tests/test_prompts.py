@@ -5,7 +5,7 @@ import pathlib
 import re
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PROMPT_FILES = ["main.py", "autogen_bridge.py", "edge/prompts.py"]
+PROMPT_FILES = ["main.py", "edge/prompts.py", "edge/review.py"]
 
 BANNED = [
     r"massive",
@@ -44,8 +44,11 @@ def test_claim_rules_require_source_id_and_exact_quote():
     assert "insufficient_evidence" in CLAIM_RULES
 
 
-def test_reviewer_task_is_two_sided():
-    from edge.prompts import REVIEWER_TASK
+def test_debate_roles_are_one_sided_each_and_require_verified_citations():
+    from edge.prompts import ADVOCATE_SYSTEM, DEBATE_TASK, SKEPTIC_SYSTEM
 
-    assert "either direction" in REVIEWER_TASK
-    assert "empty findings" in REVIEWER_TASK
+    assert "'increase'" in ADVOCATE_SYSTEM and "'decrease'" not in ADVOCATE_SYSTEM
+    assert "'decrease'" in SKEPTIC_SYSTEM and "'increase'" not in SKEPTIC_SYSTEM
+    for text in (ADVOCATE_SYSTEM, SKEPTIC_SYSTEM):
+        assert "VERIFIED CLAIMS" in text and "source_ids" in text and "empty list" in text
+    assert "empty findings list is a valid answer" in DEBATE_TASK

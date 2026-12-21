@@ -3,7 +3,7 @@ import logging
 import pytest
 
 from edge.errors import MAX_LENGTH, public_message
-from edge.review import finalize_review
+from edge.review import review
 
 # Shape of the real AutoGen error from smoke run 640a0f19 (paths are made up).
 AUTOGEN_ERROR = (
@@ -47,9 +47,15 @@ def test_public_message_truncates_and_never_empty():
 
 
 def test_failed_review_reason_is_short():
-    r = finalize_review(0.7, {}, [], parsed_any=False, error=RuntimeError(AUTOGEN_ERROR))
-    _assert_public(r["review_error"])
-    assert "model_not_found" in r["review_error"]
+    def ask(role, system, user):
+        raise RuntimeError(AUTOGEN_ERROR)
+
+    score = {"score": 0.7, "status": "scored", "reasoning_breakdown": {}}
+    r = review({}, {}, score, [], ask=ask)
+    assert r.review_status == "failed"
+    _assert_public(r.review_error)
+    _assert_public(r.adjustment_reason)
+    assert "model_not_found" in r.review_error
 
 
 def test_api_returns_short_error_and_logs_keep_traceback(repo, monkeypatch, tmp_path, caplog):

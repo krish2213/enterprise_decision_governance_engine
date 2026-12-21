@@ -1,7 +1,7 @@
 """Live smoke test: run ONE principal/client pair through the full 7-agent pipeline.
 
-This makes LIVE calls: Gemini (LLM quota), Serper (one-time free credits) and, for the
-legacy review step, Groq. Run it by hand only; tests never run it.
+This makes LIVE calls: Gemini (LLM quota, including the review's Advocate and
+Skeptic) and Serper (one-time free credits). Run it by hand only; tests never run it.
 
     python scripts/smoke_live.py            # asks for confirmation
     python scripts/smoke_live.py --yes      # no prompt
@@ -28,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PRINCIPAL_DOC = ROOT / "inputs" / "flamexfoods_doc.txt"
 DEFAULT_CLIENT_DOC = ROOT / "inputs" / "burger_king.txt"
-KEY_NAMES = ("GEMINI_API_KEY", "SERPER_API_KEY", "GROQ_API_KEY")
+KEY_NAMES = ("GEMINI_API_KEY", "SERPER_API_KEY")
 
 
 def _redact(text) -> str:
@@ -126,7 +126,7 @@ def run(args) -> int:
     print(f"LLM budget: {budget.remaining()} of {budget.config.daily_limit} calls left today")
 
     if not args.yes:
-        answer = input("This makes live Gemini, Serper and Groq calls. Continue? [y/N] ")
+        answer = input("This makes live Gemini and Serper calls. Continue? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
             print("not started: cancelled")
             return 2

@@ -211,3 +211,17 @@ def wrap_llm(llm, budget: LlmBudget, node_for):
 
     llm.call = call
     return llm
+
+
+def budgeted_ask(llm, budget: LlmBudget):
+    """A plain text call for roles that are not CrewAI agents (the review's Advocate
+    and Skeptic): (node, system, user) -> reply. Goes through the same budget as the
+    agents, so it is counted per node and run, cached, retried and stopped."""
+    model = str(getattr(llm, "model", "unknown"))
+
+    def ask(node: str, system: str, user: str) -> str:
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        prompt = json.dumps(messages, ensure_ascii=False)
+        return budget.call(node, model, prompt, "", lambda: str(llm.call(messages)))
+
+    return ask

@@ -36,9 +36,33 @@ CLIENT_PROFILE_RULES = (
     "Use side='client' for claims about the client.\n"
 )
 
-REVIEWER_TASK = (
-    "Check whether any dimension's score is inconsistent with the evidence above, in "
-    "either direction. Do not assume the client is a good or a bad fit. If every "
-    "dimension is consistent with the evidence, return an empty findings list. "
+_DEBATE_OUTPUT = (
+    "Each finding must cite, in 'source_ids', one or more source_id values from the "
+    "VERIFIED CLAIMS list that belong to a claim for the same dimension. Findings without "
+    "such a citation are discarded. At most three findings. Do not flag dimensions marked "
+    "insufficient_evidence. One sentence of reasoning per finding, naming the evidence. "
+    "Never mention weights or arithmetic. If nothing qualifies, return an empty list.\n"
+    "OUTPUT JSON ONLY: "
+    '{"findings": [{"dimension": "...", "direction": "%s", "reasoning": "...", '
+    '"source_ids": ["..."]}]}'
+)
+
+ADVOCATE_SYSTEM = (
+    "You are the Advocate in a two-sided review of a compatibility score. Your task is "
+    "to find dimensions whose score is LOWER than the verified evidence supports. Argue "
+    "only from the verified claims; a stronger case elsewhere is not evidence for this "
+    "dimension. Use direction 'increase'.\n" + _DEBATE_OUTPUT % "increase"
+)
+
+SKEPTIC_SYSTEM = (
+    "You are the Skeptic in a two-sided review of a compatibility score. Your task is "
+    "to find dimensions whose score is HIGHER than the verified evidence supports. Argue "
+    "only from the verified claims; a weak case elsewhere is not evidence against this "
+    "dimension. Use direction 'decrease'.\n" + _DEBATE_OUTPUT % "decrease"
+)
+
+DEBATE_TASK = (
+    "Review the dimension scores above against the verified claims. Return only findings "
+    "the cited claims directly support. An empty findings list is a valid answer. "
     "Output JSON only."
 )

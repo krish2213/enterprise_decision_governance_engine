@@ -13,9 +13,6 @@ annotated-types==0.8.0
 anyio==4.16.0
 appdirs==1.4.4
 attrs==26.1.0
-autogen-agentchat==0.7.5
-autogen-core==0.7.5
-autogen-ext==0.7.5
 backoff==2.2.1
 bcrypt==5.1.0
 beautifulsoup4==4.13.5

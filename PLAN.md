@@ -54,14 +54,20 @@ Work top to bottom. Do not start a phase until the previous one meets its accept
 **Accept:** one command reproduces the results table from recorded responses.
 
 ## Phase 5 — Workflow and review step
+### Phase 5a — Review step (done, offline; branch `phase-5a-review`)
+- [x] Advocate and Skeptic roles plus the deterministic arbiter behind `review(company, client, score, verified_claims) -> ReviewResult` (`edge/review.py`; decision note 0004).
+- [x] Advocate and Skeptic may cite only claims that passed evidence verification (by `source_id`, same dimension); the arbiter ignores unverified claims.
+- [x] Bounded rescoring: at most `EDGE_REVIEW_MAX_CHANGE` (default 0.10) per dimension score; `EDGE_REVIEW_DEBATE=off` for an ablation (no calls, no adjustment).
+- [x] The auditor agent's tool calls `review()`; the result comes from code, never from agent text. All 7 CrewAI roles kept.
+- [x] Remove AutoGen and Groq; single Gemini provider via env.
+- [ ] Not yet verified live: one smoke run to confirm the roles return parseable findings and to measure the calls per run.
+
+### Phase 5b — Workflow and approval
 - [ ] Short spike: LangGraph wrapping the existing CrewAI agents; confirm hooks and the tool log still work.
 - [ ] LangGraph outer graph with SQLite checkpoints.
-- [ ] Advocate and Skeptic nodes plus the deterministic arbiter behind `review(...)`.
-- [ ] Advocate and Skeptic may cite only claims that passed evidence verification; the arbiter ignores unverified claims.
-- [ ] Remove AutoGen and Groq; single Gemini provider via env.
 - [ ] Approval interrupt, `approve` and `reject` endpoints, decision logged.
 - [ ] Live progress via SSE instead of polling.
-**Accept:** a run can pause for approval, survive a restart, and resume.
+**Accept (5b):** a run can pause for approval, survive a restart, and resume.
 
 ## Phase 6 — Safety, observability, audit (later, except the item moved to Phase 2)
 - Moved to Phase 2: delimit and label untrusted text in every prompt.
