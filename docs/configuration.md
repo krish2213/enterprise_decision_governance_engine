@@ -57,5 +57,6 @@ Set by the app or the tests, or read by libraries. Do not put these in `.env`.
 
 | Name | Required | Default | Example | What it does | Read by | Notes |
 |---|---|---|---|---|---|---|
+| `PORT` | internal (set by the host) | `5000` | `10000` | Port `python -m edge.serve` listens on. | `edge/serve.py` | Set by Render; leave unset locally. |
 | `EDGE_RUN_ID` | internal | — | `f9c82e3b…` | Run ID inside the tool server. | Set by `main.py` for the tool server; read by `edge/search.py`, `edge/sources.py`, `error_handler.py`, `edge/embeddings.py`, `rag/doc_retriever.py` | Lets the tool server store sources, errors, Serper and embedding usage under the right run, and limits client-document retrieval to this run's chunks. |
 | `ANONYMIZED_TELEMETRY` | internal (library switch) | — | `False` | Chroma's telemetry switch. | Read by chromadb, which CrewAI may load (EDGE no longer uses Chroma) | Set to `False` by `tests/conftest.py` so tests make no telemetry calls. |
