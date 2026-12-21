@@ -21,6 +21,7 @@ from edge.db import (
     Run,
     RunArtifact,
     RunError,
+    RunProfile,
     RunSource,
     RunStep,
     ToolLog,
@@ -65,6 +66,8 @@ class RunRepository(Protocol):
     def resolve_errors(self, run_id: str) -> int: ...
     def add_source(self, run_id: str, source_id: str, kind: str, text: str) -> None: ...
     def list_sources(self, run_id: str) -> dict[str, str]: ...
+    def save_profiles(self, run_id: str, profiles: dict[str, dict]) -> None: ...
+    def get_profiles(self, run_id: str) -> dict[str, dict]: ...
 
 
 class SqlRunRepository:
@@ -305,6 +308,29 @@ class SqlRunRepository:
         with self._session() as s:
             rows = s.scalars(select(RunSource).where(RunSource.run_id == run_id))
             return {r.source_id: r.text for r in rows}
+
+    # ── typed profiles (what the rule-based dimensions scored) ──────────────
+    PROFILE_SIDES = ("principal", "client")
+
+    def save_profiles(self, run_id: str, profiles: dict[str, dict]) -> None:
+        """Store the validated profile per side; a later save replaces it."""
+        bad = set(profiles) - set(self.PROFILE_SIDES)
+        if bad:
+            raise ValueError(f"Unknown profile side(s): {sorted(bad)}")
+        with self._session() as s, s.begin():
+            for side, data in profiles.items():
+                row = s.scalars(
+                    select(RunProfile).where(RunProfile.run_id == run_id, RunProfile.side == side)
+                ).first()
+                if row:
+                    row.profile_json = _dumps(data)
+                else:
+                    s.add(RunProfile(run_id=run_id, side=side, profile_json=_dumps(data)))
+
+    def get_profiles(self, run_id: str) -> dict[str, dict]:
+        with self._session() as s:
+            rows = s.scalars(select(RunProfile).where(RunProfile.run_id == run_id))
+            return {r.side: json.loads(r.profile_json) for r in rows}
 
     # ── external API cache and usage ────────────────────────────────────────
     def cache_get(self, key: str) -> Any | None:

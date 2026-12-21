@@ -122,6 +122,16 @@ def _cosine(a, b) -> float:
     return dot / (na * nb)
 
 
+def typed_profiles(company: dict, client: dict):
+    """The validated typed profiles the rule-based dimensions use (principal, client)."""
+    from edge.profiles import ClientProfile, PrincipalProfile
+
+    return (
+        PrincipalProfile.model_validate((company or {}).get("profile") or {}),
+        ClientProfile.model_validate((client or {}).get("profile") or {}),
+    )
+
+
 def score_contexts(company: dict, client: dict, sources: dict[str, str], embedder=None) -> dict:
     """Deterministic score from CompanyContext/ClientContext dicts.
 
@@ -131,15 +141,13 @@ def score_contexts(company: dict, client: dict, sources: dict[str, str], embedde
     """
     from edge import rules
     from edge.evidence import Claim, verify_claims
-    from edge.profiles import ClientProfile, PrincipalProfile
 
     company, client = company or {}, client or {}
     claims = [Claim.model_validate(c) for c in (company.get("claims") or [])]
     claims += [Claim.model_validate(c) for c in (client.get("claims") or [])]
     verification = verify_claims(claims, sources or {})
 
-    principal = PrincipalProfile.model_validate(company.get("profile") or {})
-    prospect = ClientProfile.model_validate(client.get("profile") or {})
+    principal, prospect = typed_profiles(company, client)
 
     sims: dict[str, float | None] = {}
     errors: dict[str, str] = {}

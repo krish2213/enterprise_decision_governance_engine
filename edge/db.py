@@ -129,6 +129,20 @@ class RunSource(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class RunProfile(Base):
+    """Typed profile (after validation) used by the rule-based dimensions of one run,
+    one row per side, so a past score can be reproduced and audited exactly."""
+
+    __tablename__ = "run_profiles"
+    __table_args__ = (UniqueConstraint("run_id", "side", name="uq_run_profile_side"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(36), index=True)
+    side: Mapped[str] = mapped_column(String(16))  # principal | client
+    profile_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ApiCache(Base):
     """Cached external responses (search, news, LLM). Key = sha256 of the request."""
 

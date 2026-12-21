@@ -23,7 +23,7 @@ from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RU
 from edge.repository import get_repository
 from edge.review_tool import CompatibilityDebateEngine
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
-from edge.scoring import reconcile, score_contexts
+from edge.scoring import reconcile, score_contexts, typed_profiles
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
 from error_handler import (
@@ -430,6 +430,21 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         _set_agent("scorer")
         _log_stage("Compatibility Scoring — Started")
 
+    def _store_profiles():
+        # The validated typed profiles the rules scored, so the score can be reproduced.
+        try:
+            principal, client = typed_profiles(_contexts.get("company"), _contexts.get("client"))
+        except Exception as ex:  # invalid profile: scoring failed too; keep the error visible
+            log_error("profile_store", "scorer", ex, _err_ctx)
+            return
+        repo.save_profiles(
+            run_id,
+            {
+                "principal": principal.model_dump(mode="json"),
+                "client": client.model_dump(mode="json"),
+            },
+        )
+
     def _on_compatibility_done(output):
         nonlocal _current_stage
         _current_stage = "compatibility_done"
@@ -442,6 +457,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 repo.list_sources(run_id),
             )
             data, mismatch = reconcile(agent_data, recomputed)
+            _store_profiles()
             if mismatch:
                 _state["scorer_override"] = mismatch
                 logger.warning(
