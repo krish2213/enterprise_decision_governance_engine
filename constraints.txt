@@ -174,7 +174,7 @@ textual==8.2.8
 threadpoolctl==3.8.0
 tiktoken==0.8.0
 tokenizers==0.23.3
-tomli==2.0.2
+tomli==2.5.0
 tomli_w==1.1.0
 torch==2.16.0
 tqdm==4.70.2
