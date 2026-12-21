@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 from mcp import StdioServerParameters
 
 from autogen_bridge import CompatibilityDebateEngine
-from config import gemini_api_key, gemini_model
+from config import check_required, gemini_api_key, gemini_model
 from edge.db import database_url
 from edge.files import client_collection_name, run_vector_dir
 from edge.llm_budget import LlmBudget, wrap_llm
@@ -332,6 +332,7 @@ def _build_pipeline_output(
 
 def main(org_name: str, principal_company_name: str = "", run_id: str = None, repo=None):
     """Run the 7-agent pipeline for one run. All state is stored under run_id."""
+    check_required()  # one clear error naming every missing setting, before any agent
     repo = repo or get_repository()
     if run_id is None:
         run_id = repo.create_run(org_name, principal_company_name)

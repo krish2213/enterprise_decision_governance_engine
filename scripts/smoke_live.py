@@ -104,15 +104,13 @@ def run(args) -> int:
 
     import config
 
+    for name in KEY_NAMES:
+        print(f"{name}: {'set' if os.getenv(name) else 'MISSING'}")
     try:
+        config.check_required()
         model = config.gemini_model()
     except config.ConfigError as e:
         print(f"not started: {e}")
-        return 2
-    for name in KEY_NAMES:
-        print(f"{name}: {'set' if os.getenv(name) else 'MISSING'}")
-    if not os.getenv("GEMINI_API_KEY"):
-        print("not started: GEMINI_API_KEY is missing")
         return 2
     print(f"model: {model} | CRM: mock | principal: {args.principal} | client: {args.client}")
 

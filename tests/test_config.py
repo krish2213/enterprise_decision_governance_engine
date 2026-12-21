@@ -125,3 +125,54 @@ def test_gemini_llm_is_built_without_sampling_settings(monkeypatch):
     main.llm()
     assert captured["model"] == "gemini/gemini-3.5-flash-lite"
     assert not {"temperature", "top_k", "top_p", "seed"} & set(captured)
+
+
+REQUIRED_ENV = ("GEMINI_API_KEY", "GEMINI_MODEL", "SERPER_API_KEY")
+ZOHO_ENV = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN")
+
+
+def _clear(monkeypatch):
+    for name in REQUIRED_ENV + ZOHO_ENV + ("EDGE_CRM_MODE",):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_check_required_reports_all_missing_in_one_message(monkeypatch):
+    _clear(monkeypatch)
+    with pytest.raises(config.ConfigError) as exc:
+        config.check_required()
+    msg = str(exc.value)
+    for name in REQUIRED_ENV:
+        assert name in msg
+    assert "docs/configuration.md" in msg
+
+
+def test_check_required_never_prints_values(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-secret-value-123")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    with pytest.raises(config.ConfigError) as exc:
+        config.check_required()
+    msg = str(exc.value)
+    assert "SERPER_API_KEY" in msg and "GEMINI_API_KEY" not in msg
+    assert "secret" not in msg and "flash-lite" not in msg
+
+
+def test_check_required_passes_when_all_set_and_blank_counts_as_missing(monkeypatch):
+    _clear(monkeypatch)
+    for name in REQUIRED_ENV:
+        monkeypatch.setenv(name, "x")
+    config.check_required()
+    monkeypatch.setenv("SERPER_API_KEY", "   ")
+    with pytest.raises(config.ConfigError, match="SERPER_API_KEY"):
+        config.check_required()
+
+
+def test_zoho_credentials_required_only_in_zoho_mode(monkeypatch):
+    _clear(monkeypatch)
+    for name in REQUIRED_ENV:
+        monkeypatch.setenv(name, "x")
+    config.check_required()  # mock mode: Zoho not needed
+    monkeypatch.setenv("EDGE_CRM_MODE", "zoho")
+    with pytest.raises(config.ConfigError) as exc:
+        config.check_required()
+    assert all(name in str(exc.value) for name in ZOHO_ENV)

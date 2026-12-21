@@ -12,6 +12,8 @@ Every environment variable EDGE v2 reads. `.env.example` lists the variables you
 - Every variable the code reads is listed on this page. The test scans all upper-snake-case strings in the app code; the few that are not environment variables are excluded in `tests/env_names.py`.
 - Every variable in `.env.example` is listed here, and every non-internal variable listed here is in `.env.example`.
 
+**Missing required settings.** `config.check_required()` raises one error naming every missing required variable. It counts blank values as missing and shows names only, never values. Zoho credentials count as required only when `EDGE_CRM_MODE=zoho`. It runs at API startup (the API exits with the message), at the start of every pipeline run (the run fails with the message before any agent starts), and in `scripts/smoke_live.py` before anything else.
+
 **Columns.**
 - **Required:** *yes*, *conditional* (required only in the stated case), *optional* or *internal*. Internal variables are set by the app itself or are library switches; do not set them in `.env`.
 - **Default:** the value used when the variable is unset. A dash means there is no default.

@@ -93,6 +93,7 @@ def pipeline(monkeypatch, repo):
 
     monkeypatch.setenv("GEMINI_MODEL", "gemini-fake-model")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("SERPER_API_KEY", "fake-key")
     monkeypatch.setattr(main, "LLM", lambda **kw: SimpleNamespace(model="fake", call=None))
     monkeypatch.setattr(main, "Agent", FakeAgent)
     monkeypatch.setattr(main, "Task", FakeTask)
@@ -246,3 +247,17 @@ def test_hung_tool_fails_the_run_with_clear_error(pipeline, repo, monkeypatch):
     )
     errors = repo.list_errors(run_id)
     assert any(e.get("stage") == "tool_timeout" for e in errors), errors
+
+
+def test_missing_settings_fail_the_run_before_any_agent(pipeline, repo, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    built = []
+    monkeypatch.setattr(pipeline, "LLM", lambda **kw: built.append(kw))
+    run_id = repo.create_run("Acme", "Principal")
+    import config
+
+    with pytest.raises(config.ConfigError) as exc:
+        pipeline.main("Acme", "Principal", run_id=run_id, repo=repo)
+    assert "GEMINI_API_KEY" in str(exc.value) and "SERPER_API_KEY" in str(exc.value)
+    assert built == []
