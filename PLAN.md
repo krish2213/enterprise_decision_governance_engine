@@ -54,13 +54,13 @@ Work top to bottom. Do not start a phase until the previous one meets its accept
 **Accept:** one command reproduces the results table from recorded responses.
 
 ## Phase 5 — Workflow and review step
-### Phase 5a — Review step (done, offline; branch `phase-5a-review`)
+### Phase 5a — Review step (done; merged in PR #4)
 - [x] Advocate and Skeptic roles plus the deterministic arbiter behind `review(company, client, score, verified_claims) -> ReviewResult` (`edge/review.py`; decision note 0004).
 - [x] Advocate and Skeptic may cite only claims that passed evidence verification (by `source_id`, same dimension); the arbiter ignores unverified claims.
 - [x] Bounded rescoring: at most `EDGE_REVIEW_MAX_CHANGE` (default 0.10) per dimension score; `EDGE_REVIEW_DEBATE=off` for an ablation (no calls, no adjustment).
 - [x] The auditor agent's tool calls `review()`; the result comes from code, never from agent text. All 7 CrewAI roles kept.
 - [x] Remove AutoGen and Groq; single Gemini provider via env.
-- [ ] Not yet verified live: one smoke run to confirm the roles return parseable findings and to measure the calls per run.
+- [x] Verified live once (owner's smoke run 2d376f15, 2026-12-21): run completed, review completed, both roles returned parseable findings; one Advocate finding accepted (demand fit 0.48 → 0.58, score 0.709 → 0.759), none rejected. 19 Gemini calls for the full run (advocate 1, skeptic 1). One run only: not a measure of agreement with labels.
 
 ### Phase 5b — Workflow and approval
 - [ ] Short spike: LangGraph wrapping the existing CrewAI agents; confirm hooks and the tool log still work.

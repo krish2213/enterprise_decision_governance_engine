@@ -70,7 +70,8 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Fixed: native libraries are imported before the server starts (`5394359`); tool prints go to stderr (`95c2cd4`); every tool call has a time limit and a timeout fails the run (`dc3c75a`); Ctrl+C in `scripts/smoke_live.py` marks the run failed (`3d10b3d`).
 - Still to verify: one live smoke run end to end. Cold start of the tool server takes about 45 s on this machine (CrewAI allows 120 s).
 
-## B14 — Advocate/Skeptic review not yet run live (Phase 5a)
+## B14 — Advocate/Skeptic review not yet run live (Phase 5a) — first live run done 2026-12-21
+- Owner's smoke run 2d376f15: review completed; both roles returned parseable JSON; 1 finding accepted, 0 rejected; 19 Gemini calls for the complete run. One run is not enough to judge reliability; keep watching for unparseable replies. Original notes below.
 - The review is tested with a fake LLM only. Unknown until a live run: whether `gemini-3.5-flash-lite` returns parseable findings JSON for both roles, how often its citations pass the verified-claim check, and the real number of Gemini calls per run (expected +2 over the earlier smoke run's stages, plus retries).
 - An unparseable reply fails the review and therefore the run (by design: never reported as "no adjustments"). If this happens often, the fix belongs in the prompt or in structured output, not in a lenient parser.
 - Owner: run `python scripts/smoke_live.py` once, check the run's `review` artifact and `usage.gemini.by_node` (`advocate`, `skeptic`), then update `EDGE_LLM_MIN_CALLS_PER_RUN` (B8).
