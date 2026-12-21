@@ -10,7 +10,7 @@ Workflow: `.github/workflows/ci.yml`. It runs on every pull request to `main` an
 | `Frontend (build)` | Node 20. `npm ci` and `npm run build` in `frontend/`. |
 | `Secret scan (gitleaks)` | gitleaks over the full git history. |
 
-Dependabot (`.github/dependabot.yml`) opens weekly update PRs for pip, npm and GitHub Actions; each PR runs the checks above. It never proposes `mcp` 2.x, `crewai`, `crewai-tools` or `google-genai`: CLAUDE.md rule 4 says to upgrade those by hand, with a test run.
+Dependabot (`.github/dependabot.yml`) opens at most one grouped PR a week for each of pip, npm and GitHub Actions, with minor and patch updates only; each PR runs the checks above. Major versions are never proposed: upgrade them by hand on their own branch with a test run (CLAUDE.md rule 3). Security updates come from Dependabot security alerts in the repository settings, not from this file. It never proposes `mcp` 2.x, `crewai`, `crewai-tools` or `google-genai`: CLAUDE.md rule 4 says to upgrade those by hand, with a test run.
 
 ## Not covered
 - Live behaviour: Gemini, Serper and Zoho are never called. The live smoke test (`scripts/smoke_live.py`) stays manual.

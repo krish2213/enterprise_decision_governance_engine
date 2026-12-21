@@ -1,12 +1,22 @@
-# Weekly dependency update PRs. Every PR runs CI (see docs/ci.md); nothing merges itself.
+# Weekly dependency update PRs, kept small: at most one grouped PR per ecosystem a
+# week, minor and patch updates only. Major versions are upgraded by hand on their own
+# branch with a test run (CLAUDE.md rule 3). Security updates are separate: they come
+# from Dependabot security alerts (repository settings), not from this file. Every PR
+# runs CI (see docs/ci.md); nothing merges itself.
 version: 2
 updates:
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 1
+    groups:
+      python-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
     ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       # CLAUDE.md hard rule 4: keep mcp below 2.0 until CrewAI's MCP adapter is
       # confirmed compatible, and pin CrewAI to one tested release. Upgrade these by
       # hand, with a test run, never through an automatic PR.
@@ -21,9 +31,24 @@ updates:
     directory: "/frontend"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 1
+    groups:
+      frontend-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+    open-pull-requests-limit: 1
+    groups:
+      actions-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
