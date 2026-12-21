@@ -54,6 +54,7 @@ class JsonFormatter(logging.Formatter):
 # They log at WARNING or above (or at EDGE_LOG_LEVEL, if that is stricter).
 # EDGE's own loggers ("edge", "edge.*") are not in this list.
 NOISY_LOGGERS = (
+    "alembic",
     "chromadb",
     "google_genai",
     "httpcore",

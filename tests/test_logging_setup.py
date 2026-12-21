@@ -17,7 +17,14 @@ def restore_levels():
 def test_noisy_library_loggers_are_warning(restore_levels):
     logging.getLogger().setLevel(logging.INFO)
     logging_setup.quiet_noisy_loggers(logging.INFO)
-    for name in ("httpx", "httpcore", "google_genai.models", "mcp.server", "chromadb"):
+    for name in (
+        "httpx",
+        "httpcore",
+        "google_genai.models",
+        "mcp.server",
+        "chromadb",
+        "alembic.runtime.migration",
+    ):
         assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING, name
     # Our own logs are untouched.
     assert logging.getLogger("edge").isEnabledFor(logging.INFO)

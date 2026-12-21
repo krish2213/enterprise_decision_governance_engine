@@ -1,12 +1,22 @@
-# Weekly dependency update PRs. Every PR runs CI (see docs/ci.md); nothing merges itself.
+# Dependabot opens no pull requests: open-pull-requests-limit is 0 for every
+# ecosystem, so version updates are off. Dependencies are upgraded by hand on their own
+# branch with a test run (CLAUDE.md rule 3). The rest of the setup is kept so updates
+# can be turned back on by raising the limit. Security-update PRs are a repository
+# setting, not part of this file: keep them off there too (docs/ci.md).
 version: 2
 updates:
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
+    groups:
+      python-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
     ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       # CLAUDE.md hard rule 4: keep mcp below 2.0 until CrewAI's MCP adapter is
       # confirmed compatible, and pin CrewAI to one tested release. Upgrade these by
       # hand, with a test run, never through an automatic PR.
@@ -21,9 +31,24 @@ updates:
     directory: "/frontend"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
+    groups:
+      frontend-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      actions-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

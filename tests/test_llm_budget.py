@@ -121,7 +121,7 @@ def test_can_start_run(repo):
     assert "nearly spent" in b.start_refusal()
 
 
-def test_min_calls_per_run_placeholder_default(monkeypatch):
+def test_min_calls_per_run_default_is_measured_plus_margin(monkeypatch):
     from edge.llm_budget import BudgetConfig, config_from_env
 
     monkeypatch.delenv("EDGE_LLM_MIN_CALLS_PER_RUN", raising=False)
@@ -238,3 +238,14 @@ def test_aborted_budget_refuses_further_calls(repo):
     with pytest.raises(RunAborted):
         b.check("n")
     assert called == []
+
+
+def test_quota_window_handles_dst_change():
+    from datetime import datetime, timezone
+
+    from edge.llm_budget import quota_window
+
+    # US clocks go back on 1 Nov 2026: that Pacific day lasts 25 hours.
+    start, reset = quota_window(datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc))
+    assert start == datetime(2026, 11, 1, 7, 0, tzinfo=timezone.utc)  # 00:00 PDT
+    assert reset == datetime(2026, 11, 2, 8, 0, tzinfo=timezone.utc)  # 00:00 PST

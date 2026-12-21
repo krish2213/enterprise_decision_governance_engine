@@ -308,3 +308,22 @@ def test_invalid_debate_switch_fails_the_run(pipeline, repo, monkeypatch):
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     run = repo.get_run(run_id)
     assert run["status"] == "failed" and "EDGE_REVIEW_DEBATE" in run["error_message"]
+
+
+def test_parsed_contexts_are_stored_for_the_scoring_tool(pipeline, repo, monkeypatch):
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    # Fake agents return "{}"; what matters is that both copies exist for the tool.
+    assert repo.get_artifact(run_id, "company_context") == {}
+    assert repo.get_artifact(run_id, "client_context") == {}
+
+
+def test_typed_profiles_are_stored_with_the_run(pipeline, repo, monkeypatch):
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    profiles = repo.get_profiles(run_id)
+    # Fake contexts carry no profile, so the stored values are the typed defaults.
+    assert profiles["principal"]["risk_tolerance"] == "unknown"
+    assert profiles["client"]["regulatory_frameworks"] == []

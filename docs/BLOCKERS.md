@@ -38,7 +38,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 
 ## B8 — Gemini quota numbers and CrewAI call path
 - Gemini free-tier limits are per project and not published exactly. Default applied: `EDGE_LLM_DAILY_LIMIT=20` (lowest figure in CLAUDE.md). Owner: check the real limits for the chosen Flash-Lite model in AI Studio, set the env value, and record the date. Also confirm when the daily quota resets (resolved: see B11).
-- Calls per run: not yet measured for a complete run. Smoke run 640a0f19 (2026-12-21) used 17 Gemini calls before failing at the review step. `EDGE_LLM_MIN_CALLS_PER_RUN` now defaults to 25 as a placeholder. Owner: after the first complete run, read `usage.gemini.calls` from `/api/runs/<id>`, set the minimum from it and put the number in the README.
+- Calls per run: resolved on `scoring-hardening`. Complete run 2d376f15 (2026-12-21) used 19 Gemini calls (scorer 4 of them, before the scoring tool took only the run id). `EDGE_LLM_MIN_CALLS_PER_RUN` defaults to 25 = 19 plus a margin of 6. Measured on one run only; re-measure after the next complete run.
 - The LLM wrapper replaces the `call` method on CrewAI's LLM instance. Checked 2026-12-21: AI Studio showed 18 requests per day for the project and EDGE recorded 18 (runs f9c82e3b and 640a0f19), so all agent calls were counted. AI Studio showed RPD 500 for gemini-3.5-flash-lite on this project; set `EDGE_LLM_DAILY_LIMIT` from that page.
 
 ## B9 — Gemini dependencies dropped from requirements (found 2026-12-11, fixed 2026-12-21)
@@ -75,3 +75,11 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - The review is tested with a fake LLM only. Unknown until a live run: whether `gemini-3.5-flash-lite` returns parseable findings JSON for both roles, how often its citations pass the verified-claim check, and the real number of Gemini calls per run (expected +2 over the earlier smoke run's stages, plus retries).
 - An unparseable reply fails the review and therefore the run (by design: never reported as "no adjustments"). If this happens often, the fix belongs in the prompt or in structured output, not in a lenient parser.
 - Owner: run `python scripts/smoke_live.py` once, check the run's `review` artifact and `usage.gemini.by_node` (`advocate`, `skeptic`), then update `EDGE_LLM_MIN_CALLS_PER_RUN` (B8).
+
+## B15 — `target_size_fit` was insufficient_evidence in live run 2d376f15 (investigated 2026-12-21; not a prompt or parser defect)
+- Stored reason: `no scale figure known on both sides`. Both sides had a verified size claim, so evidence was not the cause; the rule had nothing to compare.
+- The rule (`edge/rules.py: size_fit`) compares the client's own scale with the principal's `minimum_client_scale` (the smallest client it serves). The principal document never states a minimum client size; it states its own capacity ("supports over 4,000 QSR locations ... $420M in annual revenue"). The prompt asks for null when not stated, so `minimum_client_scale` is empty and the dimension is correctly `insufficient_evidence` under the current rule.
+- What the documents do state is the reverse requirement: the client "requires partners capable of serving at least 5,000 locations", and the principal serves 4,000. The typed profiles have no field for the principal's capacity or the client's required partner capacity, so this fact cannot be scored.
+- Limitation of this finding: the typed profile values of that run were not stored (fixed going forward by item 3 of branch `scoring-hardening`), so the empty `minimum_client_scale` is inferred from the reason string and the stored source text, not read directly.
+- Not fixed: closing the gap means new typed fields (principal capacity; client's minimum partner capacity) and a second size rule, which is a scoring-model change, not a prompt or parser defect. Owner decision; scores were not tuned.
+

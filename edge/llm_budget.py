@@ -13,7 +13,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 PROVIDER = "gemini"
@@ -44,6 +44,8 @@ class RunAborted(RuntimeError):
 class BudgetConfig:
     daily_limit: int = 20
     safety_margin: int = 2
+    # 19 measured for a complete run (2d376f15, 2026-12-21) plus a margin of 6 (about
+    # 30%) for retries and extra tool-call turns.
     min_calls_per_run: int = 25
     max_retries: int = 3
     base_delay: float = 2.0
@@ -53,7 +55,6 @@ def config_from_env() -> BudgetConfig:
     return BudgetConfig(
         daily_limit=int(os.getenv("EDGE_LLM_DAILY_LIMIT", "20")),
         safety_margin=int(os.getenv("EDGE_LLM_SAFETY_MARGIN", "2")),
-        # Placeholder: measure after the first complete run (docs/configuration.md).
         min_calls_per_run=int(os.getenv("EDGE_LLM_MIN_CALLS_PER_RUN", "25")),
     )
 
@@ -67,6 +68,17 @@ def quota_day_start(now: datetime) -> datetime:
     local = now.astimezone(QUOTA_TZ)
     start = datetime(local.year, local.month, local.day, tzinfo=QUOTA_TZ)
     return start.astimezone(timezone.utc)
+
+
+def quota_window(now: datetime) -> tuple[datetime, datetime]:
+    """(start, next reset) of the current quota day, both in UTC. The next reset is
+    the next Pacific midnight on the wall clock, so a 23- or 25-hour day around a
+    daylight-saving change is handled."""
+    start = quota_day_start(now)
+    local_start = start.astimezone(QUOTA_TZ)
+    following = local_start.date() + timedelta(days=1)
+    reset = datetime(following.year, following.month, following.day, tzinfo=QUOTA_TZ)
+    return start, reset.astimezone(timezone.utc)
 
 
 def llm_cache_key(model: str, prompt: str, input_text: str) -> str:
@@ -99,6 +111,10 @@ class LlmBudget:
         self.abort_reason = reason
 
     # ── quota ───────────────────────────────────────────────────────────────
+    def window(self) -> tuple[datetime, datetime]:
+        """(start, next reset) of the current quota day, in UTC."""
+        return quota_window(self._clock())
+
     def _day_start(self) -> datetime:
         return quota_day_start(self._clock())
 
