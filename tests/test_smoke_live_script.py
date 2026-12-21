@@ -79,3 +79,23 @@ def test_script_does_not_import_pipeline_at_module_level(smoke):
     src = SCRIPT.read_text(encoding="utf-8")
     top = src.split("def ", 1)[0]
     assert "import main" not in top and "import api" not in top and "crewai" not in top
+
+
+def test_ctrl_c_marks_the_run_failed_as_interrupted(smoke, repo):
+    run_id = repo.create_run("Acme", "Principal")
+    repo.update_run(run_id, status="running")
+
+    def runner():
+        raise KeyboardInterrupt
+
+    assert smoke.execute_run(repo, run_id, runner) is False
+    run = repo.get_run(run_id)
+    assert run["status"] == "failed"
+    assert run["error_message"].startswith("Interrupted")
+    assert repo.active_run() is None
+
+
+def test_completed_runner_is_left_alone(smoke, repo):
+    run_id = repo.create_run("Acme", "Principal")
+    assert smoke.execute_run(repo, run_id, lambda: None) is True
+    assert repo.get_run(run_id)["status"] == "queued"

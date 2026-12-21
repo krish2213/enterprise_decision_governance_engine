@@ -26,32 +26,36 @@ def test_gemini_api_key_read_from_env(monkeypatch):
 
 
 def test_env_example_lists_every_name_the_code_reads():
-    import pathlib
-    import re
+    from tests.env_names import documented, names_in_code, names_in_env_example
 
-    root = pathlib.Path(__file__).resolve().parent.parent
-    example = (root / ".env.example").read_text(encoding="utf-8")
-    declared = set(re.findall(r"^([A-Z][A-Z0-9_]+)=", example, flags=re.M))
-    read = set()
-    for path in (
-        list(root.glob("*.py"))
-        + list((root / "rag").glob("*.py"))
-        + list((root / "edge").rglob("*.py"))
-    ):
-        text = path.read_text(encoding="utf-8")
-        read |= set(re.findall(r"getenv\(\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
-        read |= set(re.findall(r"environ(?:\.get)?[\[(]\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
-    # Set by the pipeline for its own tool subprocess, or test/runtime switches.
-    internal = {
-        "EDGE_RUN_ID",
-        "EDGE_CLIENT_VECTOR_DIR",
-        "EDGE_CLIENT_COLLECTION",
-        "HF_HUB_OFFLINE",
-        "TRANSFORMERS_OFFLINE",
-    }
-    missing = read - declared - internal
+    declared = names_in_env_example()
+    internal = {n for n, req in documented().items() if req.startswith("internal")}
+    missing = set(names_in_code()) - declared - internal
     assert not missing, f".env.example is missing: {sorted(missing)}"
     assert "NEWS_API_KEY" not in declared and "NEWSAPI_KEY" not in declared
+
+
+def test_every_env_example_variable_is_documented():
+    from tests.env_names import documented, names_in_env_example
+
+    missing = names_in_env_example() - set(documented())
+    assert not missing, f"docs/configuration.md is missing: {sorted(missing)}"
+
+
+def test_every_variable_the_code_reads_is_documented():
+    from tests.env_names import documented, names_in_code
+
+    code = names_in_code()
+    missing = {n: sorted(code[n]) for n in set(code) - set(documented())}
+    assert not missing, f"docs/configuration.md is missing (name: files): {missing}"
+
+
+def test_documented_non_internal_variables_are_in_env_example():
+    from tests.env_names import documented, names_in_env_example
+
+    user_facing = {n for n, req in documented().items() if not req.startswith("internal")}
+    missing = user_facing - names_in_env_example()
+    assert not missing, f".env.example is missing documented variables: {sorted(missing)}"
 
 
 @pytest.mark.parametrize(
@@ -121,3 +125,54 @@ def test_gemini_llm_is_built_without_sampling_settings(monkeypatch):
     main.llm()
     assert captured["model"] == "gemini/gemini-3.5-flash-lite"
     assert not {"temperature", "top_k", "top_p", "seed"} & set(captured)
+
+
+REQUIRED_ENV = ("GEMINI_API_KEY", "GEMINI_MODEL", "SERPER_API_KEY")
+ZOHO_ENV = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN")
+
+
+def _clear(monkeypatch):
+    for name in REQUIRED_ENV + ZOHO_ENV + ("EDGE_CRM_MODE",):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_check_required_reports_all_missing_in_one_message(monkeypatch):
+    _clear(monkeypatch)
+    with pytest.raises(config.ConfigError) as exc:
+        config.check_required()
+    msg = str(exc.value)
+    for name in REQUIRED_ENV:
+        assert name in msg
+    assert "docs/configuration.md" in msg
+
+
+def test_check_required_never_prints_values(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-secret-value-123")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    with pytest.raises(config.ConfigError) as exc:
+        config.check_required()
+    msg = str(exc.value)
+    assert "SERPER_API_KEY" in msg and "GEMINI_API_KEY" not in msg
+    assert "secret" not in msg and "flash-lite" not in msg
+
+
+def test_check_required_passes_when_all_set_and_blank_counts_as_missing(monkeypatch):
+    _clear(monkeypatch)
+    for name in REQUIRED_ENV:
+        monkeypatch.setenv(name, "x")
+    config.check_required()
+    monkeypatch.setenv("SERPER_API_KEY", "   ")
+    with pytest.raises(config.ConfigError, match="SERPER_API_KEY"):
+        config.check_required()
+
+
+def test_zoho_credentials_required_only_in_zoho_mode(monkeypatch):
+    _clear(monkeypatch)
+    for name in REQUIRED_ENV:
+        monkeypatch.setenv(name, "x")
+    config.check_required()  # mock mode: Zoho not needed
+    monkeypatch.setenv("EDGE_CRM_MODE", "zoho")
+    with pytest.raises(config.ConfigError) as exc:
+        config.check_required()
+    assert all(name in str(exc.value) for name in ZOHO_ENV)

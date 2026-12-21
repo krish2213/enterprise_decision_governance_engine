@@ -35,6 +35,7 @@ REPORT = FinalCompatibilityReport(
 class FakeAgent:
     def __init__(self, **kw):
         self.role = kw.get("role")
+        self.tools = kw.get("tools") or []
 
 
 class FakeTask:
@@ -75,8 +76,13 @@ class FakeAdapter:
 
 def make_engine(result):
     class FakeEngine:
+        name = "compatibility_debate"
+
         def __init__(self):
             self.last_result = result
+
+        def _run(self, **kwargs):
+            return ""
 
     return FakeEngine
 
@@ -87,6 +93,7 @@ def pipeline(monkeypatch, repo):
 
     monkeypatch.setenv("GEMINI_MODEL", "gemini-fake-model")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    monkeypatch.setenv("SERPER_API_KEY", "fake-key")
     monkeypatch.setattr(main, "LLM", lambda **kw: SimpleNamespace(model="fake", call=None))
     monkeypatch.setattr(main, "Agent", FakeAgent)
     monkeypatch.setattr(main, "Task", FakeTask)
@@ -187,3 +194,70 @@ def test_budget_exhausted_stops_run_cleanly(pipeline, repo, monkeypatch):
     assert out["status"] == "partial"
     run = repo.get_run(run_id)
     assert run["status"] == "failed" and "budget" in run["error_message"].lower()
+
+
+class HungTool:
+    name = "retrieve_principal_company_context"
+
+    def __init__(self):
+        self.release = __import__("threading").Event()
+
+    def _run(self, **kwargs):
+        self.release.wait(10)  # never answers within the test's time limit
+        return "{}"
+
+
+def test_hung_tool_fails_the_run_with_clear_error(pipeline, repo, monkeypatch):
+    hung = HungTool()
+
+    class Adapter(FakeAdapter):
+        def __enter__(self):
+            return [hung]
+
+    class Crew(FakeCrew):
+        def __init__(self, agents, tasks, **kw):
+            super().__init__(agents, tasks, **kw)
+            self.agents = agents
+
+        def kickoff(self):
+            for agent in self.agents:
+                for t in agent.tools:
+                    if t.name == hung.name:
+                        try:
+                            t._run()
+                        except Exception:
+                            pass  # CrewAI hands tool errors back to the agent
+            return super().kickoff()
+
+    import error_handler
+
+    monkeypatch.setattr(error_handler, "_repository", lambda: repo)
+    monkeypatch.setenv("EDGE_TOOL_TIMEOUT_SECONDS", "0.3")
+    monkeypatch.setattr(pipeline, "MCPServerAdapter", Adapter)
+    monkeypatch.setattr(pipeline, "Crew", Crew)
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
+    run_id = repo.create_run("Acme", "Principal")
+    pipeline.main("Acme", "Principal", run_id=run_id, repo=repo)
+    hung.release.set()
+
+    run = repo.get_run(run_id)
+    assert run["status"] == "failed"
+    assert "Tool 'retrieve_principal_company_context' did not respond within 0.3 s" in (
+        run["error_message"] or ""
+    )
+    errors = repo.list_errors(run_id)
+    assert any(e.get("stage") == "tool_timeout" for e in errors), errors
+
+
+def test_missing_settings_fail_the_run_before_any_agent(pipeline, repo, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    built = []
+    monkeypatch.setattr(pipeline, "LLM", lambda **kw: built.append(kw))
+    run_id = repo.create_run("Acme", "Principal")
+    import config
+
+    with pytest.raises(config.ConfigError) as exc:
+        pipeline.main("Acme", "Principal", run_id=run_id, repo=repo)
+    assert "GEMINI_API_KEY" in str(exc.value) and "SERPER_API_KEY" in str(exc.value)
+    assert built == []

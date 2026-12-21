@@ -174,7 +174,7 @@ v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (
 - **Search and news:** Serper (web and news) behind one adapter, with a database response cache and credits logged per run. The news endpoint is not yet confirmed against Serper's docs.
 - **LLM quota:** every LLM call is counted per node and per run (shown in the API `usage` field), responses are cached by a hash of model, prompt and input, retryable errors back off, and a run is refused or stopped when the daily budget (`EDGE_LLM_DAILY_LIMIT`, default 20) is nearly spent. A full run uses at least 7 agent calls plus tool-call turns; the real count per run has not been measured yet.
 - **Untrusted text:** web, news, uploaded and derived text is wrapped in `<untrusted_data>` delimiters, and every agent is told to treat it as data. This is a mitigation, not a guarantee; it has not been tested against real injection attempts.
-- **API safety:** CORS allowlist (`EDGE_CORS_ORIGINS`), upload type and size checks (PDFs are parsed with `pypdf` at upload, so an unreadable, encrypted or text-less PDF is rejected immediately) (`EDGE_MAX_UPLOAD_MB`, `EDGE_UPLOADS_ENABLED`), security headers, one run at a time, `GET /healthz`, `GET /api/version`, JSON logs with request IDs and redaction of key-like values.
+- **API safety:** CORS allowlist (`EDGE_CORS_ORIGINS`), upload type and size checks (PDFs are parsed with `pypdf` at upload, so an unreadable, encrypted or text-less PDF is rejected immediately) (`EDGE_MAX_UPLOAD_MB`, `EDGE_UPLOADS_ENABLED`), security headers, one run at a time, a time limit on every agent tool call (`EDGE_TOOL_TIMEOUT_SECONDS`, default 120; a timeout fails the run), `GET /healthz`, `GET /api/version`, JSON logs with request IDs and redaction of key-like values.
 - **Data sent to the LLM:** on the Gemini free tier Google may use inputs and outputs to improve its products. Use only synthetic or public data.
 
 Not yet measured: agreement with owner-written labels (the evaluation set does not exist yet), and no live end-to-end run of v2 has been made. Known gaps: the legacy single Groq reviewer is still the review step (the Advocate/Skeptic debate and LangGraph are Phase 4/5), CrewAI is 1.11.0 rather than the target 1.15.x (see `docs/BLOCKERS.md`). API changes for the frontend are listed in `docs/api-changes.md`.
@@ -242,7 +242,7 @@ cd ..
 
 ## Environment Configuration
 
-Copy `.env.example` to `.env` and fill it in. `.env.example` lists exactly the names the code reads (a unit test checks this). Never commit `.env`.
+Copy `.env.example` to `.env` and fill in the required values. Every variable, with its default and notes, is described in [docs/configuration.md](docs/configuration.md). Never commit `.env`.
 
 > **Zoho regions:** use `.in` / `zohoapis.in` for India, `.eu` / `zohoapis.eu` for EU, `.com` / `zohoapis.com` for US.
 

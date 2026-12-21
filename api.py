@@ -434,8 +434,11 @@ def health():
 
 
 def startup() -> None:
-    """Migrate the database, fail runs left 'running' by a restart, and delete
-    per-run files past the retention period."""
+    """Check required settings, migrate the database, fail runs left 'running' by a
+    restart, and delete per-run files past the retention period."""
+    import config
+
+    config.check_required()
     init_db()
     interrupted = get_repository().mark_interrupted_runs()
     if interrupted:
@@ -456,7 +459,12 @@ def _prewarm_embeddings():
 
 
 if __name__ == "__main__":
+    import config
+
     configure_logging()
-    startup()
+    try:
+        startup()
+    except config.ConfigError as e:
+        raise SystemExit(f"EDGE did not start: {e}") from None
     _prewarm_embeddings()
     app.run(debug=False, port=5000, threaded=True)

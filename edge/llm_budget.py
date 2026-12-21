@@ -36,6 +36,10 @@ class BudgetExceeded(RuntimeError):
     """The daily LLM budget is (nearly) spent; the run stops cleanly."""
 
 
+class RunAborted(RuntimeError):
+    """The run was stopped (for example a tool timed out); no further LLM calls."""
+
+
 @dataclass
 class BudgetConfig:
     daily_limit: int = 20
@@ -87,6 +91,11 @@ class LlmBudget:
         self.config = config or config_from_env()
         self._sleep = sleep
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self.abort_reason: str | None = None
+
+    def abort(self, reason: str) -> None:
+        """Refuse every further LLM call for this run."""
+        self.abort_reason = reason
 
     # ── quota ───────────────────────────────────────────────────────────────
     def _day_start(self) -> datetime:
@@ -99,6 +108,8 @@ class LlmBudget:
         return max(0, self.config.daily_limit - self.used_today())
 
     def check(self, node: str) -> None:
+        if self.abort_reason:
+            raise RunAborted(self.abort_reason)
         if self.remaining() <= self.config.safety_margin:
             raise BudgetExceeded(
                 f"Daily LLM budget nearly spent ({self.used_today()} of "
@@ -110,6 +121,8 @@ class LlmBudget:
 
     # ── calls ───────────────────────────────────────────────────────────────
     def call(self, node: str, model: str, prompt: str, input_text: str, fn, cacheable=True):
+        if self.abort_reason:
+            raise RunAborted(self.abort_reason)
         key = llm_cache_key(model, prompt, input_text)
         if cacheable:
             hit = self.repo.cache_get(key)

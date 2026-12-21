@@ -180,3 +180,16 @@ def test_cors_allowlist_and_security_headers(client):
     assert "Access-Control-Allow-Origin" not in bad.headers
     assert ok.headers["X-Content-Type-Options"] == "nosniff"
     assert ok.headers["X-Frame-Options"] == "DENY"
+
+
+def test_startup_reports_missing_settings_before_touching_the_database(monkeypatch):
+    import api
+    import config
+
+    for name in ("GEMINI_API_KEY", "GEMINI_MODEL", "SERPER_API_KEY", "EDGE_CRM_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    migrated = []
+    monkeypatch.setattr(api, "init_db", lambda *a, **k: migrated.append(1))
+    with pytest.raises(config.ConfigError, match="GEMINI_API_KEY, GEMINI_MODEL, SERPER_API_KEY"):
+        api.startup()
+    assert migrated == []

@@ -56,3 +56,36 @@ def test_news_tool_reports_explicit_error(mcp, monkeypatch):
     monkeypatch.setenv("SERPER_API_KEY", "")
     out = mcp.fetch_target_client_latest_news("Acme")
     assert "error" in out
+
+
+def test_tool_prints_go_to_stderr_not_stdout(capsys):
+    import mcp_server
+
+    @mcp_server.stdout_to_stderr
+    def noisy(x):
+        print("debug output from a library")
+        return x * 2
+
+    assert noisy(21) == 42
+    out, err = capsys.readouterr()
+    assert out == "" and "debug output from a library" in err
+
+
+def test_every_registered_tool_sends_prints_to_stderr():
+    import mcp_server
+
+    tools = mcp_server.mcp._tool_manager.list_tools()
+    assert len(tools) >= 5
+    for t in tools:
+        assert getattr(t.fn, "_stdout_to_stderr", False), t.name
+
+
+def test_json_logs_go_to_stderr():
+    import logging
+    import sys
+
+    from edge.logging_setup import configure_logging
+
+    configure_logging()
+    handlers = [h for h in logging.getLogger().handlers if getattr(h, "_edge_json", False)]
+    assert handlers and all(h.stream is sys.stderr for h in handlers)

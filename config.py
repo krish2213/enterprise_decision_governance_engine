@@ -1,10 +1,32 @@
-"""Environment-driven settings. Every name read here is listed in .env.example."""
+"""Environment-driven settings. Every variable is described in docs/configuration.md."""
 
 import os
 
 
 class ConfigError(RuntimeError):
     """A required setting is missing or invalid. Messages never include values."""
+
+
+REQUIRED = ("GEMINI_API_KEY", "GEMINI_MODEL", "SERPER_API_KEY")
+ZOHO_REQUIRED = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN")
+
+
+def missing_required() -> list[str]:
+    """Names of required settings that are unset or blank (Zoho only in zoho mode)."""
+    names = list(REQUIRED)
+    if (os.getenv("EDGE_CRM_MODE") or "mock").strip().lower() == "zoho":
+        names += ZOHO_REQUIRED
+    return [n for n in names if not os.getenv(n, "").strip()]
+
+
+def check_required() -> None:
+    """Raise one ConfigError naming every missing required setting (never values)."""
+    missing = missing_required()
+    if missing:
+        raise ConfigError(
+            f"Missing required settings: {', '.join(missing)}. Set them in .env or the "
+            "environment; see docs/configuration.md."
+        )
 
 
 def _required(name: str) -> str:

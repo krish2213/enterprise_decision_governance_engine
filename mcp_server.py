@@ -1,4 +1,7 @@
+import contextlib
+import functools
 import os
+import sys
 
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
@@ -15,13 +18,31 @@ load_dotenv()
 mcp = FastMCP("sales_agent")
 
 
+def stdout_to_stderr(fn):
+    """stdout is the protocol channel to the pipeline: anything a tool (or a library
+    it calls) prints goes to stderr instead. Logging already goes to stderr."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with contextlib.redirect_stdout(sys.stderr):
+            return fn(*args, **kwargs)
+
+    wrapper._stdout_to_stderr = True
+    return wrapper
+
+
+def tool(fn):
+    """Register an MCP tool whose prints go to stderr."""
+    return mcp.tool()(stdout_to_stderr(fn))
+
+
 # ── Embedding helper ───────────────────────────────────────────────────────────
 
 
 # ── Tool: Retrieve principal company context from RAG ─────────────────────────
 
 
-@mcp.tool()
+@tool
 def retrieve_principal_company_context():
     """Principal company document excerpts, each with a source_id to cite."""
     try:
@@ -42,7 +63,7 @@ def retrieve_principal_company_context():
 # ── Tool: Retrieve target client internal docs from RAG ───────────────────────
 
 
-@mcp.tool()
+@tool
 def retrieve_target_client_internal_docs():
     """This run's uploaded client document excerpts, each with a source_id."""
     try:
@@ -66,7 +87,7 @@ def _search_client():
 # ── Tool: Fetch latest news signals for target client ─────────────────────────
 
 
-@mcp.tool()
+@tool
 def fetch_target_client_latest_news(org_name: str):
     """
     Recent news about the target client: execution signals and risk signals.
@@ -95,7 +116,7 @@ def fetch_target_client_latest_news(org_name: str):
 # ── Tool: Fetch public web data for target client ─────────────────────────────
 
 
-@mcp.tool()
+@tool
 def fetch_target_client_info(org_name: str):
     """
     Public web snippets about a target client, one source item per topic, each with
@@ -139,7 +160,7 @@ def fetch_target_client_info(org_name: str):
 # ── Tool: Calculate deterministic compatibility score ─────────────────────────
 
 
-@mcp.tool()
+@tool
 def calculate_relevance_score(company_context_json: dict, client_context_json: dict):
     """
     Deterministic compatibility score. Demand fit uses embeddings; size, financial,
@@ -173,8 +194,22 @@ def calculate_relevance_score(company_context_json: dict, client_context_json: d
         }
 
 
+# Native libraries the tools load. They must be imported before the stdio transport
+# starts reading stdin: on Windows, importing numpy during a tool call (while another
+# thread blocks reading the stdin pipe) was observed to hang forever (2026-12-21).
+PRELOAD_MODULES = ("numpy", "chromadb", "langchain_chroma", "sentence_transformers")
+
+
+def preload_native_modules() -> None:
+    import importlib
+
+    for name in PRELOAD_MODULES:
+        importlib.import_module(name)
+
+
 if __name__ == "__main__":
     from edge.logging_setup import configure_logging
 
     configure_logging()
+    preload_native_modules()
     mcp.run(transport="stdio")
