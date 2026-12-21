@@ -5,6 +5,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 ## B1 — `.env` present in the working folder
 - Found `.env` in the repo root. Per the brief it was **not read or printed**. It is git-ignored and not tracked.
 - Default applied: left untouched. Owner: confirm it holds only development keys and is never copied into images or commits.
+- Update 2026-12-21: `.env` is no longer in the working folder (existence checked only).
 
 ## B2 — `.venv` vs existing `venv/`
 - The brief says create `.venv` if none is active. An existing `venv/` already has the full stack.
@@ -17,10 +18,12 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 ## B4 — `pypdf` missing
 - `rag/doc_loader.py` uses `PyPDFLoader`, which needs `pypdf`; it is not installed, so PDF uploads fail. TXT works.
 - Not pre-approved. Default applied: not added. Owner: approve `pypdf` (BSD-3-Clause per its project page — verify) or restrict uploads to TXT.
+- **Resolved 2026-12-21 (branch `fix-deps-and-pdf`, commit `fac77b8`):** owner approved `pypdf`; pinned `pypdf==7.4.2` (BSD-3-Clause per `pip show` metadata). PDFs are now parsed at upload; unreadable, encrypted or text-less PDFs get 400 immediately.
 
 ## B5 — Gemini model name
 - `GEMINI_MODEL` has no default in code: the current Flash-Lite name could not be checked offline. Default applied: missing value raises a clear `ConfigError`.
 - Owner: confirm the current non-deprecated Flash-Lite model ID in Google's docs or AI Studio, set it in `.env`, and record the date. Also check whether CrewAI 1.11 expects a `gemini/` prefix for that ID.
+- Update 2026-12-21: checked offline in CrewAI 1.11 source. It uses the native Gemini provider only when the ID starts with `gemini-`, `gemma-` or `learnlm-`; `config.gemini_model()` now enforces this and adds the `gemini/` prefix (see B9).
 
 ## B6 — Zoho CRM details to confirm
 - Confirm in Zoho's current API docs: the `POST /crm/v2/Leads/upsert` endpoint with `duplicate_check_fields`, the `action` values in its response, and the data-centre suffixes (`com, eu, in, com.au, jp, ca, com.cn, sa`). Marked `VERIFY` in `edge/crm.py`.
@@ -36,3 +39,18 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Gemini free-tier limits are per project and not published exactly. Default applied: `EDGE_LLM_DAILY_LIMIT=20` (lowest figure in CLAUDE.md). Owner: check the real limits for the chosen Flash-Lite model in AI Studio, set the env value, and record the date. Also confirm when the daily quota resets (code uses UTC midnight).
 - Calls per run were not measured (no live run). Owner: after the first recorded run, read `usage.gemini.calls` from `/api/runs/<id>` and put the number in the README.
 - The LLM wrapper replaces the `call` method on CrewAI's LLM instance. Confirm in one live run that all agent calls are counted (compare `usage` with AI Studio's request count).
+
+## B9 — Gemini dependencies dropped from requirements (found 2026-12-11, fixed 2026-12-21)
+- Phase 1 trimmed `requirements.txt` to direct dependencies and dropped `google-genai` (and `litellm`). CrewAI installs `google-genai` only through its `google-genai` extra, so a clean install could not build any Gemini LLM: `LLM(model="gemini/...")` raised `ImportError` (LiteLLM fallback not installed). The tests did not catch it because they fake the LLM, and the Phase 1 install check ran against a venv that already had the packages.
+- Fixed on `fix-deps-and-pdf` (commit `d88b6ca`): `crewai[google-genai]==1.11.0` plus `google-genai==1.65.0` (Apache-2.0; owner-approved). Verified offline only: in a fresh venv, `LLM(model="gemini/gemini-placeholder", api_key="dummy")` builds `GeminiCompletion` with outbound network blocked; a test now guards this.
+- Found while checking: `LLM(model="gemini/placeholder")` still fails, by design. CrewAI sends `gemini/<x>` to LiteLLM unless `<x>` starts with `gemini-`, `gemma-` or `learnlm-`, and sends a bare `gemini-x` to its **OpenAI** provider (which would send the Gemini key to the wrong client). `config.gemini_model()` now rejects such names.
+- `litellm` was not added (not approved, not needed for the native provider).
+- Owner: still unverified against the real Gemini API. Do one live call with the real model ID before relying on it.
+
+## B10 — Current frontend shows 0% for null scores
+- Since Phase 2A the API returns `null` for scores when evidence is insufficient (`lead.score`, `scores.*_score`, `reasoning_breakdown.<dim>.cosine_similarity`/`weighted_score`, `scores.delta`). The old UI coerces these with `|| 0`: `ResultsDashboard.jsx` lines 77, 463, 469, 671, 840 and `utils/pdfGenerator.jsx` lines 483, 554-558, 664-665, 741. So "insufficient evidence" is shown as **0%**, and a missing delta as **+0.0%**. The UI also ignores the new `status`, `review_status` and per-dimension `status` fields.
+- Not fixed: `frontend/` was out of scope for these sessions. Default applied: documented in `docs/api-changes.md`. Owner: the v2 UI (Phase 7) must render `null` as "Insufficient evidence", not 0%; until then do not use the old UI's numbers for runs with insufficient evidence.
+
+## B11 — Gemini daily quota reset time unverified
+- `edge/llm_budget.py` counts the daily budget from **UTC midnight**. Google's reset time for free-tier daily quotas was not checked (no web access in unattended sessions; nothing checked since). If Google resets at a different time (for example midnight Pacific time), the guard may allow calls Google rejects, or block calls Google would allow, for part of each day.
+- Default applied: UTC midnight plus the safety margin (`EDGE_LLM_SAFETY_MARGIN=2`). Owner: confirm the reset time in Google's docs or AI Studio and record the date; if it differs, make the reset time configurable.
