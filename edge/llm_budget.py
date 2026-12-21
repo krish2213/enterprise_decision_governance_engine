@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 PROVIDER = "gemini"
-QUOTA_TZ = ZoneInfo("America/Los_Angeles")  # needs tzdata on Windows (in constraints.txt)
+QUOTA_TZ = ZoneInfo("America/Los_Angeles")  # needs tzdata on Windows (in requirements.txt)
 _RETRYABLE = (
     "429",
     "rate limit",

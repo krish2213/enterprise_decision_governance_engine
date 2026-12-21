@@ -33,6 +33,10 @@ chromadb==1.1.1
 SQLAlchemy==2.0.48
 alembic==1.20.1
 
+# Time zones: zoneinfo has no system database on Windows; the LLM quota day
+# starts at midnight America/Los_Angeles (edge/llm_budget.py).
+tzdata==2026.6  # Apache-2.0 (License field in package metadata)
+
 # HTTP (search, news, CRM)
 requests==2.32.5
 
