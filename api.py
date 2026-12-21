@@ -455,7 +455,9 @@ def _prewarm_embeddings():
 
 if __name__ == "__main__":
     import config
+    from edge.console import force_utf8
 
+    force_utf8("stdout", "stderr")  # Windows: redirected output is cp1252 otherwise
     configure_logging()
     try:
         startup()

@@ -227,7 +227,7 @@ pip install -r requirements-dev.txt -c constraints.txt
 
 Run the offline tests with `pytest -q` and lint with `ruff check . && ruff format --check .`. The same checks, plus the frontend build and a secret scan, run in GitHub Actions on every pull request to `main` (see `docs/ci.md`).
 
-**Live smoke test (manual, uses quota):** `python scripts/smoke_live.py` runs one principal/client pair from `inputs/` (synthetic test documents) through all 7 agents, with the CRM forced to the mock adapter. It refuses to start if another run is active or the daily LLM budget is too low. It prints the run id, LLM calls used by node, Serper credits, claims verified and failed, and the final status, but never key values. It makes live Gemini and Serper calls, so the tests never run it.
+**Live smoke test (manual, uses quota):** `python scripts/smoke_live.py` runs one principal/client pair from `inputs/` (synthetic test documents) through all 7 agents, with the CRM forced to the mock adapter. It refuses to start if another run is active or the daily LLM budget is too low. It prints the run id, LLM calls used by node, Serper credits, claims verified and failed, and the final status, but never key values. It makes live Gemini and Serper calls, so the tests never run it. The script, the API and the tool server force UTF-8 on their console streams, so redirecting output to a file on Windows no longer fails on CrewAI's emoji (`'charmap' codec can't encode`). CrewAI 1.11 has no setting to turn the emoji off on their own: its console panels print only when agents run with `verbose=True`, which EDGE keeps for the agent trace.
 
 ### 3 — Frontend Setup
 

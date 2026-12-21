@@ -228,8 +228,11 @@ def preload_native_modules() -> None:
 
 
 if __name__ == "__main__":
+    from edge.console import force_utf8
     from edge.logging_setup import configure_logging
 
+    # stderr only: stdout is the MCP protocol channel, which the transport encodes itself.
+    force_utf8("stderr")
     configure_logging()
     preload_native_modules()
     mcp.run(transport="stdio")

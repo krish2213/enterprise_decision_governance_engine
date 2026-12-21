@@ -180,8 +180,10 @@ def main(argv=None) -> int:
     parser.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     args = parser.parse_args(argv)
     sys.path.insert(0, str(ROOT))
+    from edge.console import force_utf8
     from edge.logging_setup import configure_logging
 
+    force_utf8("stdout", "stderr")  # Windows: redirected output is cp1252 otherwise
     configure_logging()
     return run(args)
 
