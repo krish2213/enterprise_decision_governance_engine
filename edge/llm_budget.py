@@ -13,7 +13,7 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 PROVIDER = "gemini"
@@ -69,6 +69,17 @@ def quota_day_start(now: datetime) -> datetime:
     return start.astimezone(timezone.utc)
 
 
+def quota_window(now: datetime) -> tuple[datetime, datetime]:
+    """(start, next reset) of the current quota day, both in UTC. The next reset is
+    the next Pacific midnight on the wall clock, so a 23- or 25-hour day around a
+    daylight-saving change is handled."""
+    start = quota_day_start(now)
+    local_start = start.astimezone(QUOTA_TZ)
+    following = local_start.date() + timedelta(days=1)
+    reset = datetime(following.year, following.month, following.day, tzinfo=QUOTA_TZ)
+    return start, reset.astimezone(timezone.utc)
+
+
 def llm_cache_key(model: str, prompt: str, input_text: str) -> str:
     raw = json.dumps([PROVIDER, model, prompt, input_text], ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -99,6 +110,10 @@ class LlmBudget:
         self.abort_reason = reason
 
     # ── quota ───────────────────────────────────────────────────────────────
+    def window(self) -> tuple[datetime, datetime]:
+        """(start, next reset) of the current quota day, in UTC."""
+        return quota_window(self._clock())
+
     def _day_start(self) -> datetime:
         return quota_day_start(self._clock())
 

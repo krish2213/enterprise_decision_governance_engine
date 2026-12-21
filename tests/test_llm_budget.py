@@ -238,3 +238,14 @@ def test_aborted_budget_refuses_further_calls(repo):
     with pytest.raises(RunAborted):
         b.check("n")
     assert called == []
+
+
+def test_quota_window_handles_dst_change():
+    from datetime import datetime, timezone
+
+    from edge.llm_budget import quota_window
+
+    # US clocks go back on 1 Nov 2026: that Pacific day lasts 25 hours.
+    start, reset = quota_window(datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc))
+    assert start == datetime(2026, 11, 1, 7, 0, tzinfo=timezone.utc)  # 00:00 PDT
+    assert reset == datetime(2026, 11, 2, 8, 0, tzinfo=timezone.utc)  # 00:00 PST
