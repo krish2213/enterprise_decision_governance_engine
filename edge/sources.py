@@ -1,0 +1,49 @@
+"""Register tool-returned texts as evidence sources with stable source_ids."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+
+from edge.scoring import is_missing
+from edge.untrusted import wrap
+
+logger = logging.getLogger("edge")
+
+
+def make_source_id(kind: str, text: str) -> str:
+    return f"{kind}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}"
+
+
+def register_sources(
+    kind: str, texts: list[str], run_id: str | None = None, repo=None
+) -> list[dict]:
+    """Return [{"source_id", "text"}] for non-missing texts and store them for the run.
+    Without a run id nothing is stored, so claims citing them cannot verify (logged)."""
+    run_id = run_id or os.getenv("EDGE_RUN_ID")
+    out = []
+    for text in texts:
+        if is_missing(text):
+            continue
+        text = str(text)
+        sid = make_source_id(kind, text)
+        out.append({"source_id": sid, "text": text})
+    if out and run_id:
+        if repo is None:
+            from edge.repository import get_repository
+
+            repo = get_repository()
+        for item in out:
+            repo.add_source(run_id, item["source_id"], kind, item["text"])
+    elif out:
+        logger.warning("sources of kind %s not stored: no run id", kind)
+    # What the LLM sees: labelled, delimited untrusted text. Raw text is stored above.
+    return [
+        {
+            "source_id": i["source_id"],
+            "kind": kind,
+            "content": wrap(i["text"], kind, i["source_id"]),
+        }
+        for i in out
+    ]

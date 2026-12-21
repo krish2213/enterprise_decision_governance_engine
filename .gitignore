@@ -65,3 +65,24 @@ Thumbs.db
 htmlcov/
 .tox/
 
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Local data, run state and logs (never tracked)
+# ═══════════════════════════════════════════════════════════════════════════
+data/
+rag/vector_store/
+uploads/
+runs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+logs/
+.ruff_cache/
+.env.*
+!.env.example
+
+# Fresh verification venv
+.venv-fresh/

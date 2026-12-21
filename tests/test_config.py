@@ -1,0 +1,123 @@
+import pytest
+
+import config
+
+
+def test_gemini_model_read_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test-lite")
+    assert config.gemini_model() == "gemini/gemini-test-lite"
+
+
+def test_gemini_model_missing_raises_clear_error(monkeypatch):
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    with pytest.raises(config.ConfigError, match="GEMINI_MODEL"):
+        config.gemini_model()
+
+
+def test_gemini_api_key_missing_raises_without_leaking(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(config.ConfigError, match="GEMINI_API_KEY"):
+        config.gemini_api_key()
+
+
+def test_gemini_api_key_read_from_env(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-not-a-real-key")
+    assert config.gemini_api_key() == "dummy-not-a-real-key"
+
+
+def test_env_example_lists_every_name_the_code_reads():
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parent.parent
+    example = (root / ".env.example").read_text(encoding="utf-8")
+    declared = set(re.findall(r"^([A-Z][A-Z0-9_]+)=", example, flags=re.M))
+    read = set()
+    for path in (
+        list(root.glob("*.py"))
+        + list((root / "rag").glob("*.py"))
+        + list((root / "edge").rglob("*.py"))
+    ):
+        text = path.read_text(encoding="utf-8")
+        read |= set(re.findall(r"getenv\(\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
+        read |= set(re.findall(r"environ(?:\.get)?[\[(]\s*['\"]([A-Z][A-Z0-9_]+)['\"]", text))
+    # Set by the pipeline for its own tool subprocess, or test/runtime switches.
+    internal = {
+        "EDGE_RUN_ID",
+        "EDGE_CLIENT_VECTOR_DIR",
+        "EDGE_CLIENT_COLLECTION",
+        "HF_HUB_OFFLINE",
+        "TRANSFORMERS_OFFLINE",
+    }
+    missing = read - declared - internal
+    assert not missing, f".env.example is missing: {sorted(missing)}"
+    assert "NEWS_API_KEY" not in declared and "NEWSAPI_KEY" not in declared
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("gemini-test-lite", "gemini/gemini-test-lite"),
+        ("gemini/gemini-test-lite", "gemini/gemini-test-lite"),
+        (" gemini/gemma-test ", "gemini/gemma-test"),
+    ],
+)
+def test_gemini_model_is_routed_to_native_gemini_provider(monkeypatch, value, expected):
+    monkeypatch.setenv("GEMINI_MODEL", value)
+    assert config.gemini_model() == expected
+
+
+@pytest.mark.parametrize("value", ["gemini/placeholder", "gpt-4o", "openai/gemini-x", "flash"])
+def test_gemini_model_rejects_names_crewai_would_not_send_to_gemini(monkeypatch, value):
+    # CrewAI 1.11 sends "gemini/<x>" to LiteLLM unless <x> starts with gemini-, gemma-
+    # or learnlm-, and sends a bare "gemini-x" to its OpenAI provider.
+    monkeypatch.setenv("GEMINI_MODEL", value)
+    with pytest.raises(config.ConfigError, match="GEMINI_MODEL"):
+        config.gemini_model()
+
+
+def test_crewai_builds_native_gemini_provider_offline():
+    """Guards the crewai[google-genai] dependency: fails on an install without google-genai."""
+    pytest.importorskip("crewai")
+    from crewai import LLM
+
+    llm = LLM(model="gemini/gemini-placeholder", api_key="dummy")
+    assert type(llm).__name__ == "GeminiCompletion"
+    assert type(llm).__module__.startswith("crewai.llms.providers.gemini")
+
+
+def test_documented_gemini_model_is_accepted_and_routed_natively(monkeypatch):
+    from pathlib import Path
+
+    example = Path(__file__).resolve().parent.parent / ".env.example"
+    line = next(
+        ln
+        for ln in example.read_text(encoding="utf-8").splitlines()
+        if ln.startswith("GEMINI_MODEL=")
+    )
+    monkeypatch.setenv("GEMINI_MODEL", line.split("=", 1)[1])
+    model = config.gemini_model()
+    assert model == "gemini/gemini-3.5-flash-lite"
+
+    from crewai import LLM
+
+    assert type(LLM(model=model, api_key="dummy")).__name__ == "GeminiCompletion"
+
+
+def test_gemini_llm_is_built_without_sampling_settings(monkeypatch):
+    """gemini-3.5-flash-lite ignores temperature/top-K/top-P, so the code must not
+    set them or rely on them for repeatable output (only the response cache is)."""
+    import main
+
+    captured = {}
+
+    def fake_llm(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    monkeypatch.setattr(main, "LLM", fake_llm)
+    main.llm()
+    assert captured["model"] == "gemini/gemini-3.5-flash-lite"
+    assert not {"temperature", "top_k", "top_p", "seed"} & set(captured)

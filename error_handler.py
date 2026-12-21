@@ -1,30 +1,58 @@
+"""Pipeline errors: structured log line + a row in the run's error table.
+
+Replaces the v1 `error_log.json`, which was rewritten without a lock and whose
+write failures were silently ignored.
+"""
+
+import contextvars
+import logging
 import os
-import json
+import sys
 import traceback
 from datetime import datetime, timezone
 
-# Always write error_log.json to the same directory as this file (BASE_DIR),
-# so api.py's download endpoint (which resolves paths from BASE_DIR) can find it.
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ERROR_LOG = os.path.join(_BASE_DIR, "error_log.json")
+logger = logging.getLogger("edge")
+
+# Run id for errors raised while a run executes in this context. The MCP tool
+# subprocess gets it from the EDGE_RUN_ID environment variable instead.
+current_run_id: contextvars.ContextVar = contextvars.ContextVar("edge_run_id", default=None)
+
+
+def _repository():
+    from edge.repository import get_repository
+
+    return get_repository()
+
+
+def _resolve_run_id(context: dict) -> str | None:
+    return context.get("run_id") or current_run_id.get() or os.getenv("EDGE_RUN_ID") or None
 
 
 # ── Custom exceptions ─────────────────────────────────────────────────────────
 
+
 class PipelineError(Exception):
     """Base class for all pipeline errors."""
+
     pass
+
 
 class RateLimitError(PipelineError):
     """Raised when any API hits rate/token limits."""
+
     pass
+
 
 class ToolFailureError(PipelineError):
     """Raised when an MCP tool fails."""
+
     pass
+
 
 class StageCriticalError(PipelineError):
     """Raised when a stage fails critically and cannot recover."""
+
     pass
 
 
@@ -46,6 +74,7 @@ RATE_LIMIT_SIGNALS = [
     "out of tokens",
 ]
 
+
 def is_rate_limit_error(error: Exception) -> bool:
     msg = str(error).lower()
     return any(signal in msg for signal in RATE_LIMIT_SIGNALS)
@@ -53,80 +82,54 @@ def is_rate_limit_error(error: Exception) -> bool:
 
 # ── Unified logger ────────────────────────────────────────────────────────────
 
+
 def log_error(stage: str, agent: str, error: Exception, context: dict = None) -> dict:
-    """
-    Appends a structured error entry to error_log.json.
-    error_status starts as 'process_terminated'.
-    It is updated to 'error_recovered_successfully' if the pipeline
-    later completes successfully via resolve_errors().
-    """
+    """Record an error: one structured log line, plus a row in `run_errors`.
+    If the row cannot be written, that failure is logged too (never swallowed)."""
+    context = dict(context or {})
+    run_id = _resolve_run_id(context)
+    tb = traceback.format_exc() if sys.exc_info()[0] is not None else ""
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "run_id": run_id,
         "stage": stage,
         "agent": agent,
         "error_type": type(error).__name__,
         "error_message": str(error),
         "is_rate_limit": is_rate_limit_error(error),
-        "traceback": traceback.format_exc(),
-        "context": context or {},
-        # ── Transparency fields ───────────────────────────────────────────────
+        "traceback": tb,
+        "context": context,
         "error_status": "process_terminated",
         "resolved": False,
     }
+    logger.error(
+        "pipeline error stage=%s agent=%s type=%s: %s",
+        stage,
+        agent,
+        entry["error_type"],
+        entry["error_message"],
+        extra={"run_id": run_id, "event": "pipeline_error"},
+    )
     try:
-        try:
-            with open(ERROR_LOG, "r", encoding="utf-8") as f:
-                logs = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError):
-            logs = []
-        logs.append(entry)
-        with open(ERROR_LOG, "w", encoding="utf-8") as f:
-            json.dump(logs, f, indent=2)
+        _repository().add_error(run_id, entry)
     except Exception:
-        pass
+        logger.exception(
+            "could not persist error record (stage=%s agent=%s)",
+            stage,
+            agent,
+            extra={"run_id": run_id, "event": "error_persist_failed"},
+        )
     return entry
 
 
-# ── Error resolution — called on successful pipeline completion ───────────────
-
-def resolve_errors(org_name: str) -> int:
-    """
-    Called at the end of a SUCCESSFUL pipeline run.
-    Marks all prior errors for this org as recovered.
-    Returns count of resolved entries.
-
-    This preserves full audit transparency — errors are never deleted,
-    but their status is updated so the UI can show:
-    "Error recovered — pipeline completed successfully"
-    instead of showing stale failures from a prior run.
-    """
-    resolved_count = 0
-    try:
-        if not __import__("os").path.exists(ERROR_LOG):
-            return 0
-        with open(ERROR_LOG, "r", encoding="utf-8") as f:
-            logs = json.load(f)
-
-        for entry in logs:
-            if (
-                entry.get("context", {}).get("org_name") == org_name
-                and not entry.get("resolved", False)
-            ):
-                entry["error_status"] = "error_recovered_successfully"
-                entry["resolved"] = True
-                entry["resolved_at"] = datetime.now(timezone.utc).isoformat()
-                resolved_count += 1
-
-        with open(ERROR_LOG, "w", encoding="utf-8") as f:
-            json.dump(logs, f, indent=2)
-
-    except Exception:
-        pass
-
-    return resolved_count
+def resolve_errors(run_id: str) -> int:
+    """Mark a run's earlier errors as recovered once the run completes.
+    Errors are never deleted, only marked."""
+    return _repository().resolve_errors(run_id)
 
 
 # ── Partial report builder ────────────────────────────────────────────────────
+
 
 def build_partial_report(org_name: str, cache: dict, error: Exception, stage: str) -> dict:
     """
@@ -151,12 +154,7 @@ def build_partial_report(org_name: str, cache: dict, error: Exception, stage: st
             "Partial results have been saved. "
             "Wait and retry, or reduce the number of concurrent requests."
             if is_rate_limit_error(error)
-            else
-            f"Pipeline terminated at '{stage}' due to an unexpected error. "
-            "Check error_log.json for details."
-        )
+            else f"Pipeline terminated at '{stage}' due to an unexpected error. "
+            "See the run's error list for details."
+        ),
     }
-
-
-def print_termination_message(partial_report: dict):
-    pass

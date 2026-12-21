@@ -162,6 +162,25 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 
 ---
 
+## v2 status (in progress)
+
+v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (see `docs/v1-known-limitations.md`). Done so far (offline, unit-tested; no live run yet):
+
+- **Run storage:** every run is stored in a database (SQLite by default, `DATABASE_URL`) under its own `run_id`; no global pipeline state and no per-org JSON files. Client documents are scoped to one run.
+- **Failures are visible:** a failed review step fails the run and is shown as failed in the run record and API — it is never reported as "no adjustments".
+- **Scoring:** demand-to-service fit uses embeddings; size, financial stability, regulatory constraints, risk and long-term potential use typed fields and explicit rules. Missing data is `insufficient_evidence` (no placeholder values). The Scorer agent's output is recomputed in Python and overridden on mismatch.
+- **Evidence verification:** every claim used in scoring must cite a `source_id` and an exact quote; the quote must appear in the stored source text (after normalising whitespace, case and unicode). Claims that fail are dropped and logged, and the share that fail is stored per run. **This proves the quote exists in the source, not that it supports the claim.**
+- **CRM:** a mock adapter is the default; the real Zoho adapter is used only with `EDGE_CRM_MODE=zoho` (region from `ZOHO_REGION`, cached token, upsert by company, custom fields).
+- **Search and news:** Serper (web and news) behind one adapter, with a database response cache and credits logged per run. The news endpoint is not yet confirmed against Serper's docs.
+- **LLM quota:** every LLM call is counted per node and per run (shown in the API `usage` field), responses are cached by a hash of model, prompt and input, retryable errors back off, and a run is refused or stopped when the daily budget (`EDGE_LLM_DAILY_LIMIT`, default 20) is nearly spent. A full run uses at least 7 agent calls plus tool-call turns; the real count per run has not been measured yet.
+- **Untrusted text:** web, news, uploaded and derived text is wrapped in `<untrusted_data>` delimiters, and every agent is told to treat it as data. This is a mitigation, not a guarantee; it has not been tested against real injection attempts.
+- **API safety:** CORS allowlist (`EDGE_CORS_ORIGINS`), upload type and size checks (PDFs are parsed with `pypdf` at upload, so an unreadable, encrypted or text-less PDF is rejected immediately) (`EDGE_MAX_UPLOAD_MB`, `EDGE_UPLOADS_ENABLED`), security headers, one run at a time, `GET /healthz`, `GET /api/version`, JSON logs with request IDs and redaction of key-like values.
+- **Data sent to the LLM:** on the Gemini free tier Google may use inputs and outputs to improve its products. Use only synthetic or public data.
+
+Not yet measured: agreement with owner-written labels (the evaluation set does not exist yet), and no live end-to-end run of v2 has been made. Known gaps: the legacy single Groq reviewer is still the review step (the Advocate/Skeptic debate and LangGraph are Phase 4/5), CrewAI is 1.11.0 rather than the target 1.15.x (see `docs/BLOCKERS.md`). API changes for the frontend are listed in `docs/api-changes.md`.
+
+---
+
 ## Prerequisites & API Keys
 
 **System Requirements:** Python 3.10+ (3.11+ recommended) · Node.js 18+ LTS · Git
@@ -170,10 +189,12 @@ B2B Compatibility Engine is an enterprise-grade AI system that automates B2B lea
 
 | Service | Used For | Where to Get | Notes |
 |---|---|---|---|
-| Google Gemini (×6) | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key per agent to avoid rate-limit collisions |
-| Serper API | Web search & factual data | [serper.dev](https://serper.dev/) | `fetch_target_client_info` tool |
-| NewsAPI.org | News signal acquisition | [newsapi.org](https://newsapi.org/) | Free tier: 7 articles/day |
-| Zoho CRM | Lead push & management | [Zoho Dev Console](https://www.zoho.com/crm/developer/docs/v7/oauth-overview.html) | OAuth 2.0 credentials required |
+| Google Gemini | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key (`GEMINI_API_KEY`) and a model name (`GEMINI_MODEL`; documented value `gemini-3.5-flash-lite`). Free-tier daily quotas reset at midnight Pacific time. Free-tier limits are per project. Send only synthetic or public data. |
+| Serper API | Web search (news adapter planned) | [serper.dev](https://serper.dev/) | 2,500 one-time free credits |
+| Groq (legacy) | AutoGen reviewer in the current review step | — | Scheduled for removal in Phase 5 |
+| Zoho CRM | Lead push (local only) | [Zoho Dev Console](https://www.zoho.com/crm/developer/docs/v7/oauth-overview.html) | OAuth 2.0 credentials required |
+
+NewsAPI is no longer used (its free plan is development-only).
 
 ---
 
@@ -197,8 +218,16 @@ source venv/bin/activate
 # Windows:
 venv\Scripts\activate
 
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt
+# for tests and lint:
+pip install -r requirements-dev.txt -c constraints.txt
 ```
+
+`requirements.txt` lists the direct dependencies, pinned exactly. `constraints.txt` pins every package, including transitive ones, as generated from a clean install with Python 3.13.0 on Windows 11. That clean install was tested; installs on Linux or macOS have not been tested yet. A test checks that all three files are UTF-8 and exactly pinned.
+
+Run the offline tests with `pytest -q` and lint with `ruff check . && ruff format --check .`.
+
+**Live smoke test (manual, uses quota):** `python scripts/smoke_live.py` runs one principal/client pair from `inputs/` (synthetic test documents) through all 7 agents, with the CRM forced to the mock adapter. It refuses to start if another run is active or the daily LLM budget is too low. It prints the run id, LLM calls used by node, Serper credits, claims verified and failed, and the final status, but never key values. It makes live Gemini, Serper and Groq calls, so the tests never run it.
 
 ### 3 — Frontend Setup
 
@@ -213,36 +242,7 @@ cd ..
 
 ## Environment Configuration
 
-Create a `.env` file in the project root:
-
-```env
-# Google Gemini — 6 keys, one per agent
-GEMINI_API_KEY_1=your_key_here
-GEMINI_API_KEY_2=your_key_here
-GEMINI_API_KEY_3=your_key_here
-GEMINI_API_KEY_4=your_key_here
-GEMINI_API_KEY_5=your_key_here
-GEMINI_API_KEY_6=your_key_here
-
-# Web intelligence
-SERPER_API_KEY=your_key_here
-NEWS_API_KEY=your_key_here
-
-# Zoho CRM (OAuth 2.0)
-ZOHO_CLIENT_ID=your_client_id
-ZOHO_CLIENT_SECRET=your_client_secret
-ZOHO_REFRESH_TOKEN=your_refresh_token
-ZOHO_BASE_URL=https://www.zohoapis.in/crm/v2
-ZOHO_API_DOMAIN=zoho.in
-
-# Flask (optional)
-FLASK_ENV=production
-FLASK_PORT=5000
-
-# RAG (optional)
-EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
-VECTOR_STORE_PATH=./rag/vector_store
-```
+Copy `.env.example` to `.env` and fill it in. `.env.example` lists exactly the names the code reads (a unit test checks this). Never commit `.env`.
 
 > **Zoho regions:** use `.in` / `zohoapis.in` for India, `.eu` / `zohoapis.eu` for EU, `.com` / `zohoapis.com` for US.
 
@@ -286,7 +286,10 @@ gunicorn --workers 4 --bind 0.0.0.0:5000 --timeout 120 api:app
 | `GET` | `/api/status/{org_name}` | Poll pipeline status (called every 2s) |
 | `GET` | `/api/outreach/{org_name}` | Retrieve outreach strategy draft |
 | `GET` | `/api/download/{filename}` | Download generated artifact files |
-| `GET` | `/api/health` | Health check |
+| `GET` | `/api/health` | Health check (legacy) |
+| `GET` | `/api/runs/{run_id}` | Run record by id (v2) |
+| `GET` | `/healthz` | Liveness and database check (v2) |
+| `GET` | `/api/version` | App version and optional git sha (v2) |
 
 ---
 
@@ -297,13 +300,16 @@ B2B_Agent/
 │
 ├── main.py                  # CrewAI pipeline — 7 agent definitions, callbacks, state mgmt
 ├── api.py                   # Flask REST API — upload, async job queue, status polling
-├── mcp_server.py            # MCP tools — RAG retrieval, Serper, NewsAPI, scoring
+├── mcp_server.py            # MCP tools — RAG retrieval, Serper search/news, scoring
 ├── autogen_bridge.py        # AutoGen debate engine — Scorer vs Auditor consensus
 ├── zoho_crm.py              # Zoho CRM v2 — OAuth refresh, lead creation, classification
 ├── model_schemas.py         # Pydantic models — CompanyContext, ClientContext, OutreachReport
 ├── error_handler.py         # Centralized error handling & rate limit detection
 ├── requirements.txt
-├── .env                     # ← create this
+├── edge/                    # v2 core: storage, scoring, evidence, budget, CRM, search, logging
+├── migrations/              # Alembic migrations
+├── tests/                   # offline tests (no live API calls)
+├── .env                     # ← create from .env.example; never commit
 │
 ├── rag/
 │   ├── doc_loader.py        # Document loading & embedding

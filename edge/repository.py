@@ -1,0 +1,450 @@
+"""Run repository: every piece of run state, keyed by run_id.
+
+Callers depend on the RunRepository protocol, not on SQLAlchemy.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Protocol
+
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from edge.db import (
+    ApiCache,
+    ApiUsage,
+    Run,
+    RunArtifact,
+    RunError,
+    RunSource,
+    RunStep,
+    ToolLog,
+    Upload,
+    make_engine,
+    utcnow,
+)
+
+ACTIVE_STATUSES = ("queued", "running")
+
+
+def _iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+def _dumps(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, default=str)
+
+
+class RunRepository(Protocol):
+    def create_run(self, org_name: str, principal_name: str = "") -> str: ...
+    def get_run(self, run_id: str) -> dict | None: ...
+    def latest_run_for_org(self, org_name: str) -> dict | None: ...
+    def has_active_run(self) -> bool: ...
+    def update_run(self, run_id: str, **fields: Any) -> None: ...
+    def set_state(self, run_id: str, state: dict) -> None: ...
+    def get_state(self, run_id: str) -> dict: ...
+    def fail_run(self, run_id: str, message: str, stage: str | None = None) -> None: ...
+    def add_step(self, run_id: str, agent: str, tool: str, detail: str, kind: str) -> None: ...
+    def list_steps(self, run_id: str) -> list[dict]: ...
+    def save_artifact(self, run_id: str, kind: str, data: Any) -> None: ...
+    def get_artifact(self, run_id: str, kind: str) -> Any | None: ...
+    def add_tool_log(self, run_id: str, entry: dict) -> None: ...
+    def list_tool_logs(self, run_id: str) -> list[dict]: ...
+    def add_error(self, run_id: str | None, entry: dict) -> None: ...
+    def list_errors(self, run_id: str) -> list[dict]: ...
+    def resolve_errors(self, run_id: str) -> int: ...
+    def add_source(self, run_id: str, source_id: str, kind: str, text: str) -> None: ...
+    def list_sources(self, run_id: str) -> dict[str, str]: ...
+
+
+class SqlRunRepository:
+    def __init__(self, engine: Engine):
+        self.engine = engine
+        self._sessions = sessionmaker(bind=engine, expire_on_commit=False, future=True)
+
+    # ── helpers ─────────────────────────────────────────────────────────────
+    def _session(self) -> Session:
+        return self._sessions()
+
+    @staticmethod
+    def _run_dict(r: Run) -> dict:
+        return {
+            "run_id": r.id,
+            "org_name": r.org_name,
+            "principal_name": r.principal_name,
+            "status": r.status,
+            "current_stage": r.current_stage,
+            "current_agent": r.current_agent,
+            "error_message": r.error_message,
+            "review_status": r.review_status,
+            "created_at": _iso(r.created_at),
+            "updated_at": _iso(r.updated_at),
+        }
+
+    # ── runs ────────────────────────────────────────────────────────────────
+    def create_run(self, org_name: str, principal_name: str = "") -> str:
+        run_id = uuid.uuid4().hex
+        with self._session() as s, s.begin():
+            s.add(Run(id=run_id, org_name=org_name, principal_name=principal_name, status="queued"))
+        return run_id
+
+    def get_run(self, run_id: str) -> dict | None:
+        with self._session() as s:
+            r = s.get(Run, run_id)
+            return self._run_dict(r) if r else None
+
+    def latest_run_for_org(self, org_name: str) -> dict | None:
+        with self._session() as s:
+            r = s.scalars(
+                select(Run)
+                .where(Run.org_name == org_name)
+                .order_by(Run.created_at.desc(), Run.id.desc())
+                .limit(1)
+            ).first()
+            return self._run_dict(r) if r else None
+
+    def has_active_run(self) -> bool:
+        with self._session() as s:
+            return (
+                s.scalars(select(Run.id).where(Run.status.in_(ACTIVE_STATUSES)).limit(1)).first()
+                is not None
+            )
+
+    def active_run(self) -> dict | None:
+        with self._session() as s:
+            r = s.scalars(select(Run).where(Run.status.in_(ACTIVE_STATUSES)).limit(1)).first()
+            return self._run_dict(r) if r else None
+
+    _UPDATABLE = {"status", "current_stage", "current_agent", "error_message", "review_status"}
+
+    def update_run(self, run_id: str, **fields: Any) -> None:
+        bad = set(fields) - self._UPDATABLE
+        if bad:
+            raise ValueError(f"Cannot update run fields: {sorted(bad)}")
+        with self._session() as s, s.begin():
+            s.execute(update(Run).where(Run.id == run_id).values(updated_at=utcnow(), **fields))
+
+    def set_state(self, run_id: str, state: dict) -> None:
+        with self._session() as s, s.begin():
+            s.execute(
+                update(Run)
+                .where(Run.id == run_id)
+                .values(
+                    state_json=_dumps(state),
+                    current_agent=state.get("current_agent"),
+                    updated_at=utcnow(),
+                )
+            )
+
+    def get_state(self, run_id: str) -> dict:
+        with self._session() as s:
+            r = s.get(Run, run_id)
+            return json.loads(r.state_json or "{}") if r else {}
+
+    def fail_run(self, run_id: str, message: str, stage: str | None = None) -> None:
+        fields: dict[str, Any] = {"status": "failed", "error_message": message}
+        if stage is not None:
+            fields["current_stage"] = stage
+        self.update_run(run_id, **fields)
+
+    def mark_interrupted_runs(self) -> int:
+        """At startup, no run can still be executing: fail any left 'running'."""
+        with self._session() as s, s.begin():
+            res = s.execute(
+                update(Run)
+                .where(Run.status.in_(ACTIVE_STATUSES))
+                .values(
+                    status="failed",
+                    error_message="Run interrupted: the server restarted while it was running.",
+                    updated_at=utcnow(),
+                )
+            )
+            return res.rowcount or 0
+
+    # ── steps ───────────────────────────────────────────────────────────────
+    def add_step(self, run_id: str, agent: str, tool: str, detail: str, kind: str) -> None:
+        with self._session() as s, s.begin():
+            s.add(RunStep(run_id=run_id, agent=agent, tool=tool, detail=detail, kind=kind))
+
+    def list_steps(self, run_id: str) -> list[dict]:
+        with self._session() as s:
+            rows = s.scalars(
+                select(RunStep).where(RunStep.run_id == run_id).order_by(RunStep.id)
+            ).all()
+            return [
+                {
+                    "agent": r.agent,
+                    "tool": r.tool,
+                    "detail": r.detail,
+                    "kind": r.kind,
+                    "timestamp": _iso(r.created_at),
+                }
+                for r in rows
+            ]
+
+    # ── artifacts ───────────────────────────────────────────────────────────
+    def save_artifact(self, run_id: str, kind: str, data: Any) -> None:
+        with self._session() as s, s.begin():
+            existing = s.scalars(
+                select(RunArtifact).where(RunArtifact.run_id == run_id, RunArtifact.kind == kind)
+            ).first()
+            if existing:
+                existing.data_json = _dumps(data)
+            else:
+                s.add(RunArtifact(run_id=run_id, kind=kind, data_json=_dumps(data)))
+
+    def get_artifact(self, run_id: str, kind: str) -> Any | None:
+        with self._session() as s:
+            row = s.scalars(
+                select(RunArtifact).where(RunArtifact.run_id == run_id, RunArtifact.kind == kind)
+            ).first()
+            return json.loads(row.data_json) if row else None
+
+    # ── tool log ────────────────────────────────────────────────────────────
+    def add_tool_log(self, run_id: str, entry: dict) -> None:
+        with self._session() as s, s.begin():
+            s.add(
+                ToolLog(
+                    run_id=run_id,
+                    agent_name=str(entry.get("agent_name", "")),
+                    tool_name=str(entry.get("tool_name", "")),
+                    time_started=str(entry.get("time_started", "")),
+                    time_ended=str(entry.get("time_ended", "")),
+                    duration_ms=entry.get("duration_ms"),
+                    tool_output=str(entry.get("tool_output", "")),
+                )
+            )
+
+    def list_tool_logs(self, run_id: str) -> list[dict]:
+        with self._session() as s:
+            rows = s.scalars(select(ToolLog).where(ToolLog.run_id == run_id).order_by(ToolLog.id))
+            return [
+                {
+                    "agent_name": r.agent_name,
+                    "tool_name": r.tool_name,
+                    "time_started": r.time_started,
+                    "time_ended": r.time_ended,
+                    "duration_ms": r.duration_ms,
+                    "tool_output": r.tool_output,
+                }
+                for r in rows
+            ]
+
+    # ── errors ──────────────────────────────────────────────────────────────
+    def add_error(self, run_id: str | None, entry: dict) -> None:
+        with self._session() as s, s.begin():
+            s.add(
+                RunError(
+                    run_id=run_id,
+                    stage=str(entry.get("stage", "")),
+                    agent=str(entry.get("agent", "")),
+                    error_type=str(entry.get("error_type", "")),
+                    message=str(entry.get("error_message", "")),
+                    is_rate_limit=bool(entry.get("is_rate_limit", False)),
+                    traceback=str(entry.get("traceback", "")),
+                    context_json=_dumps(entry.get("context", {})),
+                )
+            )
+
+    def list_errors(self, run_id: str) -> list[dict]:
+        with self._session() as s:
+            rows = s.scalars(
+                select(RunError).where(RunError.run_id == run_id).order_by(RunError.id)
+            )
+            return [
+                {
+                    "timestamp": _iso(r.created_at),
+                    "stage": r.stage,
+                    "agent": r.agent,
+                    "error_type": r.error_type,
+                    "error_message": r.message,
+                    "is_rate_limit": r.is_rate_limit,
+                    "context": json.loads(r.context_json or "{}"),
+                    "error_status": (
+                        "error_recovered_successfully" if r.resolved else "process_terminated"
+                    ),
+                    "resolved": r.resolved,
+                }
+                for r in rows
+            ]
+
+    def resolve_errors(self, run_id: str) -> int:
+        with self._session() as s, s.begin():
+            res = s.execute(
+                update(RunError)
+                .where(RunError.run_id == run_id, RunError.resolved.is_(False))
+                .values(resolved=True)
+            )
+            return res.rowcount or 0
+
+    # ── sources (evidence) ──────────────────────────────────────────────────
+    def add_source(self, run_id: str, source_id: str, kind: str, text: str) -> None:
+        """Store a tool-returned text once per (run, source_id)."""
+        with self._session() as s, s.begin():
+            exists = s.scalars(
+                select(RunSource.id).where(
+                    RunSource.run_id == run_id, RunSource.source_id == source_id
+                )
+            ).first()
+            if exists is None:
+                s.add(RunSource(run_id=run_id, source_id=source_id, kind=kind, text=text))
+
+    def list_sources(self, run_id: str) -> dict[str, str]:
+        with self._session() as s:
+            rows = s.scalars(select(RunSource).where(RunSource.run_id == run_id))
+            return {r.source_id: r.text for r in rows}
+
+    # ── external API cache and usage ────────────────────────────────────────
+    def cache_get(self, key: str) -> Any | None:
+        with self._session() as s:
+            row = s.get(ApiCache, key)
+            return json.loads(row.response_json) if row else None
+
+    def cache_put(self, key: str, provider: str, request: Any, response: Any) -> None:
+        with self._session() as s, s.begin():
+            row = s.get(ApiCache, key)
+            if row is None:
+                s.add(
+                    ApiCache(
+                        key=key,
+                        provider=provider,
+                        request_json=_dumps(request),
+                        response_json=_dumps(response),
+                    )
+                )
+
+    def record_usage(
+        self,
+        run_id: str | None,
+        provider: str,
+        node: str,
+        kind: str,
+        units: int,
+        cached: bool,
+    ) -> None:
+        with self._session() as s, s.begin():
+            s.add(
+                ApiUsage(
+                    run_id=run_id,
+                    provider=provider,
+                    node=node,
+                    kind=kind,
+                    units=units,
+                    cached=cached,
+                )
+            )
+
+    def usage_summary(self, run_id: str) -> dict:
+        """{provider: {"units": billed units, "calls": uncached calls,
+        "cache_hits": n, "by_node": {node: units}}}"""
+        out: dict = {}
+        with self._session() as s:
+            rows = s.scalars(select(ApiUsage).where(ApiUsage.run_id == run_id)).all()
+        for r in rows:
+            p = out.setdefault(r.provider, {"units": 0, "calls": 0, "cache_hits": 0, "by_node": {}})
+            if r.cached:
+                p["cache_hits"] += 1
+            else:
+                p["calls"] += 1
+                p["units"] += r.units
+                p["by_node"][r.node] = p["by_node"].get(r.node, 0) + r.units
+        return out
+
+    def usage_units_since(self, provider: str, since: datetime) -> int:
+        with self._session() as s:
+            total = s.scalar(
+                select(func.coalesce(func.sum(ApiUsage.units), 0)).where(
+                    ApiUsage.provider == provider,
+                    ApiUsage.cached.is_(False),
+                    ApiUsage.created_at >= since,
+                )
+            )
+            return int(total or 0)
+
+    # ── uploads ─────────────────────────────────────────────────────────────
+    def create_upload(
+        self, original_name: str, stored_name: str, path: str, size_bytes: int, sha256: str
+    ) -> str:
+        upload_id = uuid.uuid4().hex
+        with self._session() as s, s.begin():
+            s.add(
+                Upload(
+                    id=upload_id,
+                    original_name=original_name,
+                    stored_name=stored_name,
+                    path=path,
+                    size_bytes=size_bytes,
+                    content_sha256=sha256,
+                )
+            )
+        return upload_id
+
+    def claim_uploads(
+        self, run_id: str, upload_ids: list[str] | None = None, max_age_minutes: int = 30
+    ) -> list[dict]:
+        """Attach staged uploads to a run. With explicit ids, claim exactly those;
+        otherwise (legacy frontend) claim unclaimed uploads from the last N minutes."""
+        with self._session() as s, s.begin():
+            q = select(Upload).where(Upload.run_id.is_(None))
+            if upload_ids:
+                q = q.where(Upload.id.in_(upload_ids))
+            else:
+                cutoff = utcnow() - timedelta(minutes=max_age_minutes)
+                q = q.where(Upload.created_at >= cutoff)
+            rows = s.scalars(q.order_by(Upload.created_at)).all()
+            now = utcnow()
+            out = []
+            for r in rows:
+                r.run_id = run_id
+                r.claimed_at = now
+                out.append(
+                    {
+                        "upload_id": r.id,
+                        "original_name": r.original_name,
+                        "stored_name": r.stored_name,
+                        "path": r.path,
+                        "size_bytes": r.size_bytes,
+                        "content_sha256": r.content_sha256,
+                    }
+                )
+            return out
+
+
+# ── wiring ──────────────────────────────────────────────────────────────────
+_lock = threading.Lock()
+_repos: dict[str, SqlRunRepository] = {}
+
+
+def init_db(url: str | None = None) -> None:
+    """Apply Alembic migrations up to head."""
+    import os
+
+    from alembic import command
+    from alembic.config import Config
+
+    from edge.db import BASE_DIR, database_url
+
+    cfg = Config(os.path.join(BASE_DIR, "alembic.ini"))
+    cfg.set_main_option("script_location", os.path.join(BASE_DIR, "migrations"))
+    cfg.set_main_option("sqlalchemy.url", url or database_url())
+    command.upgrade(cfg, "head")
+
+
+def get_repository(url: str | None = None) -> SqlRunRepository:
+    """One repository (connection pool) per database URL in this process."""
+    from edge.db import database_url
+
+    url = url or database_url()
+    with _lock:
+        if url not in _repos:
+            _repos[url] = SqlRunRepository(make_engine(url))
+        return _repos[url]

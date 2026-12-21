@@ -1,0 +1,177 @@
+"""LLM quota guard: per-node and per-run call counts, a response cache keyed by a hash
+of model, prompt and input, retries with backoff, and a daily budget guard that stops
+a run cleanly before the free-tier quota runs out.
+
+The quota day starts at midnight America/Los_Angeles (Google resets Gemini daily
+quotas at midnight Pacific time), including across daylight-saving changes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+PROVIDER = "gemini"
+QUOTA_TZ = ZoneInfo("America/Los_Angeles")  # needs tzdata on Windows (in requirements.txt)
+_RETRYABLE = (
+    "429",
+    "rate limit",
+    "resource exhausted",
+    "too many requests",
+    "503",
+    "500",
+    "unavailable",
+    "timeout",
+    "timed out",
+    "overloaded",
+)
+
+
+class BudgetExceeded(RuntimeError):
+    """The daily LLM budget is (nearly) spent; the run stops cleanly."""
+
+
+@dataclass
+class BudgetConfig:
+    daily_limit: int = 20
+    safety_margin: int = 2
+    min_calls_per_run: int = 12
+    max_retries: int = 3
+    base_delay: float = 2.0
+
+
+def config_from_env() -> BudgetConfig:
+    return BudgetConfig(
+        daily_limit=int(os.getenv("EDGE_LLM_DAILY_LIMIT", "20")),
+        safety_margin=int(os.getenv("EDGE_LLM_SAFETY_MARGIN", "2")),
+        min_calls_per_run=int(os.getenv("EDGE_LLM_MIN_CALLS_PER_RUN", "12")),
+    )
+
+
+def quota_day_start(now: datetime) -> datetime:
+    """Start of the current quota day (midnight Pacific), returned in UTC because
+    usage timestamps are stored in UTC. Midnight is never ambiguous or skipped in
+    this zone (US clocks change at 02:00), so the result is always well defined."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    local = now.astimezone(QUOTA_TZ)
+    start = datetime(local.year, local.month, local.day, tzinfo=QUOTA_TZ)
+    return start.astimezone(timezone.utc)
+
+
+def llm_cache_key(model: str, prompt: str, input_text: str) -> str:
+    raw = json.dumps([PROVIDER, model, prompt, input_text], ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _retryable(e: Exception) -> bool:
+    msg = f"{type(e).__name__}: {e}".lower()
+    return any(s in msg for s in _RETRYABLE)
+
+
+class LlmBudget:
+    def __init__(
+        self,
+        repo,
+        run_id: str | None,
+        config: BudgetConfig | None = None,
+        sleep=time.sleep,
+        clock=None,
+    ):
+        self.repo, self.run_id = repo, run_id
+        self.config = config or config_from_env()
+        self._sleep = sleep
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+    # ── quota ───────────────────────────────────────────────────────────────
+    def _day_start(self) -> datetime:
+        return quota_day_start(self._clock())
+
+    def used_today(self) -> int:
+        return self.repo.usage_units_since(PROVIDER, self._day_start())
+
+    def remaining(self) -> int:
+        return max(0, self.config.daily_limit - self.used_today())
+
+    def check(self, node: str) -> None:
+        if self.remaining() <= self.config.safety_margin:
+            raise BudgetExceeded(
+                f"Daily LLM budget nearly spent ({self.used_today()} of "
+                f"{self.config.daily_limit} calls used today); stopped before node '{node}'."
+            )
+
+    def can_start_run(self) -> bool:
+        return self.remaining() - self.config.safety_margin >= self.config.min_calls_per_run
+
+    # ── calls ───────────────────────────────────────────────────────────────
+    def call(self, node: str, model: str, prompt: str, input_text: str, fn, cacheable=True):
+        key = llm_cache_key(model, prompt, input_text)
+        if cacheable:
+            hit = self.repo.cache_get(key)
+            if hit is not None:
+                self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 0, cached=True)
+                return hit
+        attempt = 0
+        while True:
+            self.check(node)
+            try:
+                result = fn()
+            except Exception as e:
+                self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 1, cached=False)
+                if attempt >= self.config.max_retries or not _retryable(e):
+                    raise
+                self._sleep(self.config.base_delay * (2**attempt))
+                attempt += 1
+                continue
+            self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 1, cached=False)
+            if cacheable and isinstance(result, str):
+                self.repo.cache_put(key, PROVIDER, {"model": model, "node": node}, result)
+            return result
+
+
+def wrap_llm(llm, budget: LlmBudget, node_for):
+    """Route an LLM instance's `call` through the budget. Calls that carry tools or
+    functions are counted but never cached (a cached answer would skip tool side
+    effects, such as storing this run's sources)."""
+    original = llm.call
+    model = str(getattr(llm, "model", "unknown"))
+
+    def call(
+        messages,
+        tools=None,
+        callbacks=None,
+        available_functions=None,
+        from_task=None,
+        from_agent=None,
+        response_model=None,
+        **kw,
+    ):
+        node = node_for(from_agent) or "unknown"
+        prompt = json.dumps(messages, ensure_ascii=False, default=str)
+        schema = getattr(response_model, "__name__", "") if response_model else ""
+        cacheable = not tools and not available_functions
+        return budget.call(
+            node,
+            model,
+            prompt,
+            schema,
+            lambda: original(
+                messages,
+                tools=tools,
+                callbacks=callbacks,
+                available_functions=available_functions,
+                from_task=from_task,
+                from_agent=from_agent,
+                response_model=response_model,
+                **kw,
+            ),
+            cacheable=cacheable,
+        )
+
+    llm.call = call
+    return llm
