@@ -77,6 +77,6 @@ jobs:
       # gitleaks (MIT). The action is free for repositories owned by a personal
       # account; an organisation-owned repository needs a (free) GITLEAKS_LICENSE
       # secret. See docs/ci.md.
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
