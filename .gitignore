@@ -83,3 +83,6 @@ logs/
 .ruff_cache/
 .env.*
 !.env.example
+
+# Fresh verification venv
+.venv-fresh/
