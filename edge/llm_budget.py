@@ -44,7 +44,7 @@ class RunAborted(RuntimeError):
 class BudgetConfig:
     daily_limit: int = 20
     safety_margin: int = 2
-    min_calls_per_run: int = 12
+    min_calls_per_run: int = 25
     max_retries: int = 3
     base_delay: float = 2.0
 
@@ -53,7 +53,8 @@ def config_from_env() -> BudgetConfig:
     return BudgetConfig(
         daily_limit=int(os.getenv("EDGE_LLM_DAILY_LIMIT", "20")),
         safety_margin=int(os.getenv("EDGE_LLM_SAFETY_MARGIN", "2")),
-        min_calls_per_run=int(os.getenv("EDGE_LLM_MIN_CALLS_PER_RUN", "12")),
+        # Placeholder: measure after the first complete run (docs/configuration.md).
+        min_calls_per_run=int(os.getenv("EDGE_LLM_MIN_CALLS_PER_RUN", "25")),
     )
 
 
@@ -118,6 +119,28 @@ class LlmBudget:
 
     def can_start_run(self) -> bool:
         return self.remaining() - self.config.safety_margin >= self.config.min_calls_per_run
+
+    def limit_too_low(self) -> bool:
+        """True when even a fresh day cannot fit one run: a configuration problem."""
+        c = self.config
+        return c.daily_limit - c.safety_margin < c.min_calls_per_run
+
+    def start_refusal(self) -> str | None:
+        """Why a new run may not start now, or None if it may."""
+        c = self.config
+        if self.limit_too_low():
+            return (
+                f"LLM budget misconfigured: EDGE_LLM_DAILY_LIMIT ({c.daily_limit}) is below "
+                f"what one run needs ({c.min_calls_per_run} calls plus a margin of "
+                f"{c.safety_margin}). Set it from the AI Studio rate-limit page; "
+                "see docs/configuration.md."
+            )
+        if not self.can_start_run():
+            return (
+                f"Daily LLM budget nearly spent ({self.used_today()} of {c.daily_limit} "
+                "calls used today). Try again tomorrow."
+            )
+        return None
 
     # ── calls ───────────────────────────────────────────────────────────────
     def call(self, node: str, model: str, prompt: str, input_text: str, fn, cacheable=True):

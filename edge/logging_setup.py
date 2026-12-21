@@ -50,14 +50,36 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(data, ensure_ascii=False, default=str)
 
 
+# Third-party loggers that repeat whole prompts or every HTTP request at INFO.
+# They log at WARNING or above (or at EDGE_LOG_LEVEL, if that is stricter).
+# EDGE's own loggers ("edge", "edge.*") are not in this list.
+NOISY_LOGGERS = (
+    "autogen_core",
+    "autogen_agentchat",
+    "autogen_ext",
+    "chromadb",
+    "google_genai",
+    "httpcore",
+    "httpx",
+    "mcp",
+    "openai",
+    "sentence_transformers",
+    "urllib3",
+)
+
+
+def quiet_noisy_loggers(root_level: int) -> None:
+    for name in NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(max(logging.WARNING, root_level))
+
+
 def configure_logging(level: str | None = None) -> None:
     """JSON lines to stderr (stdout is the MCP protocol channel in the tool server)."""
     root = logging.getLogger()
-    for h in list(root.handlers):
-        if getattr(h, "_edge_json", False):
-            return
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(JsonFormatter())
-    handler._edge_json = True
-    root.addHandler(handler)
-    root.setLevel((level or os.getenv("EDGE_LOG_LEVEL", "INFO")).upper())
+    if not any(getattr(h, "_edge_json", False) for h in root.handlers):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(JsonFormatter())
+        handler._edge_json = True
+        root.addHandler(handler)
+        root.setLevel((level or os.getenv("EDGE_LOG_LEVEL", "INFO")).upper())
+    quiet_noisy_loggers(root.level)

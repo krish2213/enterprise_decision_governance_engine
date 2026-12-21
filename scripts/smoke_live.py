@@ -76,12 +76,9 @@ def preflight(repo, budget) -> list[str]:
     active = repo.active_run()
     if active:
         problems.append(f"another run is active ({active['run_id']}); wait for it to finish")
-    if not budget.can_start_run():
-        problems.append(
-            f"daily LLM budget too low: {budget.used_today()} of {budget.config.daily_limit} "
-            f"used today, need {budget.config.min_calls_per_run} plus margin "
-            f"{budget.config.safety_margin}"
-        )
+    refusal = budget.start_refusal()
+    if refusal:
+        problems.append(refusal)
     return problems
 
 

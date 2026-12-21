@@ -27,6 +27,7 @@ if BASE_DIR not in sys.path:
 
 import edge  # noqa: E402
 from edge import files as edge_files  # noqa: E402
+from edge.errors import public_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
 from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
 from error_handler import log_error  # noqa: E402
@@ -153,7 +154,7 @@ def upload_principal():
         log_error("upload_principal", "api", e, {"filename": filename})
         if os.path.exists(filepath):
             os.remove(filepath)
-        return jsonify({"success": False, "error": f"Indexing failed: {e}"}), 500
+        return jsonify({"success": False, "error": f"Indexing failed: {public_message(e)}"}), 500
 
 
 @app.route("/api/upload/client", methods=["POST"])
@@ -204,7 +205,7 @@ def _run_pipeline(run_id: str, org_name: str, principal_company_name: str, uploa
         run_main(org_name, principal_company_name, run_id=run_id, repo=repo)
     except Exception as e:
         log_error("pipeline", "api", e, {"run_id": run_id, "org_name": org_name})
-        repo.fail_run(run_id, f"{type(e).__name__}: {e}", stage="failed")
+        repo.fail_run(run_id, public_message(f"{type(e).__name__}: {e}"), stage="failed")
 
 
 def _start_thread(*args):
@@ -243,16 +244,10 @@ def run_pipeline():
         from edge.llm_budget import LlmBudget
 
         budget = LlmBudget(repo, None)
-        if not budget.can_start_run():
-            return jsonify(
-                {
-                    "success": False,
-                    "error": (
-                        f"Daily LLM budget nearly spent ({budget.used_today()} of "
-                        f"{budget.config.daily_limit} calls used today). Try again tomorrow."
-                    ),
-                }
-            ), 429
+        refusal = budget.start_refusal()
+        if refusal:
+            status = 503 if budget.limit_too_low() else 429
+            return jsonify({"success": False, "error": refusal}), status
         run_id = repo.create_run(org_name, principal_company_name)
     uploads = repo.claim_uploads(run_id, upload_ids)
     _start_thread(run_id, org_name, principal_company_name, uploads)

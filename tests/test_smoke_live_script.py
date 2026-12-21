@@ -55,24 +55,18 @@ class _Repo:
 
 
 class _Budget:
-    class config:
-        daily_limit, min_calls_per_run, safety_margin = 20, 12, 2
-
     def __init__(self, ok):
         self._ok = ok
 
-    def can_start_run(self):
-        return self._ok
-
-    def used_today(self):
-        return 15
+    def start_refusal(self):
+        return None if self._ok else "Daily LLM budget nearly spent (15 of 20 calls used today)."
 
 
 def test_preflight_refuses_when_budget_low_or_run_active(smoke):
     assert smoke.preflight(_Repo(), _Budget(True)) == []
     problems = smoke.preflight(_Repo({"run_id": "r1"}), _Budget(False))
     assert any("another run is active" in p for p in problems)
-    assert any("budget too low" in p for p in problems)
+    assert any("budget nearly spent" in p for p in problems)
 
 
 def test_script_does_not_import_pipeline_at_module_level(smoke):

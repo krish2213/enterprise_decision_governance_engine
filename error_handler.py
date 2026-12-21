@@ -11,6 +11,8 @@ import sys
 import traceback
 from datetime import datetime, timezone
 
+from edge.errors import public_message
+
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 logger = logging.getLogger("edge")
 
@@ -95,7 +97,7 @@ def log_error(stage: str, agent: str, error: Exception, context: dict = None) ->
         "stage": stage,
         "agent": agent,
         "error_type": type(error).__name__,
-        "error_message": str(error),
+        "error_message": public_message(error),
         "is_rate_limit": is_rate_limit_error(error),
         "traceback": tb,
         "context": context,
@@ -107,7 +109,8 @@ def log_error(stage: str, agent: str, error: Exception, context: dict = None) ->
         stage,
         agent,
         entry["error_type"],
-        entry["error_message"],
+        str(error),
+        exc_info=bool(tb),
         extra={"run_id": run_id, "event": "pipeline_error"},
     )
     try:
@@ -140,7 +143,7 @@ def build_partial_report(org_name: str, cache: dict, error: Exception, stage: st
         "status": "partial",
         "terminated_at_stage": stage,
         "termination_reason": "rate_limit" if is_rate_limit_error(error) else "pipeline_error",
-        "error_message": str(error),
+        "error_message": public_message(error),
         "org_name": org_name,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "partial_data": {

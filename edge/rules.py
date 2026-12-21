@@ -5,6 +5,7 @@ The tables are explicit defaults, not tuned; revisit with the labelled eval set.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from edge.profiles import ScaleFigures
 
@@ -48,13 +49,57 @@ def risk_fit(client_level: str, principal_tolerance: str) -> float | None:
     return RISK_FIT.get((client_level, principal_tolerance))
 
 
+# Generic words dropped from a framework name, so "Halal certification" and
+# "Kosher requirements" compare equal to "Halal" and "Kosher".
+FRAMEWORK_GENERIC_WORDS = frozenset(
+    {
+        "certification",
+        "certified",
+        "compliance",
+        "compliant",
+        "regulation",
+        "regulations",
+        "requirement",
+        "requirements",
+        "standard",
+        "standards",
+    }
+)
+
+# Canonical name -> other spellings of the same framework. Keep this small and
+# limited to names that mean the same regime; it is not tuned to any score.
+# "FDA/USDA" maps to FDA only: USDA coverage is not checked separately.
+FRAMEWORK_ALIASES = {
+    "FDA": ("US FDA", "U.S. FDA", "Food and Drug Administration", "FDA/USDA"),
+    "EFSA": ("EU EFSA", "European Food Safety Authority"),
+    "USDA": ("US Department of Agriculture",),
+    "BRCGS": ("BRC", "BRC Global Standards"),
+}
+
+
+def _framework_key(name: str) -> str:
+    """Case, unicode, punctuation and spacing removed; generic words dropped."""
+    text = unicodedata.normalize("NFKC", str(name)).casefold()
+    words = re.sub(r"[\W_]+", " ", text).split()
+    return "".join(w for w in words if w not in FRAMEWORK_GENERIC_WORDS)
+
+
+_ALIAS_KEYS = {
+    _framework_key(alias): _framework_key(canonical)
+    for canonical, aliases in FRAMEWORK_ALIASES.items()
+    for alias in (canonical, *aliases)
+}
+
+
 def _norm_framework(name: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(name).casefold())
+    key = _framework_key(name)
+    return _ALIAS_KEYS.get(key, key)
 
 
 def regulatory_fit(principal: list[str], client: list[str]) -> float | None:
-    """Share of the client's frameworks that the principal covers. Empty lists are
-    treated as unknown, not as 'no requirements'."""
+    """Share of the client's frameworks that the principal covers, after
+    normalising names (see FRAMEWORK_ALIASES). Empty lists are treated as
+    unknown, not as 'no requirements'."""
     p = {_norm_framework(x) for x in principal if _norm_framework(x)}
     c = {_norm_framework(x) for x in client if _norm_framework(x)}
     if not p or not c:
