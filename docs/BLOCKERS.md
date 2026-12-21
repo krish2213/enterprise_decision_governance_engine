@@ -20,10 +20,11 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Not pre-approved. Default applied: not added. Owner: approve `pypdf` (BSD-3-Clause per its project page — verify) or restrict uploads to TXT.
 - **Resolved 2026-12-21 (branch `fix-deps-and-pdf`, commit `fac77b8`):** owner approved `pypdf`; pinned `pypdf==7.4.2` (BSD-3-Clause per `pip show` metadata). PDFs are now parsed at upload; unreadable, encrypted or text-less PDFs get 400 immediately.
 
-## B5 — Gemini model name
+## B5 — Gemini model name — RESOLVED 2026-12-21
 - `GEMINI_MODEL` has no default in code: the current Flash-Lite name could not be checked offline. Default applied: missing value raises a clear `ConfigError`.
 - Owner: confirm the current non-deprecated Flash-Lite model ID in Google's docs or AI Studio, set it in `.env`, and record the date. Also check whether CrewAI 1.11 expects a `gemini/` prefix for that ID.
 - Update 2026-12-21: checked offline in CrewAI 1.11 source. It uses the native Gemini provider only when the ID starts with `gemini-`, `gemma-` or `learnlm-`; `config.gemini_model()` now enforces this and adds the `gemini/` prefix (see B9).
+- **Resolved 2026-12-21:** owner confirmed the current Flash-Lite ID from Google's docs: `gemini-3.5-flash-lite`. Documented in `.env.example` (commit `8bea3ca`); the code still has no default. A test checks the value is accepted and builds CrewAI's native Gemini client offline. Not yet called live. Behaviour notes for this model are in B12.
 
 ## B6 — Zoho CRM details to confirm
 - Confirm in Zoho's current API docs: the `POST /crm/v2/Leads/upsert` endpoint with `duplicate_check_fields`, the `action` values in its response, and the data-centre suffixes (`com, eu, in, com.au, jp, ca, com.cn, sa`). Marked `VERIFY` in `edge/crm.py`.
@@ -36,7 +37,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Default applied: adapter coded behind `SearchClient`, tested with fakes only. Owner: confirm the endpoint, response shape and credit cost, then do one live call and compare.
 
 ## B8 — Gemini quota numbers and CrewAI call path
-- Gemini free-tier limits are per project and not published exactly. Default applied: `EDGE_LLM_DAILY_LIMIT=20` (lowest figure in CLAUDE.md). Owner: check the real limits for the chosen Flash-Lite model in AI Studio, set the env value, and record the date. Also confirm when the daily quota resets (code uses UTC midnight).
+- Gemini free-tier limits are per project and not published exactly. Default applied: `EDGE_LLM_DAILY_LIMIT=20` (lowest figure in CLAUDE.md). Owner: check the real limits for the chosen Flash-Lite model in AI Studio, set the env value, and record the date. Also confirm when the daily quota resets (resolved: see B11).
 - Calls per run were not measured (no live run). Owner: after the first recorded run, read `usage.gemini.calls` from `/api/runs/<id>` and put the number in the README.
 - The LLM wrapper replaces the `call` method on CrewAI's LLM instance. Confirm in one live run that all agent calls are counted (compare `usage` with AI Studio's request count).
 
@@ -51,6 +52,14 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Since Phase 2A the API returns `null` for scores when evidence is insufficient (`lead.score`, `scores.*_score`, `reasoning_breakdown.<dim>.cosine_similarity`/`weighted_score`, `scores.delta`). The old UI coerces these with `|| 0`: `ResultsDashboard.jsx` lines 77, 463, 469, 671, 840 and `utils/pdfGenerator.jsx` lines 483, 554-558, 664-665, 741. So "insufficient evidence" is shown as **0%**, and a missing delta as **+0.0%**. The UI also ignores the new `status`, `review_status` and per-dimension `status` fields.
 - Not fixed: `frontend/` was out of scope for these sessions. Default applied: documented in `docs/api-changes.md`. Owner: the v2 UI (Phase 7) must render `null` as "Insufficient evidence", not 0%; until then do not use the old UI's numbers for runs with insufficient evidence.
 
-## B11 — Gemini daily quota reset time unverified
+## B11 — Gemini daily quota reset time — RESOLVED 2026-12-21
 - `edge/llm_budget.py` counts the daily budget from **UTC midnight**. Google's reset time for free-tier daily quotas was not checked (no web access in unattended sessions; nothing checked since). If Google resets at a different time (for example midnight Pacific time), the guard may allow calls Google rejects, or block calls Google would allow, for part of each day.
 - Default applied: UTC midnight plus the safety margin (`EDGE_LLM_SAFETY_MARGIN=2`). Owner: confirm the reset time in Google's docs or AI Studio and record the date; if it differs, make the reset time configurable.
+- **Resolved 2026-12-21:** owner confirmed Google resets daily quotas at midnight Pacific time. `edge/llm_budget.py` now starts the quota day at midnight `America/Los_Angeles` (commit `43b3b02`), with tests for PST, PDT and both daylight-saving changes. This relies on `tzdata` on Windows, which is installed via `python-dateutil` and pinned in `constraints.txt` but is not a direct requirement (owner: approve it as direct if you want that guarantee).
+
+## B12 — `gemini-3.5-flash-lite` sampling and thinking behaviour (needs a live check)
+- Per Google's docs (owner-reported 2026-12-21; not checked in this session): this model **ignores `temperature`, `top_k` and `top_p`**, and defaults to **minimal thinking**. Google warns that minimal thinking can end multi-step tool use early.
+- Impact here: the Collector and Scorer agents call MCP tools over several steps, so a run may stop calling tools before all sources are gathered. That would show up as fewer sources, more `insufficient_evidence` dimensions, or a missing score — not as an error.
+- Done: removed `temperature=0.0` from the Gemini LLM (it had no effect and suggested repeatable output); repeatability comes only from the response cache (commit for item 4 on `fix-deps-and-pdf`).
+- Not done: no thinking-level setting was added. Checked offline in CrewAI 1.11 source: `GeminiCompletion` accepts `thinking_config` (a `google.genai` `ThinkingConfig` with `thinking_level` / `thinking_budget`); when it is not set, models 2.5+ get only `include_thoughts=True`, so the model's default (minimal) thinking level applies. Thought text may then be returned to CrewAI; how that interacts with tool calls and the response cache is unverified.
+- Owner: in the first live run (`scripts/smoke_live.py`), check that every tool step ran (step list and `llm_calls` by node), and compare sources and claims with what the synthetic docs contain. If tool use ends early, consider raising the thinking level (if CrewAI exposes it) and record the extra quota cost.
