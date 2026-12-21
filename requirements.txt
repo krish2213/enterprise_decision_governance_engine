@@ -27,7 +27,7 @@ langchain-huggingface==1.2.1
 langchain-text-splitters==1.1.1
 sentence-transformers==5.3.0
 pypdf==7.4.2  # BSD-3-Clause; PDF parsing for uploads and PyPDFLoader
-chromadb==1.1.1
+chromadb==1.5.9
 
 # Storage (pre-approved; MIT; recorded 2026-12-10)
 SQLAlchemy==2.0.48
