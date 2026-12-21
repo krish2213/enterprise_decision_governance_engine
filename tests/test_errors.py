@@ -18,7 +18,7 @@ AUTOGEN_ERROR = (
 
 def _assert_public(text: str) -> None:
     assert "Traceback" not in text
-    assert "File \"" not in text
+    assert 'File "' not in text
     assert "C:\\" not in text and "/home/" not in text and "site-packages" not in text
     assert "\n" not in text
     assert len(text) <= MAX_LENGTH
