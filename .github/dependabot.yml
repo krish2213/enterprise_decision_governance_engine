@@ -1,15 +1,15 @@
-# Weekly dependency update PRs, kept small: at most one grouped PR per ecosystem a
-# week, minor and patch updates only. Major versions are upgraded by hand on their own
-# branch with a test run (CLAUDE.md rule 3). Security updates are separate: they come
-# from Dependabot security alerts (repository settings), not from this file. Every PR
-# runs CI (see docs/ci.md); nothing merges itself.
+# Dependabot opens no pull requests: open-pull-requests-limit is 0 for every
+# ecosystem, so version updates are off. Dependencies are upgraded by hand on their own
+# branch with a test run (CLAUDE.md rule 3). The rest of the setup is kept so updates
+# can be turned back on by raising the limit. Security-update PRs are a repository
+# setting, not part of this file: keep them off there too (docs/ci.md).
 version: 2
 updates:
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 1
+    open-pull-requests-limit: 0
     groups:
       python-minor-and-patch:
         patterns: ["*"]
@@ -31,7 +31,7 @@ updates:
     directory: "/frontend"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 1
+    open-pull-requests-limit: 0
     groups:
       frontend-minor-and-patch:
         patterns: ["*"]
@@ -44,7 +44,7 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-    open-pull-requests-limit: 1
+    open-pull-requests-limit: 0
     groups:
       actions-minor-and-patch:
         patterns: ["*"]
