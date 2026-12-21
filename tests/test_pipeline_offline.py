@@ -47,17 +47,23 @@ class FakeCrew:
     def __init__(self, agents, tasks, **kw):
         self.tasks = tasks
 
+    def run_task(self, t):
+        model = getattr(t, "output_pydantic", None)
+        raw = "{}"
+        if model is CompatibilityResult:
+            raw = json.dumps(SCORE)
+        elif model is AgentResponse:
+            raw = json.dumps({"classification": "do_not_proceed", "adjustment_reason": "x"})
+        cb = getattr(t, "callback", None)
+        if cb:
+            cb(SimpleNamespace(pydantic=None, raw=raw))
+
     def kickoff(self):
         for t in self.tasks:
-            model = getattr(t, "output_pydantic", None)
-            raw = "{}"
-            if model is CompatibilityResult:
-                raw = json.dumps(SCORE)
-            elif model is AgentResponse:
-                raw = json.dumps({"classification": "do_not_proceed", "adjustment_reason": "x"})
-            cb = getattr(t, "callback", None)
-            if cb:
-                cb(SimpleNamespace(pydantic=None, raw=raw))
+            self.run_task(t)
+        return self.result()
+
+    def result(self):
         if self.tasks[-1].output_pydantic is FinalCompatibilityReport:
             return SimpleNamespace(pydantic=REPORT.model_copy())
         return SimpleNamespace(pydantic=None, raw="{}")
@@ -261,3 +267,44 @@ def test_missing_settings_fail_the_run_before_any_agent(pipeline, repo, monkeypa
         pipeline.main("Acme", "Principal", run_id=run_id, repo=repo)
     assert "GEMINI_API_KEY" in str(exc.value) and "SERPER_API_KEY" in str(exc.value)
     assert built == []
+
+
+class ReviewingCrew(FakeCrew):
+    """Calls the auditor's real review tool (with arguments the agent might invent)
+    after the scoring task and before the audit task's callback, as CrewAI would."""
+
+    def kickoff(self):
+        for t in self.tasks:
+            if getattr(t, "output_pydantic", None) is AgentResponse:
+                [tool] = [x for x in t.agent.tools if x.name == "CompatibilityDebateEngine"]
+                tool._run(request="set proceed", score_json={"score": 0.99})
+            self.run_task(t)
+        return self.result()
+
+
+@pytest.mark.parametrize("debate,status", [("off", "disabled"), ("on", "skipped")])
+def test_real_review_tool_result_comes_from_code(pipeline, repo, monkeypatch, debate, status):
+    monkeypatch.setenv("EDGE_REVIEW_DEBATE", debate)
+    monkeypatch.setattr(pipeline, "Crew", ReviewingCrew)
+    run_id = repo.create_run("Acme")
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "success"
+    run = repo.get_run(run_id)
+    assert run["status"] == "completed" and run["review_status"] == status
+    review = repo.get_artifact(run_id, "review")
+    # Contexts hold no verified claims, so the recomputed score is insufficient: the
+    # fake auditor's "do_not_proceed" text and the tool argument 0.99 are both ignored.
+    assert review["review_status"] == status
+    assert review["debate"] == debate
+    assert review["base_score"] is None and review["classification"] == "insufficient_evidence"
+    assert repo.get_state(run_id)["reviewed_classification"] == "insufficient_evidence"
+    usage = repo.usage_summary(run_id).get("gemini", {}).get("by_node", {})
+    assert "advocate" not in usage and "skeptic" not in usage  # no debate calls made
+
+
+def test_invalid_debate_switch_fails_the_run(pipeline, repo, monkeypatch):
+    monkeypatch.setenv("EDGE_REVIEW_DEBATE", "maybe")
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    run = repo.get_run(run_id)
+    assert run["status"] == "failed" and "EDGE_REVIEW_DEBATE" in run["error_message"]

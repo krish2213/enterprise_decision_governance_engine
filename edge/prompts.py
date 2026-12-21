@@ -66,10 +66,3 @@ DEBATE_TASK = (
     "the cited claims directly support. An empty findings list is a valid answer. "
     "Output JSON only."
 )
-
-REVIEWER_TASK = (
-    "Check whether any dimension's score is inconsistent with the evidence above, in "
-    "either direction. Do not assume the client is a good or a bad fit. If every "
-    "dimension is consistent with the evidence, return an empty findings list. "
-    "Output JSON only."
-)

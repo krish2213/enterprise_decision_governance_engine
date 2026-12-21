@@ -332,7 +332,7 @@ def get_run(run_id):
 
 
 _DOWNLOAD = re.compile(
-    r"^(partial_report|report|state|steps|zoho|pipeline|toollog|outreach|errors)_(.+)\.(json|jsonl)$"
+    r"^(partial_report|report|review|state|steps|zoho|pipeline|toollog|outreach|errors)_(.+)\.(json|jsonl)$"
 )
 
 
