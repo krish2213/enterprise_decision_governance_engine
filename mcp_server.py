@@ -173,8 +173,22 @@ def calculate_relevance_score(company_context_json: dict, client_context_json: d
         }
 
 
+# Native libraries the tools load. They must be imported before the stdio transport
+# starts reading stdin: on Windows, importing numpy during a tool call (while another
+# thread blocks reading the stdin pipe) was observed to hang forever (2026-12-21).
+PRELOAD_MODULES = ("numpy", "chromadb", "langchain_chroma", "sentence_transformers")
+
+
+def preload_native_modules() -> None:
+    import importlib
+
+    for name in PRELOAD_MODULES:
+        importlib.import_module(name)
+
+
 if __name__ == "__main__":
     from edge.logging_setup import configure_logging
 
     configure_logging()
+    preload_native_modules()
     mcp.run(transport="stdio")
