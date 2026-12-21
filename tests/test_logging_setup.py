@@ -17,7 +17,7 @@ def restore_levels():
 def test_noisy_library_loggers_are_warning(restore_levels):
     logging.getLogger().setLevel(logging.INFO)
     logging_setup.quiet_noisy_loggers(logging.INFO)
-    for name in ("autogen_core", "autogen_core.events", "autogen_agentchat", "httpx", "mcp"):
+    for name in ("httpx", "httpcore", "google_genai.models", "mcp.server", "chromadb"):
         assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING, name
     # Our own logs are untouched.
     assert logging.getLogger("edge").isEnabledFor(logging.INFO)
@@ -26,11 +26,11 @@ def test_noisy_library_loggers_are_warning(restore_levels):
 
 def test_stricter_root_level_also_applies_to_libraries(restore_levels):
     logging_setup.quiet_noisy_loggers(logging.ERROR)
-    assert not logging.getLogger("autogen_core").isEnabledFor(logging.WARNING)
+    assert not logging.getLogger("httpx").isEnabledFor(logging.WARNING)
 
 
 def test_configure_logging_quiets_libraries(restore_levels):
-    logging.getLogger("autogen_core").setLevel(logging.NOTSET)
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
     logging_setup.configure_logging("INFO")
-    assert not logging.getLogger("autogen_core.events").isEnabledFor(logging.INFO)
+    assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
     assert logging.getLogger("edge").isEnabledFor(logging.INFO)

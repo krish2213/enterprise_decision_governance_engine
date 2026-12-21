@@ -1,8 +1,8 @@
 """Short, safe error text for the API, the run record and the UI.
 
 Full tracebacks stay in the logs and in `run_errors.traceback`, which the API never
-returns. Some libraries (AutoGen, for one) put a whole remote traceback inside the
-exception message, so the text itself is cut, not only the traceback object.
+returns. Some libraries put a whole remote traceback inside the exception message
+(the legacy AutoGen reviewer did), so the text itself is cut, not only the traceback object.
 """
 
 from __future__ import annotations

@@ -39,9 +39,3 @@ tzdata==2026.6  # Apache-2.0 (License field in package metadata)
 
 # HTTP (search, news, CRM)
 requests==2.32.5
-
-# Legacy review step (AutoGen reviewer). Scheduled for removal in Phase 5.
-autogen-agentchat==0.7.5
-autogen-core==0.7.5
-autogen-ext==0.7.5
-openai==2.29.0  # used by autogen_ext.models.openai (Groq OpenAI-compatible endpoint)
