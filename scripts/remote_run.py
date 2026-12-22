@@ -173,11 +173,17 @@ def report(run: dict, seconds: float) -> list[str]:
 def _scoring_lines(scoring: dict | None) -> list[str]:
     if not scoring:
         return ["scoring:       not recorded"]
-    out = [
-        f"scoring:       {scoring.get('status')}, score {scoring.get('score')} over the "
-        f"evidenced dimensions; coverage {scoring.get('coverage')} "
-        f"(needs {scoring.get('min_coverage')} and {', '.join(scoring.get('required_dimensions') or [])})"
-    ]
+    needs = ", ".join(scoring.get("required_dimensions") or [])
+    rule = f"coverage {scoring.get('coverage')} (needs {scoring.get('min_coverage')} and {needs})"
+    if scoring.get("score") is None and scoring.get("partial_score") is not None:
+        head = (
+            f"scoring:       {scoring.get('status')}: no score; partial "
+            f"{scoring.get('partial_score')} over {scoring.get('scored_dimensions')} of "
+            f"{scoring.get('total_dimensions')} dimensions (not a verdict); {rule}"
+        )
+    else:
+        head = f"scoring:       {scoring.get('status')}, score {scoring.get('score')}; {rule}"
+    out = [head]
     for dim, d in (scoring.get("dimensions") or {}).items():
         why = d.get("reason") or d.get("error") or ""
         out.append(

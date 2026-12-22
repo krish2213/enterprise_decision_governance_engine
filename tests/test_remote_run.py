@@ -138,7 +138,10 @@ def test_report_never_contains_the_access_code():
 
 
 SCORING = {
-    "score": 0.933,
+    "score": None,
+    "partial_score": 0.933,
+    "scored_dimensions": 2,
+    "total_dimensions": 6,
     "status": "insufficient_evidence",
     "coverage": 0.4,
     "min_coverage": 0.6,
@@ -172,6 +175,7 @@ def test_report_explains_the_scoring_review_and_open_errors():
     }
     text = "\n".join(remote_run.report(view, 10.0))
     assert "coverage 0.4 (needs 0.6 and target_priority_demands)" in text
+    assert "no score; partial 0.933 over 2 of 6 dimensions (not a verdict)" in text
     assert "no verified client claim" in text and "value 0.9" in text
     assert "review:        skipped: Review skipped: x" in text
     assert "open error:    search/fetch_target_client_info: SearchConfigError" in text
