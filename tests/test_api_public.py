@@ -153,3 +153,52 @@ def test_excerpt_is_bounded():
     ex = excerpt(text, "the quote here")
     assert len(ex["text"]) <= len("the quote here") + 2 * EXCERPT_CHARS + 2
     assert ex["truncated_before"] and ex["truncated_after"]
+
+
+def test_run_view_has_the_scoring_breakdown(client, repo):
+    run_id = repo.create_run("Acme", "FlameX")
+    repo.save_artifact(
+        run_id,
+        "scoring",
+        {
+            "score": 0.933,
+            "status": "insufficient_evidence",
+            "coverage": 0.4,
+            "insufficient_dimensions": ["target_priority_demands"],
+            "failed_dimensions": [],
+            "reasoning_breakdown": {
+                "target_priority_demands": {
+                    "status": "insufficient_evidence",
+                    "cosine_similarity": None,
+                    "weight": 0.4,
+                    "weighted_score": None,
+                    "reason": "no verified client claim",
+                },
+                "target_size_fit": {
+                    "status": "scored",
+                    "cosine_similarity": 0.9,
+                    "weight": 0.2,
+                    "weighted_score": 0.18,
+                },
+            },
+            "evidence": {"verified_claims": [{"quote": "secret long source text"}]},
+        },
+    )
+    s = client.get(f"/api/runs/{run_id}").get_json()["scoring"]
+    assert s["status"] == "insufficient_evidence" and s["coverage"] == 0.4
+    assert s["score"] == 0.933 and s["min_coverage"] == 0.6
+    assert s["required_dimensions"] == ["target_priority_demands"]
+    demand = s["dimensions"]["target_priority_demands"]
+    assert demand == {
+        "status": "insufficient_evidence",
+        "value": None,
+        "weight": 0.4,
+        "reason": "no verified client claim",
+    }
+    assert s["dimensions"]["target_size_fit"]["value"] == 0.9
+    assert "evidence" not in s  # claims are served separately, with excerpts only
+
+
+def test_run_view_scoring_is_null_before_scoring(client, repo):
+    run_id = repo.create_run("Acme", "FlameX")
+    assert client.get(f"/api/runs/{run_id}").get_json()["scoring"] is None

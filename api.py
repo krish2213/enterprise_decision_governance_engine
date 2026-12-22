@@ -403,7 +403,7 @@ def list_runs():
 def get_run(run_id):
     """One run: status, timeline, scores, evidence with excerpts, review, decision,
     audit and CRM result. Public, redacted without the access code."""
-    from edge.public_view import evidence
+    from edge.public_view import evidence, scoring
 
     repo = _repo()
     run = repo.get_run(run_id)
@@ -415,6 +415,7 @@ def get_run(run_id):
     payload["evidence"] = evidence(repo, run_id)
     payload["review"] = repo.get_artifact(run_id, "review")
     payload["resources"] = repo.get_artifact(run_id, "resources")
+    payload["scoring"] = scoring(repo, run_id)
     return jsonify(_viewer_payload(payload))
 
 
