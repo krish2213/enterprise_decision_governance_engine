@@ -141,6 +141,20 @@ class SqlRunRepository:
             ).first()
             return self._run_dict(r) if r else None
 
+    def list_runs(self, limit: int = 50) -> list[dict]:
+        """Most recent runs first."""
+        with self._session() as s:
+            rows = s.scalars(
+                select(Run).order_by(Run.created_at.desc(), Run.id.desc()).limit(limit)
+            ).all()
+            return [self._run_dict(r) for r in rows]
+
+    def count_runs_since(self, since: datetime) -> int:
+        with self._session() as s:
+            return int(
+                s.scalar(select(func.count()).select_from(Run).where(Run.created_at >= since)) or 0
+            )
+
     def has_active_run(self) -> bool:
         with self._session() as s:
             return (
