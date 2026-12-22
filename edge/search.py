@@ -14,7 +14,7 @@ SERPER_ENDPOINTS = {
     # parsed in a live run (docs/BLOCKERS.md B7).
     "news": "https://google.serper.dev/news",
 }
-# 1 credit per web search seen in Serper's playground; assumed the same for news (B7).
+# 1 credit per request for web search and for news (Serper playground, 2026-12-22; B7).
 CREDITS_PER_REQUEST = 1
 
 
