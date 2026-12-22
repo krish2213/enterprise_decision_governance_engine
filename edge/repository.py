@@ -5,10 +5,12 @@ Callers depend on the RunRepository protocol, not on SQLAlchemy.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from sqlalchemy import func, select, update
@@ -22,6 +24,7 @@ from edge.db import (
     AuditEntry,
     Decision,
     DocChunk,
+    OAuthState,
     Run,
     RunArtifact,
     RunError,
@@ -469,6 +472,45 @@ class SqlRunRepository:
                 }
                 for r in rows
             ]
+
+    # ── single-use OAuth states ─────────────────────────────────────────────
+    @staticmethod
+    def _state_hash(state: str) -> str:
+        return hashlib.sha256(state.encode("utf-8")).hexdigest()
+
+    def create_oauth_state(self, run_id: str, ttl_seconds: int = 600) -> str:
+        """A random state for one login; only its SHA-256 is stored."""
+        state = secrets.token_urlsafe(32)
+        with self._session() as s, s.begin():
+            s.add(
+                OAuthState(
+                    state_hash=self._state_hash(state),
+                    run_id=run_id,
+                    expires_at=utcnow() + timedelta(seconds=ttl_seconds),
+                )
+            )
+        return state
+
+    def consume_oauth_state(self, state: str) -> str | None:
+        """The run id if the state is known, unused and unexpired; marks it used.
+        A second call with the same state returns None."""
+        if not state or len(state) > 200:
+            return None
+        h = self._state_hash(state)
+        now = utcnow()
+        with self._session() as s, s.begin():
+            res = s.execute(
+                update(OAuthState)
+                .where(
+                    OAuthState.state_hash == h,
+                    OAuthState.used_at.is_(None),
+                    OAuthState.expires_at > now,
+                )
+                .values(used_at=now)
+            )
+            if (res.rowcount or 0) != 1:
+                return None
+            return s.scalars(select(OAuthState.run_id).where(OAuthState.state_hash == h)).first()
 
     # ── external API cache and usage ────────────────────────────────────────
     def cache_get(self, key: str) -> Any | None:
