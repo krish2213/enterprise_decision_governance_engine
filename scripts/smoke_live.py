@@ -15,7 +15,7 @@ Prints, before the run: the LLM budget for the current quota day (with the next 
 in local time; EDGE's own count) and the requests-per-minute limit. After the run: final
 status and score, base vs reviewed score, review findings accepted and rejected (with
 reasons), the claim citation pass rate, LLM calls per stage, and Serper credits. The
-confirmation question goes to stderr, so it stays visible when stdout is redirected. Exit code 0 = completed, 1 = failed, 2 = not started, 130 = interrupted (Ctrl+C; the run is
+confirmation question goes to stderr, so it stays visible when stdout is redirected. Exit code 0 = analysis finished (awaiting approval; nothing is pushed to the CRM), 1 = failed, 2 = not started, 130 = interrupted (Ctrl+C; the run is
 marked failed).
 """
 
@@ -255,7 +255,8 @@ def run(args) -> int:
     ):
         print(line)
     print("Details: GET /api/runs/" + run_id + " (with the API running)")
-    return 0 if run_row.get("status") == "completed" else 1
+    # The smoke run stops at the approval step; it never pushes to the CRM.
+    return 0 if run_row.get("status") in ("awaiting_approval", "completed") else 1
 
 
 def main(argv=None) -> int:

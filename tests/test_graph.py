@@ -1,0 +1,142 @@
+"""LangGraph workflow: analyse (all 7 agents) -> approval interrupt -> CRM push.
+
+The analysis and the CRM push are injected fakes; the graph, its checkpoints and the
+decision records are real (SQLite)."""
+
+import pytest
+
+from edge import graph
+
+
+@pytest.fixture(autouse=True)
+def _close_checkpointers():
+    yield
+    graph.reset_checkpointers()
+
+
+class Fakes:
+    def __init__(self, repo, outcome="awaiting_approval"):
+        self.repo, self.outcome, self.pushed = repo, outcome, []
+
+    def analyse(self, org_name, principal_name, run_id, repo):
+        if self.outcome == "failed":
+            repo.fail_run(run_id, "Scoring failed.", stage="failed")
+            return
+        repo.save_artifact(
+            run_id,
+            "pipeline",
+            {
+                "scores": {"reviewed_score": 0.76},
+                "verdict": {},
+                "crm": {"status": "awaiting_approval"},
+            },
+        )
+        repo.save_artifact(run_id, "review", {"reviewed_score": 0.76, "classification": "proceed"})
+        repo.save_artifact(run_id, "report", {"suitability_statement": "Good fit."})
+        repo.update_run(run_id, status="awaiting_approval", current_stage="awaiting_approval")
+
+    def crm(self, run_id, org_name, repo):
+        self.pushed.append(run_id)
+        return {"status": "success", "zoho_lead_id": "L-1"}
+
+
+def _workflow(repo, db_url, fakes):
+    return graph.Workflow(
+        repo, graph.make_checkpointer(db_url), analyse=fakes.analyse, push_crm=fakes.crm
+    )
+
+
+def test_run_pauses_for_approval(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    _workflow(repo, db_url, f).start(run_id, "Acme", "Principal")
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+    assert f.pushed == []
+    assert repo.get_decision(run_id) is None
+
+
+def test_approval_after_a_restart_resumes_and_pushes_once(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    _workflow(repo, db_url, f).start(run_id, "Acme", "Principal")
+
+    # A new process: a fresh workflow and checkpointer on the same database.
+    graph.reset_checkpointers()
+    result = _workflow(repo, db_url, f).decide(run_id, "approve", "owner", "Strong fit")
+    assert f.pushed == [run_id]
+    assert result["crm"]["status"] == "success"
+    run = repo.get_run(run_id)
+    assert run["status"] == "completed"
+    assert repo.get_artifact(run_id, "zoho")["zoho_lead_id"] == "L-1"
+    assert repo.get_artifact(run_id, "pipeline")["crm"]["status"] == "success"
+    d = repo.get_decision(run_id)
+    assert (d["decision"], d["actor"], d["reason"]) == ("approve", "owner", "Strong fit")
+    assert d["score"] == 0.76 and d["verdict"] == "proceed"
+    events = [a["event"] for a in repo.list_audit(run_id)]
+    assert events == ["approved", "crm_push"]
+
+
+def test_reject_ends_the_run_without_a_push(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    w = _workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "")
+    w.decide(run_id, "reject", "owner", "Too small")
+    assert f.pushed == []
+    assert repo.get_run(run_id)["status"] == "rejected"
+    assert repo.get_artifact(run_id, "pipeline")["crm"]["status"] == "rejected"
+    assert [a["event"] for a in repo.list_audit(run_id)] == ["rejected"]
+
+
+def test_a_failed_analysis_never_reaches_approval(repo, db_url):
+    f = Fakes(repo, outcome="failed")
+    run_id = repo.create_run("Acme")
+    w = _workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "")
+    assert repo.get_run(run_id)["status"] == "failed"
+    with pytest.raises(graph.DecisionRefused, match="not awaiting approval"):
+        w.decide(run_id, "approve", "owner", "")
+
+
+def test_a_run_is_decided_only_once(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    w = _workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "")
+    w.decide(run_id, "approve", "owner", "")
+    with pytest.raises(graph.DecisionRefused):
+        w.decide(run_id, "reject", "someone", "changed my mind")
+    assert f.pushed == [run_id]
+
+
+@pytest.mark.parametrize(
+    "decision,actor,reason",
+    [
+        ("maybe", "owner", "x"),
+        ("approve", "", "x"),
+        ("reject", "owner", ""),
+        ("approve", "o" * 101, ""),
+    ],
+)
+def test_bad_decisions_are_refused(repo, db_url, decision, actor, reason):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    w = _workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "")
+    with pytest.raises(graph.DecisionRefused):
+        w.decide(run_id, decision, actor, reason)
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+
+
+def test_failed_crm_push_is_recorded_not_hidden(repo, db_url):
+    f = Fakes(repo)
+    f.crm = lambda run_id, org_name, repo: {"status": "failed", "error": "Zoho said no"}
+    run_id = repo.create_run("Acme")
+    w = _workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "")
+    w.decide(run_id, "approve", "owner", "")
+    run = repo.get_run(run_id)
+    assert run["status"] == "completed"  # the decision stands; the push result is shown
+    assert repo.get_artifact(run_id, "pipeline")["crm"]["status"] == "failed"
+    audit = repo.list_audit(run_id)
+    assert audit[-1]["event"] == "crm_push" and audit[-1]["detail"]["status"] == "failed"

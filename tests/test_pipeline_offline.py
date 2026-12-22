@@ -106,11 +106,6 @@ def pipeline(monkeypatch, repo):
     monkeypatch.setattr(main, "Task", FakeTask)
     monkeypatch.setattr(main, "Crew", FakeCrew)
     monkeypatch.setattr(main, "MCPServerAdapter", FakeAdapter)
-    monkeypatch.setattr(
-        main,
-        "push_lead_to_zoho",
-        lambda **kw: {"status": "failed", "error": "CRM disabled in tests"},
-    )
     return main
 
 
@@ -146,7 +141,7 @@ def test_review_tool_never_called_fails_the_run(pipeline, repo, monkeypatch):
     assert "never called" in repo.get_run(run_id)["error_message"]
 
 
-def test_completed_review_completes_the_run(pipeline, repo, monkeypatch):
+def test_completed_review_waits_for_approval(pipeline, repo, monkeypatch):
     ok = {
         "base_score": 0.42,
         "reviewed_score": 0.42,
@@ -160,9 +155,13 @@ def test_completed_review_completes_the_run(pipeline, repo, monkeypatch):
     run_id = repo.create_run("Acme")
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert out["status"] == "success"
-    assert repo.get_run(run_id)["status"] == "completed"
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
     stored = repo.get_artifact(run_id, "pipeline")
     assert stored["scores"]["review_status"] == "completed"
+    # No CRM push without a human decision (edge/graph.py pushes after approval).
+    assert stored["crm"]["status"] == "awaiting_approval"
+    assert stored["classification"] == "do_not_proceed"
+    assert repo.get_artifact(run_id, "zoho") is None
     assert stored["run_id"] == run_id
     assert repo.get_artifact(run_id, "report")["final_verdict"] == "Do Not Proceed"
     assert repo.get_artifact(run_id, "outreach") is None  # do_not_proceed: skipped
@@ -291,7 +290,7 @@ def test_real_review_tool_result_comes_from_code(pipeline, repo, monkeypatch, de
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert out["status"] == "success"
     run = repo.get_run(run_id)
-    assert run["status"] == "completed" and run["review_status"] == status
+    assert run["status"] == "awaiting_approval" and run["review_status"] == status
     review = repo.get_artifact(run_id, "review")
     # Contexts hold no verified claims, so the recomputed score is insufficient: the
     # fake auditor's "do_not_proceed" text and the tool argument 0.99 are both ignored.
