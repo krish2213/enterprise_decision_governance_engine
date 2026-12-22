@@ -216,6 +216,20 @@ def _run_pipeline(run_id: str, org_name: str, principal_company_name: str, uploa
     except Exception as e:
         log_error("pipeline", "api", e, {"run_id": run_id, "org_name": org_name})
         repo.fail_run(run_id, public_message(f"{type(e).__name__}: {e}"), stage="failed")
+    finally:
+        _record_memory(repo, run_id)
+
+
+def _record_memory(repo, run_id: str) -> None:
+    """Save the memory peak after the analysis (measurement only: never fails a run)."""
+    from edge import resources
+
+    try:
+        snapshot = resources.memory_snapshot()
+        repo.save_artifact(run_id, "resources", snapshot)
+        logger.info("run %s memory: %s", run_id, snapshot)
+    except Exception as e:
+        logger.warning("run %s: memory snapshot not saved (%s)", run_id, type(e).__name__)
 
 
 def _workflow():
@@ -400,6 +414,7 @@ def get_run(run_id):
     payload["principal_name"] = run["principal_name"]
     payload["evidence"] = evidence(repo, run_id)
     payload["review"] = repo.get_artifact(run_id, "review")
+    payload["resources"] = repo.get_artifact(run_id, "resources")
     return jsonify(_viewer_payload(payload))
 
 

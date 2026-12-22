@@ -36,5 +36,5 @@ services:
         sync: false
       - key: EDGE_DAILY_RUN_CAP
         value: "5"
-      - key: EDGE_TRUSTED_PROXIES # expected 2 (Vercel rewrite + Render); confirm in Phase E1
-        value: "2"
+      - key: EDGE_TRUSTED_PROXIES # 1 for direct calls to Render (E1, checked with
+        value: "1" #  scripts/remote_run.py proxy-check); re-check through Vercel in Phase G
