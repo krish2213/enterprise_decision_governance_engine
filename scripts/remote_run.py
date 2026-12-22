@@ -1,0 +1,249 @@
+"""Drive a deployed EDGE backend over HTTP (Phase E1 deploy spike). Standard library only.
+
+    python scripts/remote_run.py --url https://edge-api-xxxx.onrender.com wake
+    python scripts/remote_run.py --url ... principal          # index the principal doc
+    python scripts/remote_run.py --url ... run                # one full analysis
+    python scripts/remote_run.py --url ... proxy-check        # client-IP check (see below)
+
+The access code is asked for without echo (or read from EDGE_REMOTE_ACCESS_CODE) and is
+never printed. `run` makes LIVE Gemini and Serper calls on the server, counted against
+the deployment's quota and the daily run cap. The default documents are the synthetic
+test inputs in inputs/ (hard rule 11: public or synthetic data only).
+
+wake:         times GET /healthz until the server answers (the free instance sleeps).
+principal:    uploads the principal document unless the server already has one.
+run:          uploads the client document, starts a run, polls until it stops, then
+              prints duration, LLM calls per stage, Serper credits, claims and memory.
+proxy-check:  sends wrong codes, each with a different made-up X-Forwarded-For, and
+              reports whether the limiter still blocks this machine. Blocks your IP for
+              EDGE_ACCESS_WINDOW_SECONDS (15 minutes by default) when it works.
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HEADER = "X-Edge-Access"
+DONE = {"awaiting_approval", "approved", "completed", "rejected", "failed"}
+
+
+class Http:
+    """Tiny JSON client. request() returns (status, body dict); network errors raise."""
+
+    def __init__(self, base: str, code: str | None = None, timeout: float = 30):
+        self.base, self.code, self.timeout = base.rstrip("/"), code, timeout
+
+    def request(self, method, path, body=None, headers=None, data=None, content_type=None):
+        h = dict(headers or {})
+        if self.code:
+            h.setdefault(HEADER, self.code)
+        if body is not None:
+            data, content_type = json.dumps(body).encode(), "application/json"
+        if content_type:
+            h["Content-Type"] = content_type
+        req = urllib.request.Request(self.base + path, data=data, headers=h, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return r.status, _json(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, _json(e.read())
+
+
+def _json(raw: bytes) -> dict:
+    try:
+        return json.loads(raw or b"{}")
+    except ValueError:
+        return {"raw": raw[:200].decode("utf-8", "replace")}
+
+
+def multipart(path: Path) -> tuple[bytes, str]:
+    boundary = uuid.uuid4().hex
+    head = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+        f'filename="{path.name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
+    ).encode()
+    return head + path.read_bytes() + f"\r\n--{boundary}--\r\n".encode(), (
+        f"multipart/form-data; boundary={boundary}"
+    )
+
+
+def wake(http, clock=time.monotonic, sleep=time.sleep, limit=300) -> int:
+    start = clock()
+    while True:
+        try:
+            status, body = http.request("GET", "/healthz")
+            if status == 200:
+                print(f"awake after {clock() - start:.0f} s: {body}")
+                _, version = http.request("GET", "/api/version")
+                print(f"version: {version}")
+                return 0
+            print(f"  {clock() - start:4.0f} s: HTTP {status} {body}")
+        except OSError as e:  # connection refused/reset or timeout while it starts
+            print(f"  {clock() - start:4.0f} s: not answering yet ({type(e).__name__})")
+        if clock() - start > limit:
+            print(f"no answer within {limit} s")
+            return 1
+        sleep(5)
+
+
+def principal(http, doc: Path) -> int:
+    _, check = http.request("GET", "/api/check/principal")
+    if check.get("ready"):
+        print(f"principal already indexed ({check.get('chunks')} chunks); nothing uploaded")
+        return 0
+    data, ctype = multipart(doc)
+    status, body = http.request("POST", "/api/upload/principal", data=data, content_type=ctype)
+    print(f"upload {doc.name}: HTTP {status} {body.get('message') or body.get('error')}")
+    return 0 if status == 200 else 1
+
+
+def _stage_line(by_node: dict) -> str:
+    return ", ".join(f"{k} {v}" for k, v in sorted(by_node.items())) or "none"
+
+
+def report(run: dict, seconds: float) -> list[str]:
+    usage = run.get("usage") or {}
+    gemini = usage.get("gemini", {})
+    out = [
+        f"run_id:        {run.get('run_id')}",
+        f"status:        {run.get('status')}"
+        + (f" ({run.get('error_message')})" if run.get("error_message") else ""),
+        f"wall time:     {seconds:.0f} s (from start request to final status)",
+        f"Gemini calls:  {gemini.get('calls', 0)} ({gemini.get('cache_hits', 0)} cache hits)",
+        f"  per node:    {_stage_line(gemini.get('by_node', {}))}",
+    ]
+    for provider in sorted(set(usage) - {"gemini"}):
+        p = usage[provider]
+        out.append(f"{provider}:  {p.get('units', 0)} units in {p.get('calls', 0)} calls")
+    review = run.get("review") or {}
+    if review:
+        out.append(
+            f"score:         base {review.get('base_score')} -> reviewed "
+            f"{review.get('reviewed_score')} ({review.get('classification')})"
+        )
+    summary = (run.get("evidence") or {}).get("summary") or {}
+    if summary.get("total") is not None:
+        out.append(
+            f"claims:        {summary.get('verified')} verified, {summary.get('dropped')} "
+            f"failed verification (of {summary.get('total')})"
+        )
+    mem = run.get("resources") or {}
+    out.append(
+        "memory (MB):   container peak {container_peak_mb}, now {container_current_mb}; "
+        "API process peak {process_peak_mb}, finished children peak {children_peak_mb}; "
+        "limit {limit_mb}".format(
+            **{
+                k: mem.get(k)
+                for k in (
+                    "container_peak_mb",
+                    "container_current_mb",
+                    "process_peak_mb",
+                    "children_peak_mb",
+                    "limit_mb",
+                )
+            }
+        )
+    )
+    for e in run.get("errors") or []:
+        out.append(f"error:         {e.get('stage') or e.get('agent')}: {e.get('message')}")
+    return out
+
+
+def run(http, org, principal_name, client_doc, clock=time.monotonic, sleep=time.sleep) -> int:
+    upload_ids = []
+    if client_doc:
+        data, ctype = multipart(client_doc)
+        status, body = http.request("POST", "/api/upload/client", data=data, content_type=ctype)
+        print(f"upload {client_doc.name}: HTTP {status} {body.get('message') or body.get('error')}")
+        if status != 200:
+            return 1
+        upload_ids.append(body["upload_id"])
+    start = clock()
+    body = {"org_name": org, "principal_company_name": principal_name, "upload_ids": upload_ids}
+    status, started = http.request("POST", "/api/run", body=body)
+    if status != 200:
+        print(f"not started: HTTP {status} {started.get('error')}")
+        return 2
+    run_id, last = started["run_id"], None
+    print(f"started {run_id}")
+    while True:
+        sleep(5)
+        try:
+            status, view = http.request("GET", f"/api/runs/{run_id}")
+        except OSError as e:
+            print(f"  {clock() - start:4.0f} s: poll failed ({type(e).__name__}); retrying")
+            continue
+        if status != 200:
+            print(f"  {clock() - start:4.0f} s: HTTP {status}")
+            continue
+        now = (view.get("status"), view.get("current_agent"))
+        if now != last:
+            print(f"  {clock() - start:4.0f} s: {now[0]} / {now[1] or '-'}")
+            last = now
+        if view.get("status") in DONE:
+            print("\n".join(report(view, clock() - start)))
+            return 0 if view["status"] != "failed" else 1
+
+
+def proxy_check(http, attempts: int = 6) -> int:
+    wrong = {HEADER: "wrong-code-" + uuid.uuid4().hex[:12]}
+    statuses = []
+    for i in range(attempts):
+        spoof = f"203.0.113.{i + 1}"  # TEST-NET-3 addresses: never real clients
+        status, _ = http.request(
+            "POST", "/api/access/verify", headers={**wrong, "X-Forwarded-For": spoof}
+        )
+        statuses.append(status)
+    print(f"statuses: {statuses}")
+    if 429 in statuses:
+        print(
+            "OK: blocked although every request claimed a different IP, so the server reads "
+            "the address its proxy saw, not one the client wrote. Next: from another network "
+            "(a phone hotspot), `wake` then `proxy-check` again must NOT start at 429; "
+            "if it does, everyone shares one limit and EDGE_TRUSTED_PROXIES is too low."
+        )
+        return 0
+    print(
+        "NOT OK: never blocked, so a client can choose its own IP. EDGE_TRUSTED_PROXIES is "
+        "too high for this route: lower it by one and repeat."
+    )
+    return 1
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--url", required=True, help="backend base URL, e.g. the onrender.com one")
+    p.add_argument("command", choices=["wake", "principal", "run", "proxy-check"])
+    p.add_argument("--org", default="Burger King")
+    p.add_argument("--principal", default="FlameX Foods")
+    p.add_argument("--principal-doc", default=str(ROOT / "inputs" / "flamexfoods_doc.txt"))
+    p.add_argument("--client-doc", default=str(ROOT / "inputs" / "burger_king.txt"))
+    p.add_argument("--no-client-doc", action="store_true")
+    args = p.parse_args(argv)
+
+    code = None
+    if args.command in ("principal", "run"):
+        code = os.getenv("EDGE_REMOTE_ACCESS_CODE") or getpass.getpass("Access code: ")
+    http = Http(args.url, code)
+    if args.command == "wake":
+        return wake(http)
+    if args.command == "principal":
+        return principal(http, Path(args.principal_doc))
+    if args.command == "proxy-check":
+        return proxy_check(http)
+    doc = None if args.no_client_doc else Path(args.client_doc)
+    return run(http, args.org, args.principal, doc)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
