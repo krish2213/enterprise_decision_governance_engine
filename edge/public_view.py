@@ -1,0 +1,99 @@
+"""What visitors without the access code may see: real past runs, redacted.
+
+No keys (logs and messages are already redacted), no error contexts, no approver
+email, and no full source documents: only a short excerpt around each quoted claim,
+enough to highlight the exact quote.
+"""
+
+from __future__ import annotations
+
+import re
+
+EXCERPT_CHARS = 200  # context kept on each side of a quote
+VERIFIED_APPROVER = "Zoho user (verified)"
+
+
+def _quote_pattern(quote: str):
+    words = (quote or "").split()
+    if not words:
+        return None
+    return re.compile(r"\s+".join(re.escape(w) for w in words), re.IGNORECASE)
+
+
+def excerpt(source_text: str | None, quote: str) -> dict | None:
+    """{'text', 'start', 'end'}: the quote with up to EXCERPT_CHARS of context on each
+    side, and the quote's offsets inside `text` for highlighting. None if not found."""
+    pattern = _quote_pattern(quote)
+    if not source_text or pattern is None:
+        return None
+    m = pattern.search(source_text)
+    if not m:
+        return None
+    lo = max(0, m.start() - EXCERPT_CHARS)
+    hi = min(len(source_text), m.end() + EXCERPT_CHARS)
+    return {
+        "text": source_text[lo:hi],
+        "start": m.start() - lo,
+        "end": m.end() - lo,
+        "truncated_before": lo > 0,
+        "truncated_after": hi < len(source_text),
+    }
+
+
+def evidence(repo, run_id: str) -> dict:
+    """Verified and dropped claims, each with an excerpt of its source."""
+    scoring = repo.get_artifact(run_id, "scoring") or {}
+    ev = scoring.get("evidence") or {}
+    sources = repo.list_sources(run_id)
+
+    def with_excerpt(claim: dict) -> dict:
+        out = {k: claim.get(k) for k in ("dimension", "side", "statement", "source_id", "quote")}
+        if "reason" in claim:
+            out["reason"] = claim["reason"]
+        out["excerpt"] = excerpt(sources.get(claim.get("source_id") or ""), claim.get("quote", ""))
+        return out
+
+    return {
+        "summary": {k: ev.get(k) for k in ("total", "verified", "dropped", "failure_rate")},
+        "note": ev.get("note"),
+        "verified": [with_excerpt(c) for c in ev.get("verified_claims") or []],
+        "dropped": [with_excerpt(c) for c in ev.get("dropped_claims") or []],
+    }
+
+
+def redact_status(payload: dict) -> dict:
+    """A status payload as visitors see it."""
+    out = dict(payload)
+    out["errors"] = [
+        {k: v for k, v in e.items() if k != "context"} for e in out.get("errors") or []
+    ]
+    out["recovered_errors"] = [
+        {k: v for k, v in e.items() if k != "context"} for e in out.get("recovered_errors") or []
+    ]
+    audit = []
+    for entry in out.get("audit") or []:
+        entry = dict(entry)
+        detail = dict(entry.get("detail") or {})
+        if detail.get("zoho_user"):
+            detail["zoho_user"] = {"verified": True}
+            entry["actor"] = VERIFIED_APPROVER
+        audit.append({**entry, "detail": detail})
+    out["audit"] = audit
+    return out
+
+
+def run_summary(run: dict, pipeline: dict | None, decision: dict | None) -> dict:
+    scores = (pipeline or {}).get("scores") or {}
+    return {
+        "run_id": run["run_id"],
+        "org_name": run["org_name"],
+        "principal_name": run.get("principal_name"),
+        "status": run["status"],
+        "review_status": run.get("review_status"),
+        "created_at": run["created_at"],
+        "initial_score": scores.get("initial_score"),
+        "reviewed_score": scores.get("reviewed_score"),
+        "classification": (pipeline or {}).get("classification"),
+        "crm_status": ((pipeline or {}).get("crm") or {}).get("status"),
+        "decision": (decision or {}).get("decision"),
+    }

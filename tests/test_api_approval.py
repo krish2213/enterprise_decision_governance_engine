@@ -19,7 +19,10 @@ def setup(repo, db_url, monkeypatch):
     api.app.config["TESTING"] = True
     run_id = repo.create_run("Acme")
     wf.start(run_id, "Acme", "P")
-    yield api.app.test_client(), run_id, fakes
+    monkeypatch.setenv("EDGE_ACCESS_CODE", "test-access-code-123")
+    client = api.app.test_client()
+    client.environ_base["HTTP_X_EDGE_ACCESS"] = "test-access-code-123"
+    yield client, run_id, fakes
     api.app.config.pop("EDGE_REPO", None)
     graph.reset_checkpointers()
 

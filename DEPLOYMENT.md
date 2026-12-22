@@ -47,7 +47,7 @@ Render's free service sleeps when idle, and the first request after that takes a
 - No keep-alive pinger: it would burn free hours for nothing at 2–3 demos a day.
 
 ## 5. Public safeguards
-- **Access code** (`EDGE_ACCESS_CODE`) for starting runs, uploads, principal setup, approve, reject and Zoho connect. Wrong-code attempts are rate limited per IP. `EDGE_DAILY_RUN_CAP` caps runs per day; one live run at a time.
+- **Access code** (`EDGE_ACCESS_CODE`, at least 12 characters, header `X-Edge-Access`) for starting runs, uploads, principal setup, approve, reject, Zoho connect, downloads and outreach. Without it set, the API is read-only. Wrong codes are rate limited per client IP (`EDGE_ACCESS_MAX_FAILURES` per `EDGE_ACCESS_WINDOW_SECONDS`); the client IP comes from `X-Forwarded-For` with `EDGE_TRUSTED_PROXIES` hops (expected 2 behind Vercel and Render: confirm in the deploy spike). `EDGE_DAILY_RUN_CAP` (default 5) caps runs per quota day; one live run at a time. Give judges their own code and rotate it after the competition.
 - **Without the code:** read-only browsing of real past runs. No hard-coded or invented results.
 - **CRM:** pushed only after a human approves, with a Zoho token obtained for that push and revoked straight after. No refresh token is stored.
 - **Uploads:** only with the code; PDF or TXT, size limit, per-run folder, deleted with the run's retention.

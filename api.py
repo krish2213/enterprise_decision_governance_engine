@@ -26,6 +26,8 @@ if BASE_DIR not in sys.path:
 
 import edge  # noqa: E402
 from edge import files as edge_files  # noqa: E402
+from edge.access import HEADER as ACCESS_HEADER  # noqa: E402
+from edge.access import code_matches, require_access  # noqa: E402
 from edge.errors import public_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
 from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
@@ -112,12 +114,26 @@ def _repo():
     return app.config.get("EDGE_REPO") or get_repository()
 
 
+def _daily_run_cap() -> int:
+    try:
+        return max(0, int(os.getenv("EDGE_DAILY_RUN_CAP", "5")))
+    except ValueError:
+        return 5
+
+
+def _now():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
 def _retention_days() -> float:
     return float(os.getenv("EDGE_RETENTION_DAYS", "7"))
 
 
 # ── uploads ─────────────────────────────────────────────────────────────────
 @app.route("/api/upload/principal", methods=["POST"])
+@require_access
 def upload_principal():
     if not edge_files.uploads_enabled():
         return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
@@ -154,6 +170,7 @@ def upload_principal():
 
 
 @app.route("/api/upload/client", methods=["POST"])
+@require_access
 def upload_client():
     """Stage a client document. It is attached only to the run whose /api/run request
     lists its upload_id, and indexed only for that run."""
@@ -212,6 +229,7 @@ def _start_thread(*args):
 
 
 @app.route("/api/run", methods=["POST"])
+@require_access
 def run_pipeline():
     data = request.get_json(silent=True) or {}
     org_name = str(data.get("org_name", "")).strip()
@@ -240,8 +258,16 @@ def run_pipeline():
                     "run_id": active["run_id"],
                 }
             ), 409
-        from edge.llm_budget import LlmBudget
+        from edge.llm_budget import LlmBudget, quota_day_start
 
+        cap = _daily_run_cap()
+        if repo.count_runs_since(quota_day_start(_now())) >= cap:
+            return jsonify(
+                {
+                    "success": False,
+                    "error": f"Daily run cap reached ({cap} runs per day). Try again tomorrow.",
+                }
+            ), 429
         budget = LlmBudget(repo, None)
         refusal = budget.start_refusal()
         if refusal:
@@ -324,19 +350,64 @@ def _status_payload(run: dict) -> dict:
     }
 
 
+def _owner() -> bool:
+    """True if the request carries the right access code. Read routes use this only
+    to choose the unredacted view; they never count failures."""
+    return code_matches(request.headers.get(ACCESS_HEADER))
+
+
+def _viewer_payload(payload: dict) -> dict:
+    from edge.public_view import redact_status
+
+    owner = _owner()
+    out = payload if owner else redact_status(payload)
+    out["read_only"] = not owner
+    return out
+
+
 @app.route("/api/status/<path:org_name>", methods=["GET"])
 def get_status(org_name):
     """Legacy: status of the latest run for this org."""
     run = _repo().latest_run_for_org(org_name)
-    return jsonify(_status_payload(run) if run else dict(_EMPTY_STATUS))
+    return jsonify(_viewer_payload(_status_payload(run) if run else dict(_EMPTY_STATUS)))
+
+
+@app.route("/api/runs", methods=["GET"])
+def list_runs():
+    """Real past runs, newest first. Public (read-only)."""
+    from edge.public_view import run_summary
+
+    repo = _repo()
+    rows = []
+    for run in repo.list_runs(limit=50):
+        rid = run["run_id"]
+        rows.append(run_summary(run, repo.get_artifact(rid, "pipeline"), repo.get_decision(rid)))
+    return jsonify({"runs": rows, "read_only": not _owner()})
 
 
 @app.route("/api/runs/<run_id>", methods=["GET"])
 def get_run(run_id):
-    run = _repo().get_run(run_id)
+    """One run: status, timeline, scores, evidence with excerpts, review, decision,
+    audit and CRM result. Public, redacted without the access code."""
+    from edge.public_view import evidence
+
+    repo = _repo()
+    run = repo.get_run(run_id)
     if not run:
         return jsonify({"error": "Run not found."}), 404
-    return jsonify(_status_payload(run))
+    payload = _status_payload(run)
+    payload["org_name"] = run["org_name"]
+    payload["principal_name"] = run["principal_name"]
+    payload["evidence"] = evidence(repo, run_id)
+    payload["review"] = repo.get_artifact(run_id, "review")
+    return jsonify(_viewer_payload(payload))
+
+
+@app.route("/api/access/verify", methods=["POST"])
+@require_access
+def verify_access():
+    """Lets the UI check a code before using it (wrong codes count)."""
+    return jsonify({"success": True})
 
 
 def _decide(run_id: str, decision: str):
@@ -383,6 +454,7 @@ def _crm_login_link(run_id: str) -> str:
 
 
 @app.route("/api/runs/<run_id>/crm/connect", methods=["POST"])
+@require_access
 def crm_connect(run_id):
     """A fresh Zoho login link for an approved run (after expiry, cancel or failure)."""
     from edge.crm import CrmConfigError
@@ -450,11 +522,13 @@ def zoho_callback():
 
 
 @app.route("/api/runs/<run_id>/approve", methods=["POST"])
+@require_access
 def approve_run(run_id):
     return _decide(run_id, "approve")
 
 
 @app.route("/api/runs/<run_id>/reject", methods=["POST"])
+@require_access
 def reject_run(run_id):
     return _decide(run_id, "reject")
 
@@ -478,6 +552,7 @@ def _download_body(run_id: str, kind: str):
 
 
 @app.route("/api/download/<path:filename>", methods=["GET"])
+@require_access
 def download_file(filename):
     """Legacy file names (e.g. report_<org>.json) served from the repository.
     Pass ?run_id=... to pick a specific run; default is the org's latest run."""
@@ -513,6 +588,7 @@ def check_principal():
 
 
 @app.route("/api/outreach/<path:org_name>", methods=["GET"])
+@require_access
 def get_outreach(org_name):
     """Outreach JSON from the org's latest run, if it was drafted."""
     run = _repo().latest_run_for_org(org_name)

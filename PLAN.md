@@ -48,10 +48,10 @@ The owner changed the direction from a replay-only demo to a **live, end-to-end 
 **Accept:** OAuth state, callback and push are tested with fakes (379 tests pass locally, 2026-12-22); the first real push is recorded in `docs/BLOCKERS.md` (Phase G).
 
 ## Phase E — Access code and public safety (`access-and-public-safety`)
-- [ ] `EDGE_ACCESS_CODE` required to start runs, upload, set up the principal, approve, reject and connect Zoho. Wrong-code attempts rate limited per IP; `EDGE_DAILY_RUN_CAP`; one live run at a time.
-- [ ] Without the code: read-only browsing of real past runs (`GET /api/runs`, `GET /api/runs/{id}` with timeline, evidence, review, decision and CRM result), redacted.
-- [ ] Data notice on the input form: public or synthetic documents only.
-**Accept:** every protected route refuses without the code; read-only routes leak no keys or long document text beyond the quoted excerpts.
+- [x] `EDGE_ACCESS_CODE` required to start runs, upload, set up the principal, approve, reject and connect Zoho (and for downloads and outreach). Deny by default (no code configured: read-only). Wrong-code attempts rate limited per IP; `EDGE_DAILY_RUN_CAP`; one live run at a time. Client IP behind proxies (`EDGE_TRUSTED_PROXIES`) to be confirmed in E1.
+- [x] Without the code: read-only browsing of real past runs (`GET /api/runs`, `GET /api/runs/{id}` with timeline, evidence excerpts around each quote, review, decision, audit and CRM result), redacted (no error contexts, no approver email, no full documents).
+- [ ] Data notice on the input form: public or synthetic documents only. Moved to Phase F (the form is rebuilt there; the current UI cannot start runs after Phase E because it does not send the access code).
+**Accept:** every protected route refuses without the code; read-only routes leak no keys or long document text beyond the quoted excerpts. Verified with tests (2026-12-22).
 
 ## Phase E1 — Deploy spike on Render (`deploy-spike`)
 Moved forward from Phase G so the 512 MB and 0.1-CPU fit is known before the UI is built.

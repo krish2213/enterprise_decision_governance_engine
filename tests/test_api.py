@@ -17,7 +17,9 @@ def client(repo, monkeypatch, tmp_path):
     monkeypatch.setattr(api, "_start_thread", lambda *a: started.append(a))
     api.app.config["EDGE_REPO"] = repo
     api.app.config["TESTING"] = True
+    monkeypatch.setenv("EDGE_ACCESS_CODE", "test-access-code-123")
     c = api.app.test_client()
+    c.environ_base["HTTP_X_EDGE_ACCESS"] = "test-access-code-123"  # owner by default
     c.started = started
     yield c
     api.app.config.pop("EDGE_REPO", None)

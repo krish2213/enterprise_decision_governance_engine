@@ -32,3 +32,9 @@ services:
         sync: false
       - key: DATABASE_URL # Neon connection string (postgresql://...?sslmode=require)
         sync: false
+      - key: EDGE_ACCESS_CODE # at least 12 characters; without it the API is read-only
+        sync: false
+      - key: EDGE_DAILY_RUN_CAP
+        value: "5"
+      - key: EDGE_TRUSTED_PROXIES # expected 2 (Vercel rewrite + Render); confirm in Phase E1
+        value: "2"
