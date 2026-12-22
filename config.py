@@ -8,13 +8,13 @@ class ConfigError(RuntimeError):
 
 
 REQUIRED = ("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_EMBED_MODEL", "SERPER_API_KEY")
-ZOHO_REQUIRED = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN")
+ZOHO_REQUIRED = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REDIRECT_URI")
 
 
 def missing_required() -> list[str]:
     """Names of required settings that are unset or blank (Zoho only in zoho mode)."""
     names = list(REQUIRED)
-    if (os.getenv("EDGE_CRM_MODE") or "mock").strip().lower() == "zoho":
+    if (os.getenv("EDGE_CRM_MODE") or "off").strip().lower() == "zoho":
         names += ZOHO_REQUIRED
     return [n for n in names if not os.getenv(n, "").strip()]
 

@@ -127,3 +127,23 @@ def test_server_databases_check_connections_before_use():
     assert engine.pool._pre_ping is True
     assert engine.pool._recycle == 300
     engine.dispose()
+
+
+def test_oauth_state_is_single_use_and_stored_hashed(repo):
+    from sqlalchemy import text
+
+    run_id = repo.create_run("Acme")
+    state = repo.create_oauth_state(run_id)
+    with repo.engine.connect() as c:
+        stored = [r[0] for r in c.execute(text("SELECT state_hash FROM oauth_states"))]
+    assert state not in stored and len(stored) == 1
+    assert repo.consume_oauth_state(state) == run_id
+    assert repo.consume_oauth_state(state) is None
+    assert repo.consume_oauth_state("forged") is None
+    assert repo.consume_oauth_state("") is None
+
+
+def test_oauth_state_expires(repo):
+    run_id = repo.create_run("Acme")
+    state = repo.create_oauth_state(run_id, ttl_seconds=-1)
+    assert repo.consume_oauth_state(state) is None

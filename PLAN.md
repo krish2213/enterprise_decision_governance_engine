@@ -40,11 +40,12 @@ The owner changed the direction from a replay-only demo to a **live, end-to-end 
 **Accept:** a run pauses for approval, survives a backend restart and resumes; reject ends it; every decision is in the audit log. Verified: 360 tests on SQLite locally; CI green on SQLite and Postgres (owner, 2026-12-22).
 
 ## Phase D — Zoho CRM via OAuth, India (`zoho-oauth-india`)
-- [ ] Per-run OAuth: approve → Zoho login (`accounts.zoho.in`) → callback verifies a signed single-use state, exchanges the code (online access, minimal Leads scope), pushes the lead, revokes the token. No refresh token stored anywhere.
-- [ ] Non-India accounts get a clear "India accounts only" message. Region stays configurable for later.
-- [ ] Score, verdict and run id go in the lead's Description; `EDGE_*` custom fields only if they exist.
-- [ ] The approver's identity is the Zoho account that logs in for the push, recorded in `audit_log` (the typed `actor` is kept as self-declared). A reject has no Zoho login, so its actor stays labelled self-declared.
-**Accept:** OAuth state, callback and push are tested with fakes; the first real push is recorded in `docs/BLOCKERS.md`.
+- [x] Per-run OAuth: approve → Zoho login (`accounts.zoho.in`) → callback verifies a single-use state (random, stored only as a hash, 10-minute expiry; migration 0007), exchanges the code (online access, Leads create/update and users read scopes), pushes the lead, revokes the token. No refresh or access token stored anywhere (a test reads the SQLite file to check). A failed push waits for a new login (`POST /api/runs/{id}/crm/connect`).
+- [x] Non-India accounts get a clear "India accounts only" message (`location`, accounts server and API domain all checked). Region is one constant in `edge/crm.py`.
+- [x] Score, verdict and run id go in the lead's Description; `EDGE_*` custom fields only with `ZOHO_CUSTOM_FIELDS=on` (checking that they exist would need another scope).
+- [x] The approver's identity is the Zoho account that logs in for the push, recorded in `audit_log` (the typed `actor` is kept as self-declared). A reject has no Zoho login, so its actor stays labelled self-declared.
+- [x] `EDGE_CRM_MODE=off|zoho` (default `off`); `ZOHO_REFRESH_TOKEN`, `ZOHO_REGION` and `zoho_crm.py` removed; the mock adapter is a test fake only.
+**Accept:** OAuth state, callback and push are tested with fakes (379 tests pass locally, 2026-12-22); the first real push is recorded in `docs/BLOCKERS.md` (Phase G).
 
 ## Phase E — Access code and public safety (`access-and-public-safety`)
 - [ ] `EDGE_ACCESS_CODE` required to start runs, upload, set up the principal, approve, reject and connect Zoho. Wrong-code attempts rate limited per IP; `EDGE_DAILY_RUN_CAP`; one live run at a time.

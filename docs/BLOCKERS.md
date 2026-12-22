@@ -30,6 +30,12 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Confirm in Zoho's current API docs: the `POST /crm/v2/Leads/upsert` endpoint with `duplicate_check_fields`, the `action` values in its response, and the data-centre suffixes (`com, eu, in, com.au, jp, ca, com.cn, sa`). Marked `VERIFY` in `edge/crm.py`.
 - Create custom Lead fields with API names `EDGE_Score` (decimal), `EDGE_Verdict` (single line), `EDGE_Run_ID` (single line) before using `EDGE_CRM_MODE=zoho`.
 - Default applied: mock adapter everywhere; nothing was sent to Zoho.
+- **Phase D (2026-12-22), per-push OAuth, India only — written from memory of Zoho's OAuth docs, not checked online; verify on the first real push (Phase G):**
+  - Authorize `https://accounts.zoho.in/oauth/v2/auth` with `access_type=online`, `prompt=consent`, `response_type=code`; the callback carries `code`, `state`, `location` and `accounts-server` (or `error`). EDGE refuses any `location` other than `in` or any accounts server other than `accounts.zoho.in`.
+  - Scopes `ZohoCRM.modules.leads.CREATE,ZohoCRM.modules.leads.UPDATE,ZohoCRM.users.READ`: confirm they are enough for `Leads/upsert` and `GET /crm/v2/users?type=CurrentUser` (the approver's email and name).
+  - Token exchange `POST https://accounts.zoho.in/oauth/v2/token` (`grant_type=authorization_code`) returning `access_token` and `api_domain` (`https://www.zohoapis.in`); EDGE refuses any other API domain.
+  - Revoke `POST https://accounts.zoho.in/oauth/v2/token/revoke?token=...`: confirm it accepts an access token (it is documented for refresh tokens). Online-access tokens expire after about an hour either way. The result is recorded per push as `token_revoked`.
+  - Custom fields are written only with `ZOHO_CUSTOM_FIELDS=on`; whether the Free edition allows them is still open (B16).
 - Note: the CRM push still runs automatically at the end of a run; the approval step (`awaiting_approval`, approve/reject) is Phase 5.
 - Update 2026-12-21: the design changes in Phase D (decision 0006): per-push OAuth on `accounts.zoho.in`, no stored refresh token, score and verdict in the Description, `EDGE_*` custom fields only if they exist. The open checks move to B16.
 

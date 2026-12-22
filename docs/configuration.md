@@ -2,7 +2,7 @@
 
 Every environment variable EDGE v2 reads. `.env.example` lists the variables you set yourself; this page also covers internal ones.
 
-**How values are loaded.** `api.py`, `main.py` and `mcp_server.py` load a `.env` file from the repo root with python-dotenv. Variables already set in the environment take precedence over `.env`. `scripts/smoke_live.py` forces `EDGE_CRM_MODE=mock`.
+**How values are loaded.** `api.py`, `main.py` and `mcp_server.py` load a `.env` file from the repo root with python-dotenv. Variables already set in the environment take precedence over `.env`. `scripts/smoke_live.py` forces `EDGE_CRM_MODE=off`.
 
 **Rules.**
 - Never commit a real `.env`. Production secrets belong in the host's secret store.
@@ -46,11 +46,11 @@ Every environment variable EDGE v2 reads. `.env.example` lists the variables you
 | `EDGE_MAX_UPLOAD_MB` | optional | `5` | `5` | Maximum upload size in MB. | `edge/files.py` (`max_upload_bytes`) | Only PDF and TXT are accepted, and content is checked: a PDF must parse with readable text, a TXT must be UTF-8 without NUL bytes. |
 | `EDGE_LOG_LEVEL` | optional | `INFO` | `INFO` | Level for the JSON logs. | `edge/logging_setup.py` (`configure_logging`) | Values: `DEBUG`, `INFO`, `WARNING`, `ERROR`. Logs go to stderr; key-like values are redacted. Applies to EDGE's own loggers; noisy libraries (AutoGen, HTTP clients, MCP, Chroma, ...; `NOISY_LOGGERS`) log at `WARNING` or this level, whichever is stricter. |
 | `EDGE_GIT_SHA` | optional | — | `abc1234` | Git commit returned by `GET /api/version`. | `api.py` (`version`) | Set by the build. Shown as `null` when unset. |
-| `EDGE_CRM_MODE` | optional | `mock` | `mock` | CRM adapter: `mock` or `zoho`. | `edge/crm.py` (`get_crm_adapter`); set to `mock` by `scripts/smoke_live.py` | `mock` is the default and is required for public deployments. `zoho` is for local use only and must be set explicitly. Other values are an error. |
-| `ZOHO_CLIENT_ID` | conditional (if `EDGE_CRM_MODE=zoho`) | — | `your_zoho_client_id_here` | Zoho OAuth client ID. | `edge/crm.py` (`ZohoCrmAdapter`) | Used only when `EDGE_CRM_MODE=zoho`. Before using Zoho, create custom Lead fields with API names `EDGE_Score`, `EDGE_Verdict` and `EDGE_Run_ID` in your CRM (see BLOCKERS B6). |
-| `ZOHO_CLIENT_SECRET` | conditional (if `EDGE_CRM_MODE=zoho`) | — | `your_zoho_client_secret_here` | Zoho OAuth client secret. | `edge/crm.py` | Used only when `EDGE_CRM_MODE=zoho`. |
-| `ZOHO_REFRESH_TOKEN` | conditional (if `EDGE_CRM_MODE=zoho`) | — | `your_zoho_refresh_token_here` | Zoho OAuth refresh token. | `edge/crm.py` | Used only when `EDGE_CRM_MODE=zoho`. The access token is cached until 60 s before it expires. |
-| `ZOHO_REGION` | optional | `com` | `com` | Zoho data-centre suffix. | `edge/crm.py` | Values: `com`, `eu`, `in`, `com.au`, `jp`, `ca`, `com.cn`, `sa`. Sets both the accounts and API domains. Region list to confirm in Zoho's docs (BLOCKERS B6). |
+| `EDGE_CRM_MODE` | optional | `off` | `off` | What happens after a human approves: `off` records the decision and pushes nothing; `zoho` asks the approver to log in to Zoho CRM (India) and pushes the lead with that one token. | `edge/crm.py` (`crm_mode`), `edge/graph.py`, `config.py`; set to `off` by `scripts/smoke_live.py` | Other values (including the old `mock`) are an error. The mock adapter is a test fake only. |
+| `ZOHO_CLIENT_ID` | conditional (if `EDGE_CRM_MODE=zoho`) | — | `your_zoho_client_id_here` | Zoho OAuth client ID (server-based client in the India API Console). | `edge/crm.py` (`ZohoOAuth`) | Used only when `EDGE_CRM_MODE=zoho`. India data centre only (`accounts.zoho.in`, `www.zohoapis.in`). |
+| `ZOHO_CLIENT_SECRET` | conditional (if `EDGE_CRM_MODE=zoho`) | — | `your_zoho_client_secret_here` | Zoho OAuth client secret. | `edge/crm.py` (`ZohoOAuth`) | Used only when `EDGE_CRM_MODE=zoho`. A secret: host secret store only. |
+| `ZOHO_REDIRECT_URI` | conditional (if `EDGE_CRM_MODE=zoho`) | — | `http://localhost:5173/api/crm/zoho/callback` | Where Zoho sends the approver back after login. | `edge/crm.py` (`ZohoOAuth`) | Must match the client's redirect URI exactly. Production: `https://edge-business.vercel.app/api/crm/zoho/callback` (the Vercel `/api` rewrite reaches the backend, so the callback is same-origin). |
+| `ZOHO_CUSTOM_FIELDS` | optional | `off` | `off` | `on` also writes the custom Lead fields `EDGE_Score`, `EDGE_Verdict` and `EDGE_Run_ID`. | `edge/crm.py` (`custom_fields_enabled`) | Create the fields in Zoho first (BLOCKERS B6). Score, verdict and run id are always in the lead's Description. `ZOHO_REFRESH_TOKEN` and `ZOHO_REGION` were removed in Phase D: no refresh token is stored, and the region is India only. |
 
 ## Internal
 

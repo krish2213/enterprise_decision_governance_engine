@@ -79,7 +79,6 @@ _TOOL_LABELS = {
     "fetch_target_client_latest_news": "Client signal scan — execution & risk channels",
     "calculate_relevance_score": "Lead compatibility scoring — 6-dimension evaluation",
     "CompatibilityDebateEngine": "Governance review — Advocate, Skeptic and arbiter",
-    "push_lead_to_zoho": "CRM lead registration",
     "reasoning": "Agent reasoning cycle",
     "outreach_generation": "Personalised outreach sequence drafting",
 }
