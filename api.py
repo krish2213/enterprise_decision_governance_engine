@@ -29,6 +29,8 @@ from edge import files as edge_files  # noqa: E402
 from edge.errors import public_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
 from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
+
+RESULT_STATUSES = ("awaiting_approval", "completed", "rejected")
 from error_handler import log_error  # noqa: E402
 
 logger = logging.getLogger("edge")
@@ -192,12 +194,17 @@ def _run_pipeline(run_id: str, org_name: str, principal_company_name: str, uploa
             folder = edge_files.move_uploads_to_run(run_id, uploads)
             with use_run(run_id):  # embedding requests are counted against this run
                 embed_and_store_documents(folder, run_id, repo=repo)
-        from main import main as run_main
-
-        run_main(org_name, principal_company_name, run_id=run_id, repo=repo)
+        # Analysis (all 7 agents) runs inside the workflow and stops at approval.
+        _workflow().start(run_id, org_name, principal_company_name)
     except Exception as e:
         log_error("pipeline", "api", e, {"run_id": run_id, "org_name": org_name})
         repo.fail_run(run_id, public_message(f"{type(e).__name__}: {e}"), stage="failed")
+
+
+def _workflow():
+    from edge.graph import get_workflow
+
+    return get_workflow(_repo())
 
 
 def _start_thread(*args):
@@ -265,6 +272,9 @@ _EMPTY_STATUS = {
     "steps": [],
     "is_complete": False,
     "is_failed": False,
+    "awaiting_approval": False,
+    "decision": None,
+    "audit": [],
     "pipeline_output": None,
     "partial_output": None,
     "errors": [],
@@ -282,7 +292,8 @@ def _status_payload(run: dict) -> dict:
     pipeline = repo.get_artifact(run_id, "pipeline")
     partial = repo.get_artifact(run_id, "partial_report")
     errors = repo.list_errors(run_id)
-    is_complete = run["status"] == "completed" and bool(pipeline)
+    # A result is viewable once analysis has finished, whatever the decision.
+    is_complete = run["status"] in RESULT_STATUSES and bool(pipeline)
     is_failed = run["status"] == "failed"
     stage = "complete" if is_complete else "failed" if is_failed else "initializing"
     recovered = [e for e in errors if e["resolved"]]
@@ -298,6 +309,9 @@ def _status_payload(run: dict) -> dict:
         "steps": repo.list_steps(run_id),
         "is_complete": is_complete,
         "is_failed": is_failed,
+        "awaiting_approval": run["status"] == "awaiting_approval",
+        "decision": repo.get_decision(run_id),
+        "audit": repo.list_audit(run_id),
         "pipeline_output": pipeline if is_complete else None,
         "partial_output": partial if is_failed else None,
         "errors": [e for e in errors if not e["resolved"]][-10:],
@@ -321,6 +335,38 @@ def get_run(run_id):
     if not run:
         return jsonify({"error": "Run not found."}), 404
     return jsonify(_status_payload(run))
+
+
+def _decide(run_id: str, decision: str):
+    """Record a human decision and resume the run's workflow. Approve pushes the lead
+    to the CRM; reject ends the run. The access code guards this from Phase E."""
+    from edge.graph import DecisionConflict, DecisionRefused, RunNotFound
+
+    data = request.get_json(silent=True) or {}
+    actor, reason = data.get("actor", ""), data.get("reason", "")
+    if not isinstance(actor, str) or not isinstance(reason, str):
+        return jsonify({"success": False, "error": "actor and reason must be text."}), 400
+    if len(reason) > 2000:
+        return jsonify({"success": False, "error": "reason must be at most 2000 characters."}), 400
+    try:
+        result = _workflow().decide(run_id, decision, actor, reason)
+    except RunNotFound as e:
+        return jsonify({"success": False, "error": str(e)}), 404
+    except DecisionConflict as e:
+        return jsonify({"success": False, "error": str(e)}), 409
+    except DecisionRefused as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    return jsonify({"success": True, **result})
+
+
+@app.route("/api/runs/<run_id>/approve", methods=["POST"])
+def approve_run(run_id):
+    return _decide(run_id, "approve")
+
+
+@app.route("/api/runs/<run_id>/reject", methods=["POST"])
+def reject_run(run_id):
+    return _decide(run_id, "reject")
 
 
 _DOWNLOAD = re.compile(

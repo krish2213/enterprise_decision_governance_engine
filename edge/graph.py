@@ -33,6 +33,14 @@ class DecisionRefused(ValueError):
     """The decision is invalid, or the run cannot be decided now."""
 
 
+class RunNotFound(DecisionRefused):
+    """No run with this id."""
+
+
+class DecisionConflict(DecisionRefused):
+    """The run is not waiting for a decision (failed, running or already decided)."""
+
+
 class RunState(TypedDict, total=False):
     run_id: str
     org_name: str
@@ -259,17 +267,17 @@ class Workflow:
 
         run = self.repo.get_run(run_id)
         if run is None:
-            raise DecisionRefused("Run not found.")
+            raise RunNotFound("Run not found.")
         if run["status"] != AWAITING or self.repo.get_decision(run_id) is not None:
-            raise DecisionRefused("This run is not awaiting approval.")
+            raise DecisionConflict("This run is not awaiting approval.")
         if not self.is_waiting(run_id):
-            raise DecisionRefused(
+            raise DecisionConflict(
                 "This run is not awaiting approval: its workflow checkpoint is missing."
             )
 
         score, verdict = _score_and_verdict(self.repo, run_id)
         if not self.repo.record_decision(run_id, decision, actor, reason, score, verdict):
-            raise DecisionRefused("This run is not awaiting approval: it was already decided.")
+            raise DecisionConflict("This run is not awaiting approval: it was already decided.")
         self.repo.add_audit(
             run_id,
             "approved" if decision == "approve" else "rejected",
