@@ -17,9 +17,9 @@ Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed 
 - v1 and v2 never import from each other. They share no database, vector store or state.
 
 ## First release (v2.0) scope
-- **In:** live runs on the deployed site behind an access code; all 7 agents in a LangGraph workflow with an approval step; real Zoho CRM push (India data centre) via per-run OAuth after approval; Postgres (Neon) in production and SQLite locally; the UI screens Home, New analysis, Run, Review and Approval; basic CI (lint, tests on SQLite and Postgres, frontend build, secret scan); hosting on Vercel (frontend) + Render free (backend) + Neon; a README with measured facts and limitations.
+- **In:** live runs on the deployed site behind an access code; all 7 agents in a LangGraph workflow with an approval step; real Zoho CRM push (India data centre) via per-run OAuth after approval; Postgres (Neon) in production and SQLite locally; the UI screens Home, New analysis, Run, Review, Approval and a read-only Audit log; basic CI (lint, tests on SQLite and Postgres, frontend build, secret scan); hosting on Vercel (frontend) + Render free (backend) + Neon; a README with measured facts and limitations.
 - **Dropped:** a replay-only public mode, the mock CRM in deployments (it stays as a test fake), the labelled evaluation (30 pairs) and its results table, local Docker and docker compose.
-- **Later (do not build now):** tracing, Promptfoo injection tests, SSE progress, the Audit log screen, the release pipeline (image publishing, protected deploys), the optional v1 baseline run.
+- **Later (do not build now):** tracing, Promptfoo injection tests, SSE progress, the release pipeline (image publishing, protected deploys), the optional v1 baseline run.
 - If a task is outside the first release, say so and ask before starting it.
 
 ## Hard rules
@@ -54,7 +54,7 @@ Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed 
 - Type: IBM Plex Sans for the interface, Source Serif 4 for source text, self-hosted.
 - Use shadcn/ui components on Tailwind. Keep the stack lean; remove unused dependencies.
 - Corporate and uniform: one page-header pattern, an 8-px spacing grid, consistent alignment (text left, numbers right in tabular figures), thin borders rather than shadows.
-- First release screens: Home (real past runs), New analysis (inputs), Run (agent timeline with status, duration and LLM calls), Review (initial vs reviewed score, evidence panel, Advocate/Skeptic findings), Approval (initial score, reviewed score, open gaps, approve or reject with reason, then Connect Zoho CRM). Audit log comes later.
+- First release screens: Home (real past runs), New analysis (inputs), Run (agent timeline with status, duration and LLM calls), Review (initial vs reviewed score, evidence panel, Advocate/Skeptic findings), Approval (initial score, reviewed score, open gaps, approve or reject with reason, then Connect Zoho CRM), Audit log (read-only: decisions and CRM push events per run; pulled into the first release on 2026-12-22).
 - The backend sleeps on its free host: the UI must render at once, wake the backend on first load, and show a calm "starting the analysis engine" state with elapsed time and a skeleton of the page, not a blank spinner.
 - Every screen needs loading, empty and error states, keyboard navigation, visible focus and mobile layout.
 - Show clearly: insufficient_evidence, failed steps, a backend that is starting or unreachable, and read-only mode (no access code).

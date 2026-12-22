@@ -10,11 +10,11 @@ from typing import Protocol
 
 SERPER_ENDPOINTS = {
     "search": "https://google.serper.dev/search",
-    # VERIFY endpoint: confirm the news endpoint path and response key ("news") in
-    # Serper's current docs before relying on it (see docs/BLOCKERS.md B7).
+    # Path confirmed in Serper's playground (2026-12-22); the "news" response key was
+    # parsed in a live run (docs/BLOCKERS.md B7).
     "news": "https://google.serper.dev/news",
 }
-# VERIFY: credits charged per request (assumed 1 for num <= 10).
+# 1 credit per request for web search and for news (Serper playground, 2026-12-22; B7).
 CREDITS_PER_REQUEST = 1
 
 

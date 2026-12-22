@@ -33,9 +33,10 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Note: the CRM push still runs automatically at the end of a run; the approval step (`awaiting_approval`, approve/reject) is Phase 5.
 - Update 2026-12-21: the design changes in Phase D (decision 0006): per-push OAuth on `accounts.zoho.in`, no stored refresh token, score and verdict in the Description, `EDGE_*` custom fields only if they exist. The open checks move to B16.
 
-## B7 — Serper news endpoint and credit cost
+## B7 — Serper news endpoint and credit cost — RESOLVED 2026-12-22
 - Could not read Serper's docs offline. Assumed `POST https://google.serper.dev/news` with `{"q", "num"}` returning a `news` list (title, snippet, date, source), and 1 credit per request. Marked `# VERIFY endpoint` in `edge/search.py`.
 - Default applied: adapter coded behind `SearchClient`, tested with fakes only. Owner: confirm the endpoint, response shape and credit cost, then do one live call and compare.
+- 2026-12-22: Serper's playground (owner) shows the news request as `POST google.serper.dev/news`, JSON body with `q`, header `X-API-KEY`: matches the adapter. The `news` response key with `title`, `snippet`, `date` and `source` was parsed in live run 2d376f15 (21 news sources stored). A web search shows 1 credit in the playground. A news query also costs 1 credit (playground, owner-confirmed). The 2d376f15 searches were served from EDGE's cache (0 credits logged); the first uncached live run checks EDGE's credit log against Serper's dashboard.
 
 ## B8 — Gemini quota numbers and CrewAI call path
 - Gemini free-tier limits are per project and not published exactly. Default applied: `EDGE_LLM_DAILY_LIMIT=20` (lowest figure in CLAUDE.md). Owner: check the real limits for the chosen Flash-Lite model in AI Studio, set the env value, and record the date. Also confirm when the daily quota resets (resolved: see B11).
@@ -86,10 +87,11 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 
 
 ## B16 — Open checks for the live MVP (added 2026-12-21; each is verified when its phase is reached, not assumed)
-- **Gemini embedding model:** current model name and its free-tier limits (owner, in AI Studio). Needed for Phase B (`GEMINI_EMBED_MODEL`; no default in code).
+- **Gemini project tier — RESOLVED 2026-12-22 (owner screenshots):** the key's project "EDGE v2" is on the **Free tier, no billing set up**, so calls cost $0. Google's pricing page lists `gemini-embedding-001` as "Free of charge" on the free tier ($0.15 per 1M input tokens on paid). Keep billing off; if it is ever set up, hard rule 1 applies.
+- **Gemini embedding model:** `gemini-embedding-001` (chosen 2026-12-21). Still open: its free-tier RPM, TPM and RPD for this project (AI Studio rate-limits page). The Batch API's "enqueued tokens" limit does not apply: EDGE embeds synchronously.
 - **Render:** whether the final "Deploy Web Service" click asks for a card (seen: none up to the instance-type step); peak memory of API plus tool server during a real run against the 512 MB limit (offline floor on Windows: 361 MB, Phase B); cold-start time; the Blueprint field names in `render.yaml`.
-- **Postgres:** the suite has run on SQLite only on the owner's machine; the Postgres CI job runs for the first time on GitHub.
+- **Postgres — DONE:** CI runs the suite on Postgres; green for Phase C (PR #23, owner-reported 2026-12-22).
 - **Vercel:** behaviour of the `/api/*` external rewrite while Render is waking (the UI retries either way); Hobby terms for a personal portfolio demo.
 - **Zoho (India, Free edition):** scopes needed for `Leads/upsert` versus insert; whether Free edition allows the `EDGE_*` custom fields; the `api_domain` and `accounts-server` values returned for an India account. Checked on the first real push.
-- **LangGraph + CrewAI:** spike result (hooks, tool log and the MCP subprocess inside a node; Postgres and SQLite checkpointers).
-- **Package pins:** exact versions of `langgraph`, its checkpointers, `psycopg[binary]`, `waitress` and the frontend packages, resolved in a fresh venv / lockfile in their phase.
+- **LangGraph + CrewAI — DONE with fakes (Phase C):** the whole crew runs in one `analyse` node; checkpointed approval interrupt tested on SQLite (locally) and Postgres (CI). Still open: the first live run through the graph (Phase E1).
+- **Package pins:** backend done (`langgraph 1.3.5`, checkpointers sqlite 3.2.0 / postgres 3.3.0, `psycopg[binary] 3.3.10`, `waitress 3.0.2`). Frontend packages are pinned in Phase F.
