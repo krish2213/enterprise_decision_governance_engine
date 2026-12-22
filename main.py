@@ -40,7 +40,6 @@ from model_schemas import (
     FinalCompatibilityReport,
     OutreachReport,
 )
-from zoho_crm import push_lead_to_zoho
 
 try:
     from crewai.hooks import after_tool_call, before_llm_call, before_tool_call
@@ -186,11 +185,12 @@ REVIEW_OK_STATUSES = ("completed", "disabled", "skipped")
 
 
 def _build_pipeline_output(
-    org_name: str, report, state: dict, zoho_result: dict, outreach_result: dict = None
+    org_name: str, report, state: dict, outreach_result: dict = None
 ) -> dict:
+    """The run's summary at the approval step. The CRM section says the push waits
+    for a human decision; edge/graph.py updates it after approve or reject."""
     score = state["reviewed_score"]
     classification = state["reviewed_classification"]
-    zoho_success = zoho_result.get("status") == "success"
     outreach_saved = outreach_result is not None and bool(outreach_result)
 
     if score is None or classification == "insufficient_evidence":
@@ -231,10 +231,7 @@ def _build_pipeline_output(
             if rating_label == "Medium"
             else "neutral",
         },
-        {
-            "label": "CRM Lead Created" if zoho_success else "CRM Push Failed",
-            "type": "success" if zoho_success else "danger",
-        },
+        {"label": "Awaiting approval", "type": "warning"},
         {
             "label": "Outreach Drafted" if outreach_saved else "Outreach Skipped",
             "type": "success" if outreach_saved else "neutral",
@@ -244,24 +241,19 @@ def _build_pipeline_output(
         badges.append({"label": dim.replace("_", " ").title(), "type": "reviewed_dimension"})
 
     timeline = list(state.get("timeline", []))
-    if zoho_success:
-        timeline.append({"stage": "Lead pushed to Zoho CRM", "timestamp": _now_utc()})
 
     return {
         "status": "success",
         "org_name": org_name,
         "generated_at": _now_utc(),
-        "ui_message": (
-            "Lead successfully evaluated and created in Zoho CRM"
-            if zoho_success
-            else "Lead evaluated. CRM push failed — report saved locally."
-        ),
+        "ui_message": "Lead evaluated. Approve or reject it before any CRM push.",
+        "classification": classification,
         "lead": {
             "name": org_name,
             "score": score,
             "rating": rating_label,
             "classification": "Pre-Qualified" if classification == "proceed" else "Not Qualified",
-            "crm_lead_id": zoho_result.get("zoho_lead_id"),
+            "crm_lead_id": None,
         },
         "scores": {
             "initial_score": state["initial_score"],
@@ -289,16 +281,10 @@ def _build_pipeline_output(
         },
         "badges": badges,
         "crm": {
-            "status": zoho_result.get("status"),
-            "lead_id": zoho_result.get("zoho_lead_id"),
-            "lead_status": zoho_result.get("lead_status"),
-            "rating": zoho_result.get("rating"),
-            "error": zoho_result.get("error"),
-            "ui_message": (
-                "Lead successfully created in Zoho CRM"
-                if zoho_success
-                else f"CRM push failed — {zoho_result.get('error', 'unknown')}. Report saved locally."
-            ),
+            "status": "awaiting_approval",
+            "lead_id": None,
+            "error": None,
+            "ui_message": "Waiting for a human decision. The lead is pushed only after approval.",
         },
         "timeline": timeline,
         "next_action": next_action,
@@ -1336,36 +1322,27 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 )
                 outreach_result_json = None
 
-            _current_stage = "zoho_push"
+            # No CRM push here: a human approves or rejects first (edge/graph.py).
+            _current_stage = "awaiting_approval"
             _emit(
                 "reporter",
-                "push_lead_to_zoho",
-                f"Initiating CRM lead registration for '{org_name}'",
-                "tool_start",
+                "approval",
+                f"Analysis complete — '{org_name}' is waiting for a human decision",
+                "milestone",
             )
-            _log_stage("CRM Lead Push — Started")
-
-            zoho_result = push_lead_to_zoho(
-                org_name=org_name,
-                report=result.pydantic,
-                score=_state["reviewed_score"],
-                classification=_state["reviewed_classification"],
-                run_id=run_id,
-            )
-            repo.save_artifact(run_id, "zoho", zoho_result)
 
             resolved = resolve_errors(run_id)
             if resolved:
                 logger.info("%d earlier errors in run %s marked recovered", resolved, run_id)
 
             pipeline_output = _build_pipeline_output(
-                org_name, result.pydantic, _state, zoho_result, outreach_result_json
+                org_name, result.pydantic, _state, outreach_result_json
             )
             pipeline_output["run_id"] = run_id
             repo.save_artifact(run_id, "pipeline", pipeline_output)
 
-            _log_stage("Pipeline — Complete")
-            repo.update_run(run_id, status="completed", current_stage="complete")
+            _log_stage("Pipeline — Awaiting approval")
+            repo.update_run(run_id, status="awaiting_approval", current_stage="awaiting_approval")
             return pipeline_output
 
     except Exception as e:
