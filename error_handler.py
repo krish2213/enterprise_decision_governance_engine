@@ -125,10 +125,15 @@ def log_error(stage: str, agent: str, error: Exception, context: dict = None) ->
     return entry
 
 
+# Evidence collection is not retried: if one of these failed, the run finished without
+# that evidence, so the error stays open and visible (hard rule 9).
+UNRECOVERED_STAGES = ("search", "news", "rag")
+
+
 def resolve_errors(run_id: str) -> int:
-    """Mark a run's earlier errors as recovered once the run completes.
-    Errors are never deleted, only marked."""
-    return _repository().resolve_errors(run_id)
+    """Mark a run's earlier errors as recovered once the run completes, except
+    evidence-collection errors. Errors are never deleted, only marked."""
+    return _repository().resolve_errors(run_id, keep_stages=UNRECOVERED_STAGES)
 
 
 # ── Partial report builder ────────────────────────────────────────────────────

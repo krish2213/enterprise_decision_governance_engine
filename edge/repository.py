@@ -70,7 +70,7 @@ class RunRepository(Protocol):
     def list_tool_logs(self, run_id: str) -> list[dict]: ...
     def add_error(self, run_id: str | None, entry: dict) -> None: ...
     def list_errors(self, run_id: str) -> list[dict]: ...
-    def resolve_errors(self, run_id: str) -> int: ...
+    def resolve_errors(self, run_id: str, keep_stages: tuple[str, ...] = ()) -> int: ...
     def add_source(self, run_id: str, source_id: str, kind: str, text: str) -> None: ...
     def list_sources(self, run_id: str) -> dict[str, str]: ...
     def save_profiles(self, run_id: str, profiles: dict[str, dict]) -> None: ...
@@ -322,13 +322,13 @@ class SqlRunRepository:
                 for r in rows
             ]
 
-    def resolve_errors(self, run_id: str) -> int:
+    def resolve_errors(self, run_id: str, keep_stages: tuple[str, ...] = ()) -> int:
+        """Mark a run's open errors resolved, except those of keep_stages."""
         with self._session() as s, s.begin():
-            res = s.execute(
-                update(RunError)
-                .where(RunError.run_id == run_id, RunError.resolved.is_(False))
-                .values(resolved=True)
-            )
+            query = update(RunError).where(RunError.run_id == run_id, RunError.resolved.is_(False))
+            if keep_stages:
+                query = query.where(RunError.stage.not_in(keep_stages))
+            res = s.execute(query.values(resolved=True))
             return res.rowcount or 0
 
     # ── sources (evidence) ──────────────────────────────────────────────────
