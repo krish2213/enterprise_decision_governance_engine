@@ -40,7 +40,7 @@ The browser talks only to `edge-business.vercel.app`. Vercel rewrites `/api/*` t
 The Zoho redirect URI is `https://edge-business.vercel.app/api/crm/zoho/callback`.
 
 ## 4. Wake-up behaviour
-Render's free service sleeps when idle, and the first request after that takes about a minute.
+Render's free service sleeps after about 15 minutes without requests. Measured cold start: **18 s** to a healthy `/healthz`, database included (2026-12-22, one measurement; Render's own notice says 50 s or more). Render holds the first request open while the instance starts, rather than refusing it.
 - The UI renders at once from Vercel, pings `/healthz` on first load (this wakes Render early), and shows a calm "Starting the analysis engine" strip with elapsed time and a skeleton of the page. Actions stay disabled, with the reason, until the backend answers.
 - While a run is in progress the UI polls every few seconds, which keeps the service awake.
 - For a demo, open the site a minute before you need it.
@@ -77,7 +77,27 @@ Neon's free plan has no paid backup guarantees: `scripts/export_run.py` and a pe
 - [x] Structured logs with request ids
 - [ ] `render.yaml`, `frontend/vercel.json`
 - [ ] Secrets set in Render and Vercel; Zoho API Console client registered on zoho.in
-- [ ] Deploy spike (Phase E1): follow `docs/e1-deploy-spike.md`; each run stores its memory peak (`resources` in `GET /api/runs/{id}`)
+- [x] Deploy spike (Phase E1): `docs/e1-deploy-spike.md`; results in section 9
 - [ ] Smoke after every deploy: `/healthz`, `/api/version`, one full run, approve, lead visible in Zoho
 - [ ] Runbook in `docs/`: deploy, roll back, rotate keys, tear down
 - [ ] Decision notes with the dates limits were checked
+
+## 9. Deploy spike results (Phase E1, 2026-12-22)
+Render free web service (Singapore, 0.1 CPU, 512 MB) and Neon free Postgres (Singapore). One full run with synthetic inputs (FlameX Foods document, Burger King document), run `8293f485`, through `scripts/remote_run.py`. These are single measurements, not averages.
+
+| Measure | Result |
+|---|---|
+| First build | 2 min 8 s |
+| Cold start (`wake` after more than 15 min idle) | 18 s |
+| Run wall time (start request to `awaiting_approval`) | 131 s |
+| Gemini calls | 15 (Flash-Lite) + 2 embedding calls |
+| Serper credits | 9 |
+| Claims | 12 verified of 13 |
+| Memory peak (container cgroup) | 469 MB of 512 (API process peak 327 MB, tool-server peak 307 MB; shared pages counted once in the container figure) |
+| Result | `insufficient_evidence`: demand fit had no verified client claim, although the uploaded document states the client's priorities; the review was skipped as designed. Agent quality, addressed in Phase E2. |
+
+- **Bugs found and fixed:**
+  - The MCP tool server starts with a cleaned environment, so on Render it had no Serper or Gemini key. The first run (`7177ec4f`) collected no evidence.
+  - Evidence-collection errors were marked "recovered" when a run finished, which hid that first failure.
+- **Not checked yet:** the client-IP check behind proxies, deferred to Phase G.
+

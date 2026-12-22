@@ -54,9 +54,10 @@ The owner changed the direction from a replay-only demo to a **live, end-to-end 
 
 ## Phase E1 — Deploy spike on Render (`deploy-spike`)
 Moved forward from Phase G so the 512 MB and 0.1-CPU fit is known before the UI is built.
-- [ ] Owner: Neon project, Render Blueprint from `render.yaml`, secrets in Render (a separate Gemini project and key for the deployment). Claude: checklist (`docs/e1-deploy-spike.md`, done), `scripts/remote_run.py` (done) and each run's memory peak recorded on the server (done).
-- [ ] One real run on Render through the API: record peak memory, run duration, cold-start time and calls per run.
-- [ ] If memory or duration does not fit: decide (with the owner) between running the tool server in-process and resuming runs from the last stored stage. Neither is built in advance.
+- [x] Owner: Neon project, Render Blueprint from `render.yaml`, secrets in Render (a separate Gemini project and key for the deployment). Claude: checklist (`docs/e1-deploy-spike.md`), `scripts/remote_run.py` and each run's memory peak recorded on the server.
+- [x] One real run on Render through the API (run 8293f485, 2026-12-22): figures in `DEPLOYMENT.md` section 9. The spike found and fixed two bugs: the tool server got no keys on Render (its environment is cleaned by mcp; locally `.env` hid it), and evidence-collection errors were marked "recovered" when the run ended.
+- [x] Fit: it fits, with a thin memory margin (469 of 512 MB). Decision (owner, 2026-12-22): trim what the tool server loads in Phase E2 first; run the tools in-process only if that is not enough. Duration (131 s) fits.
+- [ ] Client-IP check (`proxy-check`) deferred to Phase G, where Vercel changes the proxy hops anyway.
 **Accept:** measurements recorded in `DEPLOYMENT.md`; the backend stays private (access code on) until Phase G.
 
 ## Phase E2 — Agent depth and claim support (`agent-depth`) — owner-approved 2026-12-22
