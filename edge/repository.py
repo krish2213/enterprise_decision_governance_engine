@@ -13,11 +13,14 @@ from typing import Any, Protocol
 
 from sqlalchemy import func, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from edge.db import (
     ApiCache,
     ApiUsage,
+    AuditEntry,
+    Decision,
     DocChunk,
     Run,
     RunArtifact,
@@ -73,6 +76,20 @@ class RunRepository(Protocol):
     def list_chunks(self, scope: str) -> list[dict]: ...
     def count_chunks(self, scope: str) -> int: ...
     def delete_chunks_before(self, before: datetime, keep_scope: str) -> int: ...
+    def record_decision(
+        self,
+        run_id: str,
+        decision: str,
+        actor: str,
+        reason: str = "",
+        score: float | None = None,
+        verdict: str | None = None,
+    ) -> bool: ...
+    def get_decision(self, run_id: str) -> dict | None: ...
+    def add_audit(
+        self, run_id: str, event: str, actor: str = "", detail: dict | None = None
+    ) -> None: ...
+    def list_audit(self, run_id: str) -> list[dict]: ...
 
 
 class SqlRunRepository:
@@ -386,6 +403,72 @@ class SqlRunRepository:
             for r in rows:
                 s.delete(r)
             return len(rows)
+
+    # ── approval decisions and audit log ────────────────────────────────────
+    def record_decision(
+        self,
+        run_id: str,
+        decision: str,
+        actor: str,
+        reason: str = "",
+        score: float | None = None,
+        verdict: str | None = None,
+    ) -> bool:
+        """Store the run's one decision. False if the run already has one."""
+        try:
+            with self._session() as s, s.begin():
+                s.add(
+                    Decision(
+                        run_id=run_id,
+                        decision=decision,
+                        actor=actor,
+                        reason=reason or "",
+                        score=score,
+                        verdict=verdict,
+                    )
+                )
+        except IntegrityError:
+            return False
+        return True
+
+    def get_decision(self, run_id: str) -> dict | None:
+        with self._session() as s:
+            d = s.scalars(select(Decision).where(Decision.run_id == run_id)).first()
+            if d is None:
+                return None
+            return {
+                "decision": d.decision,
+                "actor": d.actor,
+                "reason": d.reason,
+                "score": d.score,
+                "verdict": d.verdict,
+                "created_at": _iso(d.created_at),
+            }
+
+    def add_audit(
+        self, run_id: str, event: str, actor: str = "", detail: dict | None = None
+    ) -> None:
+        with self._session() as s, s.begin():
+            s.add(
+                AuditEntry(
+                    run_id=run_id, event=event, actor=actor, detail_json=_dumps(detail or {})
+                )
+            )
+
+    def list_audit(self, run_id: str) -> list[dict]:
+        with self._session() as s:
+            rows = s.scalars(
+                select(AuditEntry).where(AuditEntry.run_id == run_id).order_by(AuditEntry.id)
+            )
+            return [
+                {
+                    "event": r.event,
+                    "actor": r.actor,
+                    "detail": json.loads(r.detail_json or "{}"),
+                    "created_at": _iso(r.created_at),
+                }
+                for r in rows
+            ]
 
     # ── external API cache and usage ────────────────────────────────────────
     def cache_get(self, key: str) -> Any | None:
