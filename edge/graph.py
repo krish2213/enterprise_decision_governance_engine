@@ -16,7 +16,6 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from types import SimpleNamespace
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -25,6 +24,7 @@ from langgraph.types import Command, interrupt
 logger = logging.getLogger(__name__)
 
 AWAITING = "awaiting_approval"
+APPROVED = "approved"  # approved; waiting for the Zoho login or a retry
 DECISIONS = ("approve", "reject")
 MAX_ACTOR_LEN = 100
 
@@ -124,40 +124,58 @@ def _score_and_verdict(repo, run_id: str) -> tuple[float | None, str | None]:
     return score, verdict
 
 
-def default_push_crm(run_id: str, org_name: str, repo) -> dict:
-    from zoho_crm import push_lead_to_zoho
+def build_lead(repo, run_id: str, org_name: str):
+    """The CRM lead for a run, from its stored review, report and pipeline."""
+    from edge.crm import Lead, build_description
 
     score, verdict = _score_and_verdict(repo, run_id)
-    report = dict(repo.get_artifact(run_id, "report") or {})
+    report = repo.get_artifact(run_id, "report") or {}
     pipeline = repo.get_artifact(run_id, "pipeline") or {}
-    report.setdefault(
-        "reviewed_dimensions", (pipeline.get("scores") or {}).get("reviewed_dimensions", [])
+    dims = (pipeline.get("scores") or {}).get("reviewed_dimensions", [])
+    description = build_description(
+        org_name,
+        score,
+        verdict or "",
+        dims,
+        report.get("suitability_statement", ""),
+        report.get("positioning_note", ""),
     )
-    return push_lead_to_zoho(
-        org_name=org_name,
-        report=SimpleNamespace(**report),
-        score=score,
-        classification=verdict or "",
-        run_id=run_id,
-    )
+    return Lead(org_name, run_id, score, verdict or "", description)
+
+
+def _without_tokens(result: dict) -> dict:
+    """Defence in depth: no token-like key ever reaches the checkpoint or database."""
+    return {
+        k: v for k, v in (result or {}).items() if "token" not in k.lower() or k == "token_revoked"
+    }
 
 
 # ── workflow ────────────────────────────────────────────────────────────────
 class Workflow:
+    """analyse -> approval -> crm | rejected.
+
+    The `crm` step depends on the mode: with `crm_login` (EDGE_CRM_MODE=zoho) it waits
+    for the approver's Zoho login (a second interrupt), and a failed push waits again
+    so it can be retried; with `push_crm` (tests) it pushes at once; otherwise
+    (EDGE_CRM_MODE=off) it records that no push was made.
+    """
+
     def __init__(
         self,
         repo,
         checkpointer,
         analyse: Callable[..., Any] = default_analyse,
-        push_crm: Callable[..., dict] = default_push_crm,
+        push_crm: Callable[..., dict] | None = None,
+        crm_login: bool = False,
     ):
         self.repo = repo
         self._analyse = analyse
         self._push_crm = push_crm
+        self.crm_login = crm_login
         g = StateGraph(RunState)
         g.add_node("analyse", self._node_analyse)
         g.add_node("approval", self._node_approval)
-        g.add_node("crm_push", self._node_crm_push)
+        g.add_node("crm", self._node_crm)
         g.add_node("rejected", self._node_rejected)
         g.add_edge(START, "analyse")
         g.add_conditional_edges(
@@ -165,9 +183,14 @@ class Workflow:
         )
         g.add_conditional_edges(
             "approval",
-            lambda s: "crm_push" if s["decision"]["decision"] == "approve" else "rejected",
+            lambda s: "crm" if s["decision"]["decision"] == "approve" else "rejected",
         )
-        g.add_edge("crm_push", END)
+        g.add_conditional_edges(
+            "crm",
+            lambda s: (
+                "crm" if self.crm_login and (s.get("crm") or {}).get("status") != "success" else END
+            ),
+        )
         g.add_edge("rejected", END)
         self.graph = g.compile(checkpointer=checkpointer)
 
@@ -197,15 +220,53 @@ class Workflow:
         pipeline["crm"] = {**(pipeline.get("crm") or {}), **crm}
         self.repo.save_artifact(run_id, "pipeline", pipeline)
 
-    def _node_crm_push(self, state: RunState) -> dict:
+    def _wait_for_login(self, state: RunState) -> dict:
         run_id = state["run_id"]
-        try:
-            result = self._push_crm(run_id, state["org_name"], self.repo)
-        except Exception as e:
-            logger.exception("CRM push crashed for run %s", run_id)
-            result = {"status": "failed", "error": f"{type(e).__name__}: {e}"}
-        result = dict(result or {"status": "failed", "error": "No result from the CRM."})
+        previous = state.get("crm") or {}
+        if previous.get("status") == "failed":
+            status = "failed"
+            message = (
+                f"CRM push failed: {previous.get('error', 'unknown error')}. "
+                "Connect Zoho CRM again to retry."
+            )
+        else:
+            status = "awaiting_crm_login"
+            message = "Approved. Connect Zoho CRM (India) to push the lead."
+        self._set_crm_status(run_id, {"status": status, "ui_message": message})
+        self.repo.update_run(run_id, status=APPROVED, current_stage="awaiting_crm_login")
+        return interrupt({"run_id": run_id, "awaiting": "crm_login"})
+
+    def _node_crm(self, state: RunState) -> dict:
+        run_id = state["run_id"]
+        typed_actor = state["decision"].get("actor", "")
+        if self.crm_login:
+            result = self._wait_for_login(state)
+        elif self._push_crm is not None:
+            try:
+                result = self._push_crm(run_id, state["org_name"], self.repo)
+            except Exception as e:
+                logger.exception("CRM push crashed for run %s", run_id)
+                result = {"status": "failed", "error": f"{type(e).__name__}: {e}"}
+        else:
+            result = {"status": "off"}
+        result = _without_tokens(
+            dict(result or {"status": "failed", "error": "No result from the CRM."})
+        )
+
+        if result.get("status") == "off":
+            self._set_crm_status(
+                run_id,
+                {
+                    "status": "off",
+                    "ui_message": "Approved. CRM push is turned off (EDGE_CRM_MODE=off).",
+                },
+            )
+            self.repo.add_audit(run_id, "crm_skipped", typed_actor, {"reason": "crm_mode_off"})
+            self.repo.update_run(run_id, status="completed", current_stage="complete")
+            return {"status": "completed", "crm": result}
+
         ok = result.get("status") == "success"
+        approver = result.get("approver") or {}
         self.repo.save_artifact(run_id, "zoho", result)
         self._set_crm_status(
             run_id,
@@ -223,13 +284,20 @@ class Workflow:
         self.repo.add_audit(
             run_id,
             "crm_push",
-            state["decision"].get("actor", ""),
+            approver.get("email") or typed_actor,
             {
                 "status": result.get("status"),
                 "lead_id": result.get("zoho_lead_id"),
                 "error": result.get("error"),
+                # The Zoho account that logged in is the verified approver; the typed
+                # name on the decision is self-declared.
+                "zoho_user": approver or None,
+                "self_declared_actor": typed_actor,
+                "token_revoked": result.get("token_revoked"),
             },
         )
+        if self.crm_login and not ok:
+            return {"crm": result}  # back to the login wait: the push can be retried
         self.repo.update_run(run_id, status="completed", current_stage="complete")
         return {"status": "completed", "crm": result}
 
@@ -250,9 +318,28 @@ class Workflow:
         )
         return (self.repo.get_run(run_id) or {}).get("status", "failed")
 
+    def _next(self, run_id: str) -> tuple:
+        return tuple(self.graph.get_state(self._config(run_id)).next or ())
+
     def is_waiting(self, run_id: str) -> bool:
-        snapshot = self.graph.get_state(self._config(run_id))
-        return "approval" in (snapshot.next or ())
+        return "approval" in self._next(run_id)
+
+    def waiting_for_crm(self, run_id: str) -> bool:
+        run = self.repo.get_run(run_id) or {}
+        return run.get("status") == APPROVED and "crm" in self._next(run_id)
+
+    def complete_crm(self, run_id: str, result: dict) -> dict:
+        """Resume a run waiting for its Zoho login with the push result (no token)."""
+        if self.repo.get_run(run_id) is None:
+            raise RunNotFound("Run not found.")
+        if not self.waiting_for_crm(run_id):
+            raise DecisionConflict("This run is not waiting for a Zoho login.")
+        final = self.graph.invoke(Command(resume=_without_tokens(result)), self._config(run_id))
+        return {
+            "run_id": run_id,
+            "status": (self.repo.get_run(run_id) or {}).get("status"),
+            "crm": final.get("crm") or {},
+        }
 
     def decide(self, run_id: str, decision: str, actor: str, reason: str = "") -> dict:
         decision = (decision or "").strip().lower()
@@ -286,11 +373,14 @@ class Workflow:
         )
         payload = {"decision": decision, "actor": actor, "reason": reason}
         final = self.graph.invoke(Command(resume=payload), self._config(run_id))
+        crm = final.get("crm") or {}
+        if self.waiting_for_crm(run_id):
+            crm = {"status": "awaiting_crm_login"}
         return {
             "run_id": run_id,
             "decision": decision,
-            "status": final.get("status"),
-            "crm": final.get("crm") or {},
+            "status": (self.repo.get_run(run_id) or {}).get("status"),
+            "crm": crm,
         }
 
 
@@ -306,7 +396,13 @@ def get_workflow(repo=None, url: str | None = None) -> Workflow:
     with _lock:
         wf = _workflows.get(url)
     if wf is None:
-        wf = Workflow(repo or get_repository(url), make_checkpointer(url))
+        from edge.crm import crm_mode
+
+        wf = Workflow(
+            repo or get_repository(url),
+            make_checkpointer(url),
+            crm_login=crm_mode() == "zoho",
+        )
         with _lock:
             wf = _workflows.setdefault(url, wf)
     return wf

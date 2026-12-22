@@ -9,7 +9,7 @@ Skeptic) and Serper (one-time free credits). Run it by hand only; tests never ru
 Inputs default to the synthetic test documents in inputs/ (FlameX Foods is fictional;
 the Burger King text is unverified test content, not real company data). Keys are read
 from the environment / .env by the app itself and are never printed: the script prints
-only whether each key is set. The CRM push is forced to the mock adapter.
+only whether each key is set. The run stops at the approval step; the CRM is off.
 
 Prints, before the run: the LLM budget for the current quota day (with the next reset
 in local time; EDGE's own count) and the requests-per-minute limit. After the run: final
@@ -182,7 +182,9 @@ def execute_run(repo, run_id: str, runner) -> bool:
 def run(args) -> int:
     from dotenv import load_dotenv
 
-    os.environ["EDGE_CRM_MODE"] = "mock"  # set before .env loads; load_dotenv won't override
+    # The smoke run stops at the approval step; nothing is pushed to a CRM. CRM off also
+    # means no Zoho settings are needed. Set before .env loads (load_dotenv won't override).
+    os.environ["EDGE_CRM_MODE"] = "off"
     load_dotenv(ROOT / ".env")
 
     import config
@@ -195,7 +197,7 @@ def run(args) -> int:
     except config.ConfigError as e:
         print(f"not started: {e}")
         return 2
-    print(f"model: {model} | CRM: mock | principal: {args.principal} | client: {args.client}")
+    print(f"model: {model} | CRM: off | principal: {args.principal} | client: {args.client}")
 
     from edge import files as edge_files
     from edge.llm_budget import LlmBudget

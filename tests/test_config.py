@@ -128,7 +128,7 @@ def test_gemini_llm_is_built_without_sampling_settings(monkeypatch):
 
 
 REQUIRED_ENV = ("GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_EMBED_MODEL", "SERPER_API_KEY")
-ZOHO_ENV = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REFRESH_TOKEN")
+ZOHO_ENV = ("ZOHO_CLIENT_ID", "ZOHO_CLIENT_SECRET", "ZOHO_REDIRECT_URI")
 
 
 def _clear(monkeypatch):
@@ -173,7 +173,7 @@ def test_zoho_credentials_required_only_in_zoho_mode(monkeypatch):
     _clear(monkeypatch)
     for name in REQUIRED_ENV:
         monkeypatch.setenv(name, "x")
-    config.check_required()  # mock mode: Zoho not needed
+    config.check_required()  # off mode (default): Zoho not needed
     monkeypatch.setenv("EDGE_CRM_MODE", "zoho")
     with pytest.raises(config.ConfigError) as exc:
         config.check_required()

@@ -30,7 +30,7 @@ from edge.errors import public_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
 from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
 
-RESULT_STATUSES = ("awaiting_approval", "completed", "rejected")
+RESULT_STATUSES = ("awaiting_approval", "approved", "completed", "rejected")
 from error_handler import log_error  # noqa: E402
 
 logger = logging.getLogger("edge")
@@ -273,6 +273,7 @@ _EMPTY_STATUS = {
     "is_complete": False,
     "is_failed": False,
     "awaiting_approval": False,
+    "awaiting_crm_login": False,
     "decision": None,
     "audit": [],
     "pipeline_output": None,
@@ -310,6 +311,7 @@ def _status_payload(run: dict) -> dict:
         "is_complete": is_complete,
         "is_failed": is_failed,
         "awaiting_approval": run["status"] == "awaiting_approval",
+        "awaiting_crm_login": run["status"] == "approved",
         "decision": repo.get_decision(run_id),
         "audit": repo.list_audit(run_id),
         "pipeline_output": pipeline if is_complete else None,
@@ -356,7 +358,95 @@ def _decide(run_id: str, decision: str):
         return jsonify({"success": False, "error": str(e)}), 409
     except DecisionRefused as e:
         return jsonify({"success": False, "error": str(e)}), 400
+    if result["crm"].get("status") == "awaiting_crm_login":
+        from edge.crm import CrmConfigError
+
+        try:
+            result["crm"]["authorize_url"] = _crm_login_link(run_id)
+        except CrmConfigError as e:
+            logger.error("Zoho login unavailable: %s", e)
+            result["crm"]["error"] = "Zoho CRM is not configured on this server."
     return jsonify({"success": True, **result})
+
+
+# ── Zoho CRM login (India), one token per push ──────────────────────────────
+def _zoho_oauth():
+    from edge.crm import ZohoOAuth
+
+    return ZohoOAuth()
+
+
+def _crm_login_link(run_id: str) -> str:
+    """A Zoho login URL carrying a new single-use state (10 minutes)."""
+    oauth = _zoho_oauth()  # raises CrmConfigError before a state is created
+    return oauth.authorize_url(_repo().create_oauth_state(run_id))
+
+
+@app.route("/api/runs/<run_id>/crm/connect", methods=["POST"])
+def crm_connect(run_id):
+    """A fresh Zoho login link for an approved run (after expiry, cancel or failure)."""
+    from edge.crm import CrmConfigError
+
+    if not _repo().get_run(run_id):
+        return jsonify({"success": False, "error": "Run not found."}), 404
+    if not _workflow().waiting_for_crm(run_id):
+        return jsonify(
+            {"success": False, "error": "This run is not waiting for a Zoho login."}
+        ), 409
+    try:
+        url = _crm_login_link(run_id)
+    except CrmConfigError as e:
+        logger.error("Zoho login unavailable: %s", e)
+        return jsonify({"success": False, "error": "Zoho CRM is not configured."}), 503
+    return jsonify({"success": True, "run_id": run_id, "authorize_url": url})
+
+
+@app.route("/api/crm/zoho/callback", methods=["GET"])
+def zoho_callback():
+    """Zoho redirects here after login. The single-use state names the run; the code
+    is exchanged for one access token, the lead is pushed, and the token is revoked.
+    Redirects (relative, same origin) to the run page with the outcome."""
+    from flask import redirect
+
+    from edge.crm import CrmConfigError, CrmLoginRefused, push_with_code
+    from edge.graph import build_lead
+
+    repo = _repo()
+    run_id = repo.consume_oauth_state(request.args.get("state", ""))
+    if not run_id:
+        return redirect("/?crm=invalid_state")
+
+    def back(outcome: str):
+        return redirect(f"/runs/{run_id}?crm={outcome}")
+
+    def login_failed(reason: str):
+        repo.add_audit(run_id, "crm_login_failed", "", {"reason": reason})
+
+    wf = _workflow()
+    if not wf.waiting_for_crm(run_id):
+        return back("not_waiting")
+    if request.args.get("error"):
+        login_failed("cancelled")
+        return back("cancelled")
+    try:
+        oauth = _zoho_oauth()
+    except CrmConfigError as e:
+        logger.error("Zoho login unavailable: %s", e)
+        login_failed("not_configured")
+        return back("failed")
+    try:
+        oauth.check_data_centre(request.args.get("location"), request.args.get("accounts-server"))
+    except CrmLoginRefused:
+        login_failed("india_only")
+        return back("india_only")
+    code = request.args.get("code", "")
+    if not code or len(code) > 1000:
+        login_failed("missing_code")
+        return back("failed")
+    run = repo.get_run(run_id)
+    result = push_with_code(oauth, code, build_lead(repo, run_id, run["org_name"]))
+    wf.complete_crm(run_id, result)
+    return back("pushed" if result.get("status") == "success" else "failed")
 
 
 @app.route("/api/runs/<run_id>/approve", methods=["POST"])

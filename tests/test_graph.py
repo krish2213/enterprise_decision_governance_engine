@@ -140,3 +140,92 @@ def test_failed_crm_push_is_recorded_not_hidden(repo, db_url):
     assert repo.get_artifact(run_id, "pipeline")["crm"]["status"] == "failed"
     audit = repo.list_audit(run_id)
     assert audit[-1]["event"] == "crm_push" and audit[-1]["detail"]["status"] == "failed"
+
+
+# ── EDGE_CRM_MODE=zoho: approval waits for the approver's Zoho login ───────────
+def _login_workflow(repo, db_url, fakes):
+    return graph.Workflow(
+        repo, graph.make_checkpointer(db_url), analyse=fakes.analyse, crm_login=True
+    )
+
+
+PUSHED = {
+    "status": "success",
+    "zoho_lead_id": "Z-9",
+    "approver": {"email": "owner@example.com", "name": "Owner"},
+    "token_revoked": True,
+}
+
+
+def test_approve_waits_for_zoho_login_then_records_the_push(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    w = _login_workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "")
+    out = w.decide(run_id, "approve", "typed name", "fit")
+    assert out["crm"]["status"] == "awaiting_crm_login"
+    assert repo.get_run(run_id)["status"] == "approved"
+    assert repo.get_artifact(run_id, "pipeline")["crm"]["status"] == "awaiting_crm_login"
+    assert w.waiting_for_crm(run_id)
+
+    graph.reset_checkpointers()  # the login may finish after a restart
+    w = _login_workflow(repo, db_url, f)
+    done = w.complete_crm(run_id, PUSHED)
+    assert done["status"] == "completed" and done["crm"]["zoho_lead_id"] == "Z-9"
+    push = repo.list_audit(run_id)[-1]
+    assert push["event"] == "crm_push" and push["actor"] == "owner@example.com"
+    assert push["detail"]["zoho_user"]["email"] == "owner@example.com"
+    assert push["detail"]["self_declared_actor"] == "typed name"
+    assert push["detail"]["token_revoked"] is True
+    with pytest.raises(graph.DecisionConflict):
+        w.complete_crm(run_id, PUSHED)
+
+
+def test_failed_push_after_login_can_be_retried(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    w = _login_workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "")
+    w.decide(run_id, "approve", "owner", "")
+    w.complete_crm(run_id, {"status": "failed", "error": "Zoho said no"})
+    assert repo.get_run(run_id)["status"] == "approved" and w.waiting_for_crm(run_id)
+    crm = repo.get_artifact(run_id, "pipeline")["crm"]
+    assert crm["status"] == "failed" and "retry" in crm["ui_message"]
+    w.complete_crm(run_id, PUSHED)
+    assert repo.get_run(run_id)["status"] == "completed"
+    events = [a["event"] for a in repo.list_audit(run_id)]
+    assert events == ["approved", "crm_push", "crm_push"]
+
+
+def test_no_token_reaches_the_database_or_checkpoint(repo, db_url):
+    if not db_url.startswith("sqlite"):
+        pytest.skip("reads the SQLite file directly")
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    w = _login_workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "")
+    w.decide(run_id, "approve", "owner", "")
+    w.complete_crm(run_id, {**PUSHED, "access_token": "SECRET-TOKEN-123"})
+    graph.reset_checkpointers()
+    repo.engine.dispose()
+    path = db_url.replace("sqlite:///", "")
+    blob = b""
+    for suffix in ("", "-wal"):
+        try:
+            with open(path + suffix, "rb") as fh:
+                blob += fh.read()
+        except FileNotFoundError:
+            pass
+    assert b"SECRET-TOKEN-123" not in blob
+
+
+def test_crm_off_records_the_approval_without_a_push(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    w = graph.Workflow(repo, graph.make_checkpointer(db_url), analyse=f.analyse)
+    w.start(run_id, "Acme", "")
+    out = w.decide(run_id, "approve", "owner", "")
+    assert out["status"] == "completed" and out["crm"]["status"] == "off"
+    assert repo.get_artifact(run_id, "pipeline")["crm"]["status"] == "off"
+    assert repo.get_artifact(run_id, "zoho") is None
+    assert [a["event"] for a in repo.list_audit(run_id)] == ["approved", "crm_skipped"]
