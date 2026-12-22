@@ -56,7 +56,7 @@ Render's free service sleeps when idle, and the first request after that takes a
 - CORS allowlist, security headers and redacted logs stay on.
 
 ## 6. LLM and search quotas
-- **Gemini (checked in AI Studio 2026-12-21):** 500 requests per day and 15 per minute for `gemini-3.5-flash-lite` on this project. One complete run measured 19 calls (run 2d376f15), so about 25 runs a day at most; demos use 2–3. The quota day starts at midnight Pacific. A per-minute limiter keeps a run under 15 requests a minute.
+- **Gemini (checked in AI Studio 2026-12-21):** 500 requests per day and 15 per minute for `gemini-3.5-flash-lite` on this project. One complete run measured 19 calls (run 2d376f15), so about 25 runs a day at most; demos use 2–3. Phase E2 adds calls (estimate 22–25 per run, so about 20 runs a day); re-measure after E2 and update this line. The quota day starts at midnight Pacific. A per-minute limiter keeps a run under 15 requests a minute.
 - **Embeddings:** `gemini-embedding-001`, 768-dimension vectors, cached in the database and counted per run under their own provider (`gemini_embed`), separate from the Flash-Lite daily budget. Its free limits are not checked yet (`docs/BLOCKERS.md` B16).
 - **Serper:** about 9 searches per run when nothing is cached, so the 2,500 one-time credits last roughly 270 uncached runs.
 - Free-tier data use: synthetic or public documents only.
