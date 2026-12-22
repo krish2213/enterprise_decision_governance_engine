@@ -75,6 +75,15 @@ def test_resolve_errors_only_touches_that_run(repo):
     assert repo.list_errors(b)[0]["resolved"] is False
 
 
+def test_resolve_errors_keeps_the_named_stages_open(repo):
+    a = repo.create_run("A")
+    repo.add_error(a, {"stage": "llm", "agent": "g", "error_message": "retried"})
+    repo.add_error(a, {"stage": "search", "agent": "t", "error_message": "no key"})
+    assert repo.resolve_errors(a, keep_stages=("search",)) == 1
+    by_stage = {e["stage"]: e["resolved"] for e in repo.list_errors(a)}
+    assert by_stage == {"llm": True, "search": False}
+
+
 def test_claim_uploads_only_the_named_ones(repo):
     u1 = repo.create_upload("a.txt", "a.txt", "/x/a.txt", 3, "h1")
     u2 = repo.create_upload("b.txt", "b.txt", "/x/b.txt", 3, "h2")  # another visitor's
