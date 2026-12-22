@@ -50,7 +50,6 @@ The owner changed the direction from a replay-only demo to a **live, end-to-end 
 ## Phase E — Access code and public safety (`access-and-public-safety`)
 - [x] `EDGE_ACCESS_CODE` required to start runs, upload, set up the principal, approve, reject and connect Zoho (and for downloads and outreach). Deny by default (no code configured: read-only). Wrong-code attempts rate limited per IP; `EDGE_DAILY_RUN_CAP`; one live run at a time. Client IP behind proxies (`EDGE_TRUSTED_PROXIES`) to be confirmed in E1.
 - [x] Without the code: read-only browsing of real past runs (`GET /api/runs`, `GET /api/runs/{id}` with timeline, evidence excerpts around each quote, review, decision, audit and CRM result), redacted (no error contexts, no approver email, no full documents).
-- [ ] Data notice on the input form: public or synthetic documents only. Moved to Phase F (the form is rebuilt there; the current UI cannot start runs after Phase E because it does not send the access code).
 **Accept:** every protected route refuses without the code; read-only routes leak no keys or long document text beyond the quoted excerpts. Verified with tests (2026-12-22).
 
 ## Phase E1 — Deploy spike on Render (`deploy-spike`)
@@ -84,9 +83,8 @@ Moved forward from Phase G so the 512 MB and 0.1-CPU fit is known before the UI 
 **Accept:** the full flow works on `edge-business.vercel.app` with the backend asleep at the start.
 
 ## Phase H — Documentation
-- [ ] README: problem, Mermaid architecture, live URL, quickstart (`python -m edge.serve`, `npm run dev`), measured facts, limitations (free-tier sleep, 512 MB, quota, free-tier LLM data use, a quote existing in a source does not prove it supports the claim), link to the archived v1 tag.
+- [ ] README: problem, Mermaid architecture, live URL, quickstart (`python -m edge.serve`, `npm run dev`), measured facts, limitations (free-tier sleep, 512 MB, quota, a quote existing in a source does not prove it supports the claim), link to the archived v1 tag.
 - [ ] One page on users and value: who uses EDGE (a B2B sales or partnerships team), the manual work it replaces, and what it does not do. Measured times only.
-- [ ] Up-front notice: synthetic or public data only, because the Gemini free tier may use inputs to improve Google's products.
 - [ ] Competition write-up, once the owner supplies the rules and criteria.
 - [ ] Decision notes kept current; short demo script.
 

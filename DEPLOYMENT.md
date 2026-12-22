@@ -51,7 +51,6 @@ Render's free service sleeps when idle, and the first request after that takes a
 - **Without the code:** read-only browsing of real past runs. No hard-coded or invented results.
 - **CRM:** pushed only after a human approves, with a Zoho token obtained for that push and revoked straight after. No refresh token is stored.
 - **Uploads:** only with the code; PDF or TXT, size limit, per-run folder, deleted with the run's retention.
-- **Data:** public or synthetic documents only. On the free tier Google may use inputs and outputs to improve its products, and humans may review them. The form says so.
 - **Secrets** live only in each host's secret store: Gemini and Serper keys, Zoho client id and secret, access code, `DATABASE_URL`. Never in the repo, images or logs.
 - CORS allowlist, security headers and redacted logs stay on.
 
@@ -60,7 +59,6 @@ Render's free service sleeps when idle, and the first request after that takes a
 - **Project tier:** the development project "EDGE v2" is on the Free tier with no billing (checked 2026-12-22). The deployment's separate project must also stay without billing.
 - **Embeddings:** `gemini-embedding-001`, 768-dimension vectors, cached in the database and counted per run under their own provider (`gemini_embed`), separate from the Flash-Lite daily budget. Free of charge on the free tier (Google pricing page, 2026-12-22); its per-minute and per-day limits for this project are not recorded yet (`docs/BLOCKERS.md` B16).
 - **Serper:** about 9 searches per run when nothing is cached, so the 2,500 one-time credits last roughly 270 uncached runs.
-- Free-tier data use: synthetic or public documents only.
 
 ## 7. Storage and durability
 | Data | Store | Notes |

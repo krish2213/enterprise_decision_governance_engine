@@ -178,9 +178,8 @@ v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (
 - **Untrusted text:** web, news, uploaded and derived text is wrapped in `<untrusted_data>` delimiters, and every agent is told to treat it as data. This is a mitigation, not a guarantee; it has not been tested against real injection attempts.
 - **Access (Phase E):** every action that changes something needs the access code (`X-Edge-Access`), deny by default; wrong codes are rate limited per IP; at most `EDGE_DAILY_RUN_CAP` runs a day. Without the code, visitors can browse real past runs read-only, redacted, with short excerpts around each quoted claim instead of full documents.
 - **API safety:** CORS allowlist (`EDGE_CORS_ORIGINS`), upload type and size checks (PDFs are parsed with `pypdf` at upload, so an unreadable, encrypted or text-less PDF is rejected immediately) (`EDGE_MAX_UPLOAD_MB`, `EDGE_UPLOADS_ENABLED`), security headers, one run at a time, a time limit on every agent tool call (`EDGE_TOOL_TIMEOUT_SECONDS`, default 120; a timeout fails the run), `GET /healthz`, `GET /api/version`, JSON logs with request IDs and redaction of key-like values.
-- **Data sent to the LLM:** on the Gemini free tier Google may use inputs and outputs to improve its products. Use only synthetic or public data.
 
-**First release direction (redrafted 2026-12-21):** a live, end-to-end MVP: real runs on the deployed site behind an access code, a LangGraph workflow with an approval step, and a real Zoho CRM push (India) after approval, hosted free on Vercel + Render + Neon. There is no labelled evaluation, so this README makes no accuracy or agreement claims; it reports measured facts only. One complete live run so far (2d376f15). Known gaps: Zoho OAuth (Phase D), the access code (Phase E), the new UI (Phase F) and the deployment (Phase G) are not built yet; CrewAI is 1.11.0 rather than the target 1.15.x. Plan: `PLAN.md`; hosting: `DEPLOYMENT.md`; why: `docs/decisions/0005`–`0008`. API changes for the frontend are listed in `docs/api-changes.md`.
+**First release direction (redrafted 2026-12-21):** a live, end-to-end MVP: real runs on the deployed site behind an access code, a LangGraph workflow with an approval step, and a real Zoho CRM push (India) after approval, hosted free on Vercel + Render + Neon. There is no labelled evaluation, so this README makes no accuracy or agreement claims; it reports measured facts only. One complete live run so far (2d376f15). Known gaps: Zoho OAuth (Phase D), the access code (Phase E), the new UI (Phase F) and the deployment (Phase G) are not built yet; CrewAI is pinned at 1.11.0 (to be moved to the latest release that passes the tests, hard rule 4). Plan: `PLAN.md`; hosting: `DEPLOYMENT.md`; why: `docs/decisions/0005`–`0008`. API changes for the frontend are listed in `docs/api-changes.md`.
 
 ---
 
@@ -192,7 +191,7 @@ v2 is being rebuilt on `main`-derived branches; v1 is archived on tag `v1.0.0` (
 
 | Service | Used For | Where to Get | Notes |
 |---|---|---|---|
-| Google Gemini | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key (`GEMINI_API_KEY`) and a model name (`GEMINI_MODEL`; documented value `gemini-3.5-flash-lite`). Free-tier daily quotas reset at midnight Pacific time. Free-tier limits are per project. Send only synthetic or public data. |
+| Google Gemini | LLM inference — all 7 agents | [aistudio.google.com](https://aistudio.google.com/app/apikey) | One key (`GEMINI_API_KEY`) and a model name (`GEMINI_MODEL`; documented value `gemini-3.5-flash-lite`). Free-tier daily quotas reset at midnight Pacific time. Free-tier limits are per project. |
 | Serper API | Web search (news adapter planned) | [serper.dev](https://serper.dev/) | 2,500 one-time free credits |
 | Zoho CRM | Lead push (local only) | [Zoho Dev Console](https://www.zoho.com/crm/developer/docs/v7/oauth-overview.html) | OAuth 2.0 credentials required |
 

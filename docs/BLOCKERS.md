@@ -14,6 +14,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 ## B3 — CrewAI version
 - CLAUDE.md asks to pin one tested CrewAI 1.15.x. Installed and pinned: `crewai==1.11.0`, `crewai-tools==1.11.0`, `mcp==1.26.0` (below 2.0 as required).
 - Upgrading is not on the pre-approved list and cannot be tested offline. Default applied: keep 1.11.0. Owner: upgrade to a 1.15.x in an online session and run the suite plus one recorded run.
+- 2026-12-22: rule 4 changed (decision 0011): move to the latest CrewAI, `crewai-tools` and `mcp` releases that pass the suite and a live smoke run, with no 1.15.x or below-2.0 cap. Still open: the upgrade itself.
 
 ## B4 — `pypdf` missing
 - `rag/doc_loader.py` uses `PyPDFLoader`, which needs `pypdf`; it is not installed, so PDF uploads fail. TXT works.

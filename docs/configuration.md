@@ -2,11 +2,10 @@
 
 Every environment variable EDGE v2 reads. `.env.example` lists the variables you set yourself; this page also covers internal ones.
 
-**How values are loaded.** `api.py`, `main.py` and `mcp_server.py` load a `.env` file from the repo root with python-dotenv. Variables already set in the environment take precedence over `.env`. `scripts/smoke_live.py` forces `EDGE_CRM_MODE=off`.
+**How values are loaded.** `api.py` and `main.py` load a `.env` file from the repo root with python-dotenv. The MCP tool server does not: it gets its settings from the pipeline (`edge/tool_env.py`), as on Render. Variables already set in the environment take precedence over `.env`. `scripts/smoke_live.py` forces `EDGE_CRM_MODE=off`.
 
 **Rules.**
 - Never commit a real `.env`. Production secrets belong in the host's secret store.
-- Send only synthetic or public data to the LLM. On the Gemini free tier, Google may use inputs and outputs to improve its products.
 
 **Checks** (`tests/test_config.py`).
 - Every variable the code reads is listed on this page. The test scans all upper-snake-case strings in the app code; the few that are not environment variables are excluded in `tests/env_names.py`.

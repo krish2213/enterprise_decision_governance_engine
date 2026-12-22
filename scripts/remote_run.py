@@ -8,7 +8,7 @@
 
 The access code is asked for without echo and is never printed or stored. `run` makes LIVE Gemini and Serper calls on the server, counted against
 the deployment's quota and the daily run cap. The default documents are the synthetic
-test inputs in inputs/ (hard rule 11: public or synthetic data only).
+test inputs in inputs/.
 
 wake:         times GET /healthz until the server answers (the free instance sleeps).
 principal:    uploads the principal document unless the server already has one.
