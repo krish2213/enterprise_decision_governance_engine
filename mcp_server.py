@@ -3,7 +3,6 @@ import functools
 import os
 import sys
 
-from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
 from edge.repository import get_repository
@@ -13,7 +12,8 @@ from edge.sources import register_sources
 from error_handler import log_error
 from rag.doc_retriever import retrieve_client_context, retrieve_context
 
-load_dotenv()
+# Settings and keys come from the pipeline (edge/tool_env.py), never from .env:
+# loading .env here hid missing keys locally that were missing on Render.
 
 mcp = FastMCP("sales_agent")
 
