@@ -296,15 +296,25 @@ def main(argv=None) -> int:
     if args.command in ("principal", "run", "show"):
         code = getpass.getpass("Access code: ")
     http = Http(args.url, code)
-    if args.command == "wake":
-        return wake(http)
+    if args.command == "show" and not args.run_id:
+        p.error("show needs a run id")
+    # The free instance sleeps when idle: every command waits for it first.
+    awake = wake(http)
+    if awake != 0 or args.command == "wake":
+        return awake
+    try:
+        return _command(http, args)
+    except OSError as e:  # timeouts and dropped connections: no traceback
+        print(f"network error: {type(e).__name__}: {e}. The server may have restarted; retry.")
+        return 1
+
+
+def _command(http, args) -> int:
     if args.command == "principal":
         return principal(http, Path(args.principal_doc))
     if args.command == "proxy-check":
         return proxy_check(http)
     if args.command == "show":
-        if not args.run_id:
-            p.error("show needs a run id")
         return show(http, args.run_id)
     doc = None if args.no_client_doc else Path(args.client_doc)
     return run(http, args.org, args.principal, doc)

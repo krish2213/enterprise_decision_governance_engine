@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import remote_run  # noqa: E402
@@ -206,3 +208,37 @@ def test_show_prints_a_run(capsys):
 def test_show_unknown_run():
     http = FakeHttp([(404, {"error": "Run not found."})])
     assert remote_run.show(http, "nope") == 1
+
+
+def test_every_command_wakes_the_server_first(monkeypatch):
+    calls = []
+    monkeypatch.setattr(remote_run.getpass, "getpass", lambda prompt: "code-123456789")
+    monkeypatch.setattr(remote_run, "wake", lambda http: calls.append("wake") or 0)
+    monkeypatch.setattr(remote_run, "show", lambda http, rid: calls.append(("show", rid)) or 0)
+    assert remote_run.main(["--url", "https://x.invalid", "show", "r1"]) == 0
+    assert calls == ["wake", ("show", "r1")]
+
+
+def test_command_stops_when_the_server_does_not_wake(monkeypatch):
+    monkeypatch.setattr(remote_run.getpass, "getpass", lambda prompt: "code-123456789")
+    monkeypatch.setattr(remote_run, "wake", lambda http: 1)
+    monkeypatch.setattr(remote_run, "show", lambda http, rid: pytest.fail("must not run"))
+    assert remote_run.main(["--url", "https://x.invalid", "show", "r1"]) == 1
+
+
+def test_network_failure_is_a_short_message_not_a_traceback(monkeypatch, capsys):
+    monkeypatch.setattr(remote_run.getpass, "getpass", lambda prompt: "code-123456789")
+    monkeypatch.setattr(remote_run, "wake", lambda http: 0)
+
+    def boom(http, rid):
+        raise TimeoutError("The read operation timed out")
+
+    monkeypatch.setattr(remote_run, "show", boom)
+    assert remote_run.main(["--url", "https://x.invalid", "show", "r1"]) == 1
+    assert "network error: TimeoutError" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("result", [0, 1])
+def test_wake_command_returns_the_wake_result(monkeypatch, result):
+    monkeypatch.setattr(remote_run, "wake", lambda http: result)
+    assert remote_run.main(["--url", "https://x.invalid", "wake"]) == result
