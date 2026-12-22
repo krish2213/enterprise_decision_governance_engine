@@ -31,10 +31,10 @@ The owner changed the direction from a replay-only demo to a **live, end-to-end 
 **Accept:** tests pass on SQLite (345 passed, 2026-12-21) and on Postgres in CI; the backend starts with `python -m edge.serve`; memory floor recorded.
 
 ## Phase C — LangGraph workflow and approval (`phase-5b-langgraph`)
-- [ ] Spike: one CrewAI crew as a LangGraph node, checkpointed, interrupted and resumed.
-- [ ] Graph: collect → score → debate → arbiter → report and outreach → approval interrupt → CRM push. All 7 agents kept. Checkpoints in the same database, keyed by `run_id`.
-- [ ] No automatic CRM push: runs end in `awaiting_approval`.
-- [ ] `POST /api/runs/{id}/approve` and `/reject` record who, when, reason, score and verdict; `decisions` and `audit_log` tables.
+- [x] Spike: one CrewAI crew as a LangGraph node, checkpointed, interrupted and resumed (tests with fakes; no live run through the graph yet).
+- [x] Graph (`edge/graph.py`): analyse → approval interrupt → CRM push (or rejected). All 7 agents kept, inside one `analyse` node (decision 0008, update 2026-12-22). Checkpoints in the same database, keyed by `run_id`. Postgres checkpointer runs only in CI so far.
+- [x] No automatic CRM push: runs end in `awaiting_approval`.
+- [x] `POST /api/runs/{id}/approve` and `/reject` record who, when, reason, score and verdict; `decisions` and `audit_log` tables (migration 0006). Not yet behind the access code (Phase E).
 **Accept:** a run pauses for approval, survives a backend restart and resumes; reject ends it; every decision is in the audit log.
 
 ## Phase D — Zoho CRM via OAuth, India (`zoho-oauth-india`)
