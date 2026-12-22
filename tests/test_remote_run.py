@@ -109,7 +109,12 @@ def test_run_reports_refusal():
 
 
 def test_failed_run_exits_1():
-    http = FakeHttp([(200, {"run_id": "r1"}), (200, {"status": "failed", "error_message": "x"})])
+    http = FakeHttp(
+        [
+            (200, {"run_id": "r1"}),
+            (200, {"status": "failed", "error_message": "x", "resources": {"limit_mb": 512}}),
+        ]
+    )
     assert remote_run.run(http, "Acme", "P", None, sleep=lambda s: None) == 1
 
 
@@ -130,3 +135,70 @@ def test_report_never_contains_the_access_code():
     lines = remote_run.report({"run_id": "r", "status": "completed"}, 1.0)
     assert all("secret-code" not in line for line in lines)
     assert http.code == "secret-code-12345"
+
+
+SCORING = {
+    "score": 0.933,
+    "status": "insufficient_evidence",
+    "coverage": 0.4,
+    "min_coverage": 0.6,
+    "required_dimensions": ["target_priority_demands"],
+    "dimensions": {
+        "target_priority_demands": {
+            "status": "insufficient_evidence",
+            "value": None,
+            "weight": 0.4,
+            "reason": "no verified client claim",
+        },
+        "target_size_fit": {"status": "scored", "value": 0.9, "weight": 0.2},
+    },
+}
+
+
+def test_report_explains_the_scoring_review_and_open_errors():
+    view = {
+        "run_id": "r",
+        "status": "awaiting_approval",
+        "scoring": SCORING,
+        "review": {"review_status": "skipped", "adjustment_reason": "Review skipped: x"},
+        "errors": [
+            {
+                "stage": "search",
+                "agent": "fetch_target_client_info",
+                "error_type": "SearchConfigError",
+                "error_message": "SERPER_API_KEY is not set.",
+            }
+        ],
+    }
+    text = "\n".join(remote_run.report(view, 10.0))
+    assert "coverage 0.4 (needs 0.6 and target_priority_demands)" in text
+    assert "no verified client claim" in text and "value 0.9" in text
+    assert "review:        skipped: Review skipped: x" in text
+    assert "open error:    search/fetch_target_client_info: SearchConfigError" in text
+
+
+def test_run_waits_for_the_memory_snapshot():
+    done = {"run_id": "r1", "status": "awaiting_approval"}
+    http = FakeHttp(
+        [
+            (200, {"run_id": "r1"}),
+            (200, done),
+            (200, done),
+            (200, {**done, "resources": {"container_peak_mb": 470.0}}),
+        ]
+    )
+    clock = Clock()
+    assert remote_run.run(http, "A", "P", None, clock=clock, sleep=clock.sleep) == 0
+    assert len(http.sent) == 4
+
+
+def test_show_prints_a_run(capsys):
+    http = FakeHttp([(200, {"run_id": "r9", "status": "awaiting_approval", "scoring": SCORING})])
+    assert remote_run.show(http, "r9") == 0
+    out = capsys.readouterr().out
+    assert "r9" in out and "wall time:     n/a" in out
+
+
+def test_show_unknown_run():
+    http = FakeHttp([(404, {"error": "Run not found."})])
+    assert remote_run.show(http, "nope") == 1

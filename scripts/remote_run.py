@@ -3,6 +3,7 @@
     python scripts/remote_run.py --url https://edge-api-xxxx.onrender.com wake
     python scripts/remote_run.py --url ... principal          # index the principal doc
     python scripts/remote_run.py --url ... run                # one full analysis
+    python scripts/remote_run.py --url ... show RUN_ID        # print a run again
     python scripts/remote_run.py --url ... proxy-check        # client-IP check (see below)
 
 The access code is asked for without echo and is never printed or stored. `run` makes LIVE Gemini and Serper calls on the server, counted against
@@ -13,6 +14,8 @@ wake:         times GET /healthz until the server answers (the free instance sle
 principal:    uploads the principal document unless the server already has one.
 run:          uploads the client document, starts a run, polls until it stops, then
               prints duration, LLM calls per stage, Serper credits, claims and memory.
+show RUN_ID:  prints a finished run again (scoring per dimension, review, open errors,
+              memory), unredacted with the access code.
 proxy-check:  sends wrong codes, each with a different made-up X-Forwarded-For, and
               reports whether the limiter still blocks this machine. Blocks your IP for
               EDGE_ACCESS_WINDOW_SECONDS (15 minutes by default) when it works.
@@ -116,7 +119,9 @@ def report(run: dict, seconds: float) -> list[str]:
         f"run_id:        {run.get('run_id')}",
         f"status:        {run.get('status')}"
         + (f" ({run.get('error_message')})" if run.get("error_message") else ""),
-        f"wall time:     {seconds:.0f} s (from start request to final status)",
+        f"wall time:     {seconds:.0f} s (from start request to final status)"
+        if seconds == seconds
+        else "wall time:     n/a (show)",
         f"Gemini calls:  {gemini.get('calls', 0)} ({gemini.get('cache_hits', 0)} cache hits)",
         f"  per node:    {_stage_line(gemini.get('by_node', {}))}",
     ]
@@ -129,6 +134,11 @@ def report(run: dict, seconds: float) -> list[str]:
             f"score:         base {review.get('base_score')} -> reviewed "
             f"{review.get('reviewed_score')} ({review.get('classification')})"
         )
+    if review.get("review_status"):
+        out.append(
+            f"review:        {review.get('review_status')}: {review.get('adjustment_reason') or ''}"
+        )
+    out += _scoring_lines(run.get("scoring"))
     summary = (run.get("evidence") or {}).get("summary") or {}
     if summary.get("total") is not None:
         out.append(
@@ -153,8 +163,52 @@ def report(run: dict, seconds: float) -> list[str]:
         )
     )
     for e in run.get("errors") or []:
-        out.append(f"error:         {e.get('stage') or e.get('agent')}: {e.get('message')}")
+        out.append(
+            f"open error:    {e.get('stage')}/{e.get('agent')}: {e.get('error_type')}: "
+            f"{e.get('error_message')}"
+        )
     return out
+
+
+def _scoring_lines(scoring: dict | None) -> list[str]:
+    if not scoring:
+        return ["scoring:       not recorded"]
+    out = [
+        f"scoring:       {scoring.get('status')}, score {scoring.get('score')} over the "
+        f"evidenced dimensions; coverage {scoring.get('coverage')} "
+        f"(needs {scoring.get('min_coverage')} and {', '.join(scoring.get('required_dimensions') or [])})"
+    ]
+    for dim, d in (scoring.get("dimensions") or {}).items():
+        why = d.get("reason") or d.get("error") or ""
+        out.append(
+            f"  {dim:<32} {d.get('status'):<22} value {d.get('value')} "
+            f"weight {d.get('weight')}" + (f" ({why})" if why else "")
+        )
+    return out
+
+
+def _wait_for_memory(http, run_id, view, sleep, tries=6):
+    """The memory snapshot is saved just after the status changes: wait for it."""
+    for _ in range(tries):
+        if view.get("resources"):
+            return view
+        sleep(5)
+        try:
+            status, newer = http.request("GET", f"/api/runs/{run_id}")
+        except OSError:
+            continue
+        if status == 200:
+            view = newer
+    return view
+
+
+def show(http, run_id: str) -> int:
+    status, view = http.request("GET", f"/api/runs/{run_id}")
+    if status != 200:
+        print(f"HTTP {status} {view.get('error')}")
+        return 1
+    print("\n".join(report(view, float("nan"))))
+    return 0
 
 
 def run(http, org, principal_name, client_doc, clock=time.monotonic, sleep=time.sleep) -> int:
@@ -189,7 +243,9 @@ def run(http, org, principal_name, client_doc, clock=time.monotonic, sleep=time.
             print(f"  {clock() - start:4.0f} s: {now[0]} / {now[1] or '-'}")
             last = now
         if view.get("status") in DONE:
-            print("\n".join(report(view, clock() - start)))
+            seconds = clock() - start
+            view = _wait_for_memory(http, run_id, view, sleep)
+            print("\n".join(report(view, seconds)))
             return 0 if view["status"] != "failed" else 1
 
 
@@ -221,7 +277,8 @@ def proxy_check(http, attempts: int = 6) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--url", required=True, help="backend base URL, e.g. the onrender.com one")
-    p.add_argument("command", choices=["wake", "principal", "run", "proxy-check"])
+    p.add_argument("command", choices=["wake", "principal", "run", "show", "proxy-check"])
+    p.add_argument("run_id", nargs="?", help="for show: the run to print")
     p.add_argument("--org", default="Burger King")
     p.add_argument("--principal", default="FlameX Foods")
     p.add_argument("--principal-doc", default=str(ROOT / "inputs" / "flamexfoods_doc.txt"))
@@ -230,7 +287,7 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     code = None
-    if args.command in ("principal", "run"):
+    if args.command in ("principal", "run", "show"):
         code = getpass.getpass("Access code: ")
     http = Http(args.url, code)
     if args.command == "wake":
@@ -239,6 +296,10 @@ def main(argv=None) -> int:
         return principal(http, Path(args.principal_doc))
     if args.command == "proxy-check":
         return proxy_check(http)
+    if args.command == "show":
+        if not args.run_id:
+            p.error("show needs a run id")
+        return show(http, args.run_id)
     doc = None if args.no_client_doc else Path(args.client_doc)
     return run(http, args.org, args.principal, doc)
 
