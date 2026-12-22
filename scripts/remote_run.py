@@ -5,8 +5,7 @@
     python scripts/remote_run.py --url ... run                # one full analysis
     python scripts/remote_run.py --url ... proxy-check        # client-IP check (see below)
 
-The access code is asked for without echo (or read from EDGE_REMOTE_ACCESS_CODE) and is
-never printed. `run` makes LIVE Gemini and Serper calls on the server, counted against
+The access code is asked for without echo and is never printed or stored. `run` makes LIVE Gemini and Serper calls on the server, counted against
 the deployment's quota and the daily run cap. The default documents are the synthetic
 test inputs in inputs/ (hard rule 11: public or synthetic data only).
 
@@ -24,7 +23,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
-import os
 import sys
 import time
 import urllib.error
@@ -233,7 +231,7 @@ def main(argv=None) -> int:
 
     code = None
     if args.command in ("principal", "run"):
-        code = os.getenv("EDGE_REMOTE_ACCESS_CODE") or getpass.getpass("Access code: ")
+        code = getpass.getpass("Access code: ")
     http = Http(args.url, code)
     if args.command == "wake":
         return wake(http)
