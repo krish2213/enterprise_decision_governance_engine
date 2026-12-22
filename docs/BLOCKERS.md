@@ -33,9 +33,10 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Note: the CRM push still runs automatically at the end of a run; the approval step (`awaiting_approval`, approve/reject) is Phase 5.
 - Update 2026-12-21: the design changes in Phase D (decision 0006): per-push OAuth on `accounts.zoho.in`, no stored refresh token, score and verdict in the Description, `EDGE_*` custom fields only if they exist. The open checks move to B16.
 
-## B7 — Serper news endpoint and credit cost
+## B7 — Serper news endpoint and credit cost — MOSTLY RESOLVED 2026-12-22
 - Could not read Serper's docs offline. Assumed `POST https://google.serper.dev/news` with `{"q", "num"}` returning a `news` list (title, snippet, date, source), and 1 credit per request. Marked `# VERIFY endpoint` in `edge/search.py`.
 - Default applied: adapter coded behind `SearchClient`, tested with fakes only. Owner: confirm the endpoint, response shape and credit cost, then do one live call and compare.
+- 2026-12-22: Serper's playground (owner) shows the news request as `POST google.serper.dev/news`, JSON body with `q`, header `X-API-KEY`: matches the adapter. The `news` response key with `title`, `snippet`, `date` and `source` was parsed in live run 2d376f15 (21 news sources stored). A web search shows 1 credit in the playground. Still open: the credit cost of a news query (assumed 1). The 2d376f15 searches were served from EDGE's cache (0 credits logged), so no live credit count exists yet.
 
 ## B8 — Gemini quota numbers and CrewAI call path
 - Gemini free-tier limits are per project and not published exactly. Default applied: `EDGE_LLM_DAILY_LIMIT=20` (lowest figure in CLAUDE.md). Owner: check the real limits for the chosen Flash-Lite model in AI Studio, set the env value, and record the date. Also confirm when the daily quota resets (resolved: see B11).
