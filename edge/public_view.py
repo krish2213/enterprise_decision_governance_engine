@@ -61,6 +61,39 @@ def evidence(repo, run_id: str) -> dict:
     }
 
 
+def scoring(repo, run_id: str) -> dict | None:
+    """The score's breakdown per dimension, and the rule behind the overall status.
+    None before scoring. Claims are left out: `evidence` serves them with excerpts."""
+    from edge.scoring import MIN_COVERAGE, REQUIRED_DIMENSIONS
+
+    data = repo.get_artifact(run_id, "scoring")
+    if not data:
+        return None
+    dims = {}
+    for dim, entry in (data.get("reasoning_breakdown") or {}).items():
+        dims[dim] = {
+            "status": entry.get("status"),
+            "value": entry.get("cosine_similarity"),
+            "weight": entry.get("weight"),
+        }
+        for key in ("reason", "error"):
+            if entry.get(key):
+                dims[dim][key] = entry[key]
+    return {
+        "score": data.get("score"),
+        "partial_score": data.get("partial_score"),
+        "scored_dimensions": data.get("scored_dimensions"),
+        "total_dimensions": data.get("total_dimensions"),
+        "status": data.get("status"),
+        "coverage": data.get("coverage"),
+        "min_coverage": MIN_COVERAGE,
+        "required_dimensions": list(REQUIRED_DIMENSIONS),
+        "insufficient_dimensions": data.get("insufficient_dimensions") or [],
+        "failed_dimensions": data.get("failed_dimensions") or [],
+        "dimensions": dims,
+    }
+
+
 def redact_status(payload: dict) -> dict:
     """A status payload as visitors see it."""
     out = dict(payload)

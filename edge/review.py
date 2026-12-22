@@ -359,6 +359,7 @@ def review(
             "skipped",
             "Review skipped: the score is insufficient_evidence, so there is nothing to "
             "review. Gather more evidence first.",
+            reviewed_score=None,
             classification=_classify(base, status or INSUFFICIENT, threshold),
             **common,
         )

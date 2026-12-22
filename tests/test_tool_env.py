@@ -42,3 +42,41 @@ def test_main_uses_it_for_the_tool_server():
 
     src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding="utf-8")
     assert "tool_server_env(" in src
+
+
+def test_tool_server_does_not_load_dotenv_itself():
+    """Loading .env in the tool server hid the missing keys locally. It must get
+    everything from the pipeline, as it does on Render."""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parent.parent / "mcp_server.py").read_text(encoding="utf-8")
+    assert "load_dotenv" not in src
+
+
+def test_keys_survive_mcps_cleaned_environment_in_a_real_subprocess(tmp_path, monkeypatch):
+    """Build the environment the way mcp's stdio client does and start a real process
+    with it, in a folder without a .env file."""
+    import json
+    import subprocess
+    import sys
+
+    from mcp.client.stdio import get_default_environment
+
+    monkeypatch.setenv("SERPER_API_KEY", "fake-serper")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini")
+    monkeypatch.setenv("ZOHO_CLIENT_SECRET", "fake-zoho")
+    env = {**get_default_environment(), **tool_server_env("run-x", "sqlite:///x.db")}
+    names = ["SERPER_API_KEY", "GEMINI_API_KEY", "ZOHO_CLIENT_SECRET", "EDGE_RUN_ID"]
+    code = f"import json, os; print(json.dumps({{n: os.getenv(n) for n in {names!r}}}))"
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        env=env,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    seen = json.loads(out.stdout)
+    assert seen["SERPER_API_KEY"] == "fake-serper" and seen["GEMINI_API_KEY"] == "fake-gemini"
+    assert seen["EDGE_RUN_ID"] == "run-x" and seen["ZOHO_CLIENT_SECRET"] is None

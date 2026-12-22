@@ -47,8 +47,9 @@ class CompatibilityResult(BaseModel):
 class FinalCompatibilityReport(BaseModel):
     principal_company_summary: str
     target_client_summary: str
-    initial_score: float
-    reviewed_score: float
+    # None when the run is insufficient_evidence (no score, no review).
+    initial_score: Optional[float] = None
+    reviewed_score: Optional[float] = None
     reviewed_classification: str
     reviewed_dimensions: list[str]
     suitability_statement: str
