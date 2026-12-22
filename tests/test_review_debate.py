@@ -240,6 +240,15 @@ def test_insufficient_score_is_skipped_without_calls():
     assert r.classification == "insufficient_evidence"
 
 
+def test_skipped_review_has_no_reviewed_score():
+    """A skipped review must not repeat the base score as if it had been reviewed
+    (E1 run 8293f485 showed base 0.933 -> reviewed 0.933)."""
+    score = {"score": 0.933, "partial_score": 0.933, "status": "insufficient_evidence"}
+    r = review({}, {}, score, [], ask=FakeAsk([], []))
+    assert r.review_status == "skipped" and r.reviewed_score is None
+    assert r.classification == "insufficient_evidence"
+
+
 def test_failed_scoring_is_a_failed_review():
     r = review({}, {}, {"score": None, "status": "failed"}, [], ask=FakeAsk([], []))
     assert r.review_status == "failed" and r.classification == "review_failed"

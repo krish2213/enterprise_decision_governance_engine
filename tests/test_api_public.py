@@ -161,7 +161,10 @@ def test_run_view_has_the_scoring_breakdown(client, repo):
         run_id,
         "scoring",
         {
-            "score": 0.933,
+            "score": None,
+            "partial_score": 0.933,
+            "scored_dimensions": 2,
+            "total_dimensions": 6,
             "status": "insufficient_evidence",
             "coverage": 0.4,
             "insufficient_dimensions": ["target_priority_demands"],
@@ -186,7 +189,8 @@ def test_run_view_has_the_scoring_breakdown(client, repo):
     )
     s = client.get(f"/api/runs/{run_id}").get_json()["scoring"]
     assert s["status"] == "insufficient_evidence" and s["coverage"] == 0.4
-    assert s["score"] == 0.933 and s["min_coverage"] == 0.6
+    assert s["score"] is None and s["partial_score"] == 0.933 and s["min_coverage"] == 0.6
+    assert s["scored_dimensions"] == 2 and s["total_dimensions"] == 6
     assert s["required_dimensions"] == ["target_priority_demands"]
     demand = s["dimensions"]["target_priority_demands"]
     assert demand == {

@@ -81,6 +81,9 @@ def scoring(repo, run_id: str) -> dict | None:
                 dims[dim][key] = entry[key]
     return {
         "score": data.get("score"),
+        "partial_score": data.get("partial_score"),
+        "scored_dimensions": data.get("scored_dimensions"),
+        "total_dimensions": data.get("total_dimensions"),
         "status": data.get("status"),
         "coverage": data.get("coverage"),
         "min_coverage": MIN_COVERAGE,

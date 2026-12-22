@@ -3,7 +3,8 @@
 A dimension with no usable evidence is `insufficient_evidence`; it is excluded from
 the weighted mean (never replaced by a placeholder value). The overall result is
 `insufficient_evidence` when the demand-fit dimension is missing or when the
-evidenced weight (coverage) is below MIN_COVERAGE.
+evidenced weight (coverage) is below MIN_COVERAGE; it then has no `score`, only a
+`partial_score` (the mean over the evidenced dimensions), never a verdict.
 """
 
 from __future__ import annotations
@@ -76,9 +77,12 @@ def combine_dimensions(
             "weight": w,
             "weighted_score": round(sim * w, 4),
         }
-    score = round(weighted_sum / coverage, 3) if coverage > 0 else None
+    mean = round(weighted_sum / coverage, 3) if coverage > 0 else None
     missing_required = any(breakdown[d]["status"] != SCORED for d in REQUIRED_DIMENSIONS)
     status = INSUFFICIENT if (missing_required or coverage < min_coverage) else SCORED
+    # An insufficient result has no headline score: the mean over a few dimensions
+    # would read like a verdict. It is kept as partial_score, with its coverage.
+    score = mean if status == SCORED else None
     proceed = bool(status == SCORED and score is not None and score >= threshold)
     if status == INSUFFICIENT:
         note = "Insufficient evidence — not enough scored dimensions to decide"
@@ -86,6 +90,9 @@ def combine_dimensions(
         note = "Proceed" if proceed else "Do not proceed"
     return {
         "score": score,
+        "partial_score": None if status == SCORED else mean,
+        "scored_dimensions": sum(1 for b in breakdown.values() if b["status"] == SCORED),
+        "total_dimensions": len(weights),
         "proceed": proceed,
         "status": status,
         "coverage": round(coverage, 3),

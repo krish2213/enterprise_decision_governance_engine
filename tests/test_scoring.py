@@ -82,3 +82,36 @@ def test_failed_dimension_is_reported_as_failed():
 
 def test_proceed_is_plain_bool():
     assert type(combine_dimensions(full(0.9))["proceed"]) is bool
+
+
+def test_insufficient_result_has_no_headline_score_only_a_labelled_partial():
+    """E1 run 8293f485: 0.933 over a few dimensions read like a verdict. When the
+    result is insufficient, `score` is None; the partial mean is kept under its own
+    name with how many dimensions it covers."""
+    sims = {d: None for d in WEIGHTS}
+    sims["target_size_fit"] = 0.9
+    sims["target_risk_profile"] = 1.0
+    r = combine_dimensions(sims)
+    assert r["status"] == INSUFFICIENT and r["score"] is None
+    assert r["partial_score"] == pytest.approx(0.933, abs=1e-3)
+    assert r["scored_dimensions"] == 2 and r["total_dimensions"] == len(WEIGHTS)
+
+
+def test_scored_result_has_no_partial_score():
+    r = combine_dimensions(full(0.8))
+    assert r["score"] == pytest.approx(0.8) and r["partial_score"] is None
+    assert r["scored_dimensions"] == len(WEIGHTS)
+
+
+def test_final_report_accepts_an_insufficient_run_without_scores():
+    from model_schemas import FinalCompatibilityReport
+
+    fields = {k: "x" for k in FinalCompatibilityReport.model_fields}
+    fields.update(
+        initial_score=None,
+        reviewed_score=None,
+        reviewed_dimensions=[],
+        reasoning_breakdown={},
+    )
+    r = FinalCompatibilityReport(**fields)
+    assert r.initial_score is None and r.reviewed_score is None
