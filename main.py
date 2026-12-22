@@ -23,6 +23,7 @@ from edge.repository import get_repository
 from edge.review_tool import CompatibilityDebateEngine
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
 from edge.scoring import reconcile, score_contexts, typed_profiles
+from edge.tool_env import tool_server_env
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
 from error_handler import (
@@ -525,11 +526,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
     try:
         # Per-run settings for the tool subprocess: errors, usage and client-document
-        # retrieval are scoped to this run.
-        mcp_env = {"EDGE_RUN_ID": run_id, "DATABASE_URL": database_url()}
-        for key in ("EDGE_DATA_DIR",):
-            if os.getenv(key):
-                mcp_env[key] = os.environ[key]
+        # retrieval are scoped to this run; keys and settings are passed explicitly
+        # because the subprocess starts with a cleaned environment.
+        mcp_env = tool_server_env(run_id, database_url())
         server_params = StdioServerParameters(
             command=sys.executable, args=[os.path.join(BASE_DIR, "mcp_server.py")], env=mcp_env
         )
