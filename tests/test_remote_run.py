@@ -242,3 +242,51 @@ def test_network_failure_is_a_short_message_not_a_traceback(monkeypatch, capsys)
 def test_wake_command_returns_the_wake_result(monkeypatch, result):
     monkeypatch.setattr(remote_run, "wake", lambda http: result)
     assert remote_run.main(["--url", "https://x.invalid", "wake"]) == result
+
+
+def test_report_breaks_claims_down_for_diagnosis():
+    claim = {
+        "dimension": "target_priority_demands",
+        "side": "principal",
+        "source_id": "principal_doc:1",
+    }
+    dropped = {
+        "dimension": "target_priority_demands",
+        "side": "client",
+        "source_id": "client_doc:9",
+        "reason": "quote_not_in_source",
+        "statement": "The client wants faster drive-thru service " + "x" * 300,
+        "quote": "q" * 300,
+    }
+    view = {
+        "run_id": "r",
+        "status": "awaiting_approval",
+        "evidence": {
+            "summary": {"total": 2, "verified": 1, "dropped": 1},
+            "sources_by_kind": {"client_doc": 3, "principal_doc": 4, "web": 5},
+            "verified": [claim],
+            "dropped": [dropped],
+        },
+    }
+    text = "\n".join(remote_run.report(view, 1.0))
+    assert "sources:       client_doc 3, principal_doc 4, web 5" in text
+    assert "  target_priority_demands/principal  verified 1, dropped 0" in text
+    assert "  target_priority_demands/client     verified 0, dropped 1" in text
+    assert "dropped:       target_priority_demands/client client_doc:9 quote_not_in_source" in text
+    assert "The client wants faster drive-thru service" in text
+    assert "q" * 81 not in text and "x" * 121 not in text  # no long document text
+
+
+def test_report_says_when_no_claim_was_written_for_a_side():
+    view = {
+        "run_id": "r",
+        "status": "awaiting_approval",
+        "evidence": {
+            "summary": {"total": 1, "verified": 1, "dropped": 0},
+            "sources_by_kind": {"client_doc": 2},
+            "verified": [{"dimension": "target_priority_demands", "side": "principal"}],
+            "dropped": [],
+        },
+    }
+    text = "\n".join(remote_run.report(view, 1.0))
+    assert "  target_priority_demands/client     none written" in text

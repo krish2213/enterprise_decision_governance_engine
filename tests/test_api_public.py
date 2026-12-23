@@ -139,6 +139,15 @@ def test_public_run_view_is_redacted_and_has_evidence_excerpts(client, repo):
     assert body["review"]["reviewed_score"] == 0.76
 
 
+def test_run_view_counts_sources_by_kind_without_their_text(client, repo):
+    run_id = _finished_run(repo)
+    repo.add_source(run_id, "web:1", "web", "secret web text")
+    repo.add_source(run_id, "web:2", "web", "more web text")
+    ev = client.get(f"/api/runs/{run_id}").get_json()["evidence"]
+    assert ev["sources_by_kind"] == {"client_doc": 1, "web": 2}
+    assert "secret web text" not in str(ev)
+
+
 def test_owner_view_with_the_code_is_not_redacted(client, repo):
     run_id = _finished_run(repo)
     body = client.get(f"/api/runs/{run_id}", headers=H).get_json()

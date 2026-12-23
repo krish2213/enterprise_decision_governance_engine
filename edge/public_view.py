@@ -8,6 +8,7 @@ enough to highlight the exact quote.
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 EXCERPT_CHARS = 200  # context kept on each side of a quote
 VERIFIED_APPROVER = "Zoho user (verified)"
@@ -41,7 +42,8 @@ def excerpt(source_text: str | None, quote: str) -> dict | None:
 
 
 def evidence(repo, run_id: str) -> dict:
-    """Verified and dropped claims, each with an excerpt of its source."""
+    """Verified and dropped claims, each with an excerpt of its source, and how many
+    sources of each kind the run stored (counts only, no text)."""
     scoring = repo.get_artifact(run_id, "scoring") or {}
     ev = scoring.get("evidence") or {}
     sources = repo.list_sources(run_id)
@@ -55,6 +57,7 @@ def evidence(repo, run_id: str) -> dict:
 
     return {
         "summary": {k: ev.get(k) for k in ("total", "verified", "dropped", "failure_rate")},
+        "sources_by_kind": dict(sorted(Counter(sid.split(":", 1)[0] for sid in sources).items())),
         "note": ev.get("note"),
         "verified": [with_excerpt(c) for c in ev.get("verified_claims") or []],
         "dropped": [with_excerpt(c) for c in ev.get("dropped_claims") or []],

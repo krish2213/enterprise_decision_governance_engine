@@ -145,6 +145,7 @@ def report(run: dict, seconds: float) -> list[str]:
             f"claims:        {summary.get('verified')} verified, {summary.get('dropped')} "
             f"failed verification (of {summary.get('total')})"
         )
+    out += _claim_lines(run.get("evidence") or {})
     mem = run.get("resources") or {}
     out.append(
         "memory (MB):   container peak {container_peak_mb}, now {container_current_mb}; "
@@ -166,6 +167,33 @@ def report(run: dict, seconds: float) -> list[str]:
         out.append(
             f"open error:    {e.get('stage')}/{e.get('agent')}: {e.get('error_type')}: "
             f"{e.get('error_message')}"
+        )
+    return out
+
+
+def _claim_lines(evidence: dict) -> list[str]:
+    """Which sources the run stored, and per dimension and side the claims verified and
+    dropped (with why), to tell "never written" from "written and rejected". Short
+    snippets only: no long document text."""
+    out = []
+    kinds = evidence.get("sources_by_kind")
+    if kinds is not None:
+        out.append("sources:       " + (", ".join(f"{k} {n}" for k, n in kinds.items()) or "none"))
+    verified, dropped = evidence.get("verified") or [], evidence.get("dropped") or []
+    dims = sorted({c.get("dimension") or "?" for c in verified + dropped})
+    for dim in dims:
+        for side in ("client", "principal"):
+            v = sum(1 for c in verified if c.get("dimension") == dim and c.get("side") == side)
+            d = sum(1 for c in dropped if c.get("dimension") == dim and c.get("side") == side)
+            label = f"{dim}/{side}"
+            state = f"verified {v}, dropped {d}" if v or d else "none written"
+            out.append(f"  {label:<34} {state}")
+    for c in dropped:
+        statement = str(c.get("statement") or "")[:120]
+        quote = str(c.get("quote") or "")[:80]
+        out.append(
+            f"dropped:       {c.get('dimension')}/{c.get('side')} {c.get('source_id')} "
+            f"{c.get('reason')}: {statement} | quote: {quote}"
         )
     return out
 
