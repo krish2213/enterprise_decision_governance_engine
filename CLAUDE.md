@@ -53,7 +53,7 @@ Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed 
 ## v2 UI direction ("research dossier")
 - Calm and well typeset, not a generic dashboard. Few cards, no gradients, motion only when the user acts.
 - Centrepiece: the Review screen. Outcome, rule and need matrix on the left, source text on the right with both the need quote and the service quote highlighted; stacked on mobile.
-- Tokens: background #F7F8FA, text #17202E, accent #2F4BD8, quote highlight #FFE58A, failed claim #B3263E, plus a matching dark theme. Check contrast.
+- Tokens (match the logo, owner 2026-12-23): background #F7F8FA, text #14121F (logo ink), accent #C2361A for text, links and filled buttons on light (5.2:1 on the background; the logo orange #FF4D2E is 3.1:1, too light for text), logo orange #FF4D2E for the mark, focus rings and the dark-theme accent (5.6:1 on #14121F), quote highlight #FFE58A, failed claim #B3263E always with an icon and the word "Failed" (it sits close to the accent), plus a matching dark theme. Check contrast.
 - Type: IBM Plex Sans for the interface, Source Serif 4 for source text, self-hosted.
 - Use shadcn/ui components on Tailwind. Keep the stack lean; remove unused dependencies.
 - Corporate and uniform: one page-header pattern, an 8-px spacing grid, consistent alignment (text left, numbers right in tabular figures), thin borders rather than shadows.

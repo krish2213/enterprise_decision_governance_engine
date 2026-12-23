@@ -125,7 +125,7 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
 - The synthetic-prospect results recorded in `docs/` as measured facts.
 
 ### Phase F — Corporate UI (`phase-f-ui`)
-- [ ] **Design system:** the `CLAUDE.md` tokens, light and dark themes, self-hosted IBM Plex Sans and Source Serif 4, shadcn/ui on Tailwind, an 8-px grid, one page-header pattern, numbers right-aligned in tabular figures, no gradients. The owner's logos (`frontend/public/brand`, `images`) are used here. Open owner question: keep the blue accent or switch to the logo's orange.
+- [ ] **Design system:** the `CLAUDE.md` tokens, light and dark themes, self-hosted IBM Plex Sans and Source Serif 4, shadcn/ui on Tailwind, an 8-px grid, one page-header pattern, numbers right-aligned in tabular figures, no gradients. The owner's logos (`frontend/public/brand`) are used here, and the palette matches them (owner, 2026-12-23): logo orange accent, logo ink text, tokens in `CLAUDE.md`.
 - [ ] **Wake-up experience:** the shell renders at once; the backend is pinged on first load; a calm status strip shows elapsed time and a skeleton of the real page while the free server starts; actions stay disabled, with the reason, until it is ready.
 - [ ] **Screens:**
   - Home (real past runs, with their outcome).
