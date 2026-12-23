@@ -69,12 +69,14 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - [x] CrewAI and `crewai-tools` 1.15.54, `mcp` 1.30.0: the latest releases that pass the suite (`mcp` 2.x is blocked by CrewAI's `mcp<2`). 445 tests passed in a fresh venv. Offline memory floor 362 → 377 MB. Details are in B3. The live smoke run comes with the step 7 run.
   - [x] Tool-server trim: embeddings use plain HTTPS instead of the google-genai SDK (the request is checked against the SDK's own), and `numpy` is no longer preloaded. Tool server 132 → 91 MB; floor 377 → 336 MB (Windows). In-process tools are not needed. The Render figure comes with the step 7 run.
   - Already on the branch: `remote_run` wakes the server before every command (ba8dc93); decision 0011 and the E1 results.
-- [ ] **1. Diagnosis.**
-  - `remote_run show` prints dropped claims with the reason each was dropped.
-  - The owner runs `show 8293f485` once, and the cause is recorded: was the client need never written, or written and rejected?
+- [x] **1. Diagnosis** (2026-12-23). `remote_run show` breaks the claims down per dimension and side, and lists each dropped claim with its reason. Run 8293f485:
+  - **Written and rejected.** The client need was written once and dropped as `quote_not_in_source`. The agent reworded the source while quoting it ("Burger King's current strategic priorities include…" where the uploaded document says "The company's current strategic priorities include…"). The check worked as designed; step 2 removes the cause.
+  - **Second finding:** a claim was filed under a dimension that does not exist (`target_financial_stability_indicator`) and was silently not counted. Step 2 validates dimension names against a fixed list, and drops and logs unknown ones.
+  - The uploaded document is 2,156 characters, well within a full read (step 3).
 - [ ] **2. Numbered sentences.**
   - Sources are stored as numbered sentences. Agents cite `source_id` and sentence numbers, and code copies the text.
   - Old-shape claims keep the substring check.
+  - Claim dimensions come from a fixed list; an unknown name is dropped with the reason `unknown_dimension`, never silently ignored.
   - Check: every stored quote matches its source exactly.
 - [ ] **3. Coverage.**
   - Uploads up to a size limit are read in full (`EDGE_FULL_READ_CHARS`); larger ones use retrieval.

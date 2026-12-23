@@ -95,7 +95,7 @@ Render free web service (Singapore, 0.1 CPU, 512 MB) and Neon free Postgres (Sin
 | Serper credits | 9 |
 | Claims | 12 verified of 13 |
 | Memory peak (container cgroup) | 469 MB of 512 (API process peak 327 MB, tool-server peak 307 MB; shared pages counted once in the container figure) |
-| Result | `insufficient_evidence`: demand fit had no verified client claim, although the uploaded document states the client's priorities; the review was skipped as designed. Agent quality, addressed in Phase E2. |
+| Result | `insufficient_evidence`: demand fit had no verified client claim, although the uploaded document states the client's priorities; the review was skipped as designed. Diagnosed in Phase E2 step 1: the client claim was written but its quote reworded the source ("Burger King's" for "The company's"), so verification rightly dropped it. |
 
 - **Bugs found and fixed:**
   - The MCP tool server starts with a cleaned environment, so on Render it had no Serper or Gemini key. The first run (`7177ec4f`) collected no evidence.
