@@ -43,7 +43,7 @@ def gemini_model() -> str:
     """Model name for every agent, as "gemini/<model id>". No hard-coded default:
     the current Flash-Lite id must be confirmed in Google's docs or AI Studio.
 
-    CrewAI 1.11 uses its native Gemini provider (google-genai) only when the id
+    CrewAI (1.11 and 1.15.54, checked in source) uses its native Gemini provider (google-genai) only when the id
     starts with gemini-, gemma- or learnlm-; any other "gemini/<x>" goes to LiteLLM
     (not installed), and a bare "gemini-x" goes to the OpenAI provider, which would
     send the Gemini key to the wrong client. So the value is checked and a bare id

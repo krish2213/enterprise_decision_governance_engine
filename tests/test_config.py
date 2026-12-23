@@ -73,7 +73,7 @@ def test_gemini_model_is_routed_to_native_gemini_provider(monkeypatch, value, ex
 
 @pytest.mark.parametrize("value", ["gemini/placeholder", "gpt-4o", "openai/gemini-x", "flash"])
 def test_gemini_model_rejects_names_crewai_would_not_send_to_gemini(monkeypatch, value):
-    # CrewAI 1.11 sends "gemini/<x>" to LiteLLM unless <x> starts with gemini-, gemma-
+    # CrewAI (1.11 and 1.15.54) sends "gemini/<x>" to LiteLLM unless <x> starts with gemini-, gemma-
     # or learnlm-, and sends a bare "gemini-x" to its OpenAI provider.
     monkeypatch.setenv("GEMINI_MODEL", value)
     with pytest.raises(config.ConfigError, match="GEMINI_MODEL"):
