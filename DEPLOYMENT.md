@@ -19,9 +19,9 @@ Pull requests run CI. Vercel and Render deploy `main` through their Git integrat
 | Frontend (React build) | **Vercel Hobby**, project `edge-business` → `edge-business.vercel.app` | Static hosting, HTTPS, preview per PR, rewrites | Hobby is for personal, non-commercial use. Python functions stop at 300 s, so no pipeline code runs here. |
 | Backend (Flask API, 7 agents, tool server) | **Render free web service**, built from GitHub on Render's servers | $0, 0.1 CPU, 512 MB RAM, HTTPS `*.onrender.com` | Spins down when idle; the next request wakes it (about a minute, measure it). No persistent disk, no SSH, no one-off jobs, no scaling. Card at the final deploy click not yet checked. |
 | Database | **Neon free Postgres** | No card, 1 GB per project, never paused or deleted for inactivity | Compute scales to zero after 5 minutes idle; the first query wakes it (a second or two). Connections are closed when idle, hence `pool_pre_ping`. |
-| LLM | Gemini free tier (Flash-Lite, embedding model) | See section 6 | A separate key and project for the deployment. |
+| LLM | Gemini free tier (Flash-Lite, embedding model); Groq free tier as the claim cross-checker (Phase E3) | See section 6 | A separate Gemini key and project for the deployment; Groq limits and terms checked before first use. |
 | Search | Serper | 2,500 one-time credits | Cache every result. |
-| CRM | Zoho CRM (India data centre, Free edition) | OAuth per push; API access on Free edition (owner's research: about 5,000 credits per rolling 24 h) | Scopes for upsert and custom fields checked on the first push. |
+| CRM | Zoho CRM (India data centre, Free edition) | OAuth per push; API access on Free edition (owner's research: about 5,000 credits per rolling 24 h) | Scopes for upsert and custom fields (`EDGE_Verdict` = outcome, `EDGE_Check_Status`, `EDGE_Run_ID`; decision 0012) checked on the first push. |
 
 **Rejected (2026-12-21):** Hugging Face Docker Spaces (now need a paid PRO plan; only static Spaces are free), Vercel Functions for the pipeline (300 s limit, bundle size), Railway (0.5 GB RAM), PythonAnywhere free (100 CPU-seconds a day), Google Cloud Run, Fly.io and Oracle Cloud (payment card), GitHub Actions as a backend (against GitHub's terms).
 
@@ -51,13 +51,14 @@ Render's free service sleeps after about 15 minutes without requests. Measured c
 - **Without the code:** read-only browsing of real past runs. No hard-coded or invented results.
 - **CRM:** pushed only after a human approves, with a Zoho token obtained for that push and revoked straight after. No refresh token is stored.
 - **Uploads:** only with the code; PDF or TXT, size limit, per-run folder, deleted with the run's retention.
-- **Secrets** live only in each host's secret store: Gemini and Serper keys, Zoho client id and secret, access code, `DATABASE_URL`. Never in the repo, images or logs.
+- **Secrets** live only in each host's secret store: Gemini, Groq and Serper keys, Zoho client id and secret, access code, `DATABASE_URL`. Never in the repo, images or logs.
 - CORS allowlist, security headers and redacted logs stay on.
 
 ## 6. LLM and search quotas
-- **Gemini (checked in AI Studio 2026-12-21):** 500 requests per day and 15 per minute for `gemini-3.5-flash-lite` on this project. One complete run measured 19 calls (run 2d376f15), so about 25 runs a day at most; demos use 2–3. Phase E2 adds calls (estimate 22–25 per run, so about 20 runs a day); re-measure after E2 and update this line. The quota day starts at midnight Pacific. A per-minute limiter keeps a run under 15 requests a minute.
+- **Gemini (checked in AI Studio 2026-12-21):** 500 requests per day and 15 per minute for `gemini-3.5-flash-lite` on this project. One complete run measured 19 calls (run 2d376f15), so about 25 runs a day at most; demos use 2–3. The deploy spike measured 15 (run 8293f485). The outcome design (decision 0012) adds at most a retry and keeps matching in one batched call (estimate 15–19 per run); re-measure after E2 and update this line. The quota day starts at midnight Pacific. A per-minute limiter keeps a run under 15 requests a minute.
 - **Project tier:** the development project "EDGE v2" is on the Free tier with no billing (checked 2026-12-22). The deployment's separate project must also stay without billing.
 - **Embeddings:** `gemini-embedding-001`, 768-dimension vectors, cached in the database and counted per run under their own provider (`gemini_embed`), separate from the Flash-Lite daily budget. Free of charge on the free tier (Google pricing page, 2026-12-22); its per-minute and per-day limits for this project are not recorded yet (`docs/BLOCKERS.md` B16).
+- **Groq (cross-check, Phase E3):** reported free-tier limits are 10 requests a minute, 100 a day, 8,000 tokens a minute and 200,000 tokens a day. Unverified: confirm in the Groq console before first use and set them in configuration. EDGE uses 1–2 batched calls per run, counted, capped and cached; if Groq is unavailable the run is shown "Not cross-checked".
 - **Serper:** about 9 searches per run when nothing is cached, so the 2,500 one-time credits last roughly 270 uncached runs.
 
 ## 7. Storage and durability

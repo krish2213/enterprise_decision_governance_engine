@@ -14,7 +14,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 ## B3 — CrewAI version
 - CLAUDE.md asks to pin one tested CrewAI 1.15.x. Installed and pinned: `crewai==1.11.0`, `crewai-tools==1.11.0`, `mcp==1.26.0` (below 2.0 as required).
 - Upgrading is not on the pre-approved list and cannot be tested offline. Default applied: keep 1.11.0. Owner: upgrade to a 1.15.x in an online session and run the suite plus one recorded run.
-- 2026-12-22: rule 4 changed (decision 0011): move to the latest CrewAI, `crewai-tools` and `mcp` releases that pass the suite and a live smoke run, with no 1.15.x or below-2.0 cap. Still open: the upgrade itself.
+- 2026-12-22: rule 4 changed (decision 0011): move to the latest CrewAI, `crewai-tools` and `mcp` releases that pass the suite and a live smoke run, with no 1.15.x or below-2.0 cap. Still open: the upgrade itself, scheduled as step 0 of Phase E2 (needs an online install approved by the owner).
 
 ## B4 — `pypdf` missing
 - `rag/doc_loader.py` uses `PyPDFLoader`, which needs `pypdf`; it is not installed, so PDF uploads fail. TXT works.
@@ -91,6 +91,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - What the documents do state is the reverse requirement: the client "requires partners capable of serving at least 5,000 locations", and the principal serves 4,000. The typed profiles have no field for the principal's capacity or the client's required partner capacity, so this fact cannot be scored.
 - Limitation of this finding: the typed profile values of that run were not stored (fixed going forward by item 3 of branch `scoring-hardening`), so the empty `minimum_client_scale` is inferred from the reason string and the stored source text, not read directly.
 - Not fixed: closing the gap means new typed fields (principal capacity; client's minimum partner capacity) and a second size rule, which is a scoring-model change, not a prompt or parser defect. Owner decision; scores were not tuned.
+- 2026-12-23: superseded by decision 0012. The client's required partner capacity becomes a need in the need matrix, matched against the principal's quoted capacity (Phase E2 step 4).
 
 
 ## B16 — Open checks for the live MVP (added 2026-12-21; each is verified when its phase is reached, not assumed)
@@ -101,4 +102,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - **Vercel:** behaviour of the `/api/*` external rewrite while Render is waking (the UI retries either way); Hobby terms for a personal portfolio demo.
 - **Zoho (India, Free edition):** scopes needed for `Leads/upsert` versus insert; whether Free edition allows the `EDGE_*` custom fields; the `api_domain` and `accounts-server` values returned for an India account. Checked on the first real push.
 - **LangGraph + CrewAI — DONE with fakes (Phase C):** the whole crew runs in one `analyse` node; checkpointed approval interrupt tested on SQLite (locally) and Postgres (CI). Still open: the first live run through the graph (Phase E1).
+- **Groq (Phase E3):** free-tier limits (reported: 10 RPM, 100 RPD, 8,000 TPM, 200,000 TPD) and terms for a public site; confirm in the Groq console before first use. Package or plain HTTP decided then (rule 3).
+- **Gemini free-tier terms for EU, UK and Swiss users:** an outside review says the terms may require a paid plan to serve users there. Unverified; owner to read Google's Gemini API terms. Until then the demo audience is outside those regions or the risk is accepted by the owner.
+- **Zoho `EDGE_Check_Status`:** new single-line custom field (decision 0012), alongside the existing `EDGE_*` fields; same Free-edition question.
 - **Package pins:** backend done (`langgraph 1.3.5`, checkpointers sqlite 3.2.0 / postgres 3.3.0, `psycopg[binary] 3.3.10`, `waitress 3.0.2`). Frontend packages are pinned in Phase F.
