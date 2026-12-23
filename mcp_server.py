@@ -217,7 +217,10 @@ def calculate_relevance_score(run_id: str = ""):
 # Native libraries the tools load. They must be imported before the stdio transport
 # starts reading stdin: on Windows, importing numpy during a tool call (while another
 # thread blocks reading the stdin pipe) was observed to hang forever (2026-12-21).
-PRELOAD_MODULES = ("numpy", "google.genai")
+# Since 2026-12-23 the tools load neither numpy nor google-genai (embeddings use plain
+# HTTPS, edge/embeddings.py), which saves memory on the 512 MB host; a test checks it.
+# Add a module here if a tool starts to need a native library again.
+PRELOAD_MODULES: tuple[str, ...] = ()
 
 
 def preload_native_modules() -> None:

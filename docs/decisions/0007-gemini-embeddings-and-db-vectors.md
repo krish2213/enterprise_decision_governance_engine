@@ -12,3 +12,5 @@
 **Costs.** A few embedding requests per run (client chunks and the two demand texts; principal chunks once per upload). Unverified: the embedding model's free-tier limits. Scores from the new embeddings differ from the old model's, so demand-fit values are not comparable with earlier runs; stored runs keep their old values.
 
 **Alternatives rejected.** Keeping sentence-transformers (does not fit 512 MB). ONNX-only local models (still large, and another runtime to pin). pgvector (provider-specific, unnecessary at this size, and SQLite locally has no equivalent).
+
+**Update 2026-12-23.** The embedding call now uses plain HTTPS (`requests`, already a dependency) instead of the google-genai SDK. The SDK cost the MCP tool server about 34 MB, and the tool server needs only this one call. The request is identical to what google-genai 1.65.0 sends; a test captures the SDK's request offline and compares them. Cached vectors stay valid, because the cache key does not depend on the client. Measured offline on Windows: tool server 132 → 91 MB. The SDK is still installed, because CrewAI uses it for the agents in the API process.

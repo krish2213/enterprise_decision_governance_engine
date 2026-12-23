@@ -65,9 +65,9 @@ Moved forward from Phase G so the 512 MB and 0.1-CPU fit is known before the UI 
 
 ### Phase E2 — Evidence and outcome (`agent-depth`)
 The core of decision 0012. Each step: failing test first, one commit, calls and memory noted.
-- [ ] **0. Groundwork.**
-  - Upgrade CrewAI, `crewai-tools` and `mcp` to the latest releases that pass the suite (rule 4, B3), as its own commit with the test output. Needs an online install, so the owner approves the network use first.
-  - Trim what the tool server imports, then re-measure memory. Run the tools in-process only if that is not enough.
+- [x] **0. Groundwork.**
+  - [x] CrewAI and `crewai-tools` 1.15.54, `mcp` 1.30.0: the latest releases that pass the suite (`mcp` 2.x is blocked by CrewAI's `mcp<2`). 445 tests passed in a fresh venv. Offline memory floor 362 → 377 MB. Details are in B3. The live smoke run comes with the step 7 run.
+  - [x] Tool-server trim: embeddings use plain HTTPS instead of the google-genai SDK (the request is checked against the SDK's own), and `numpy` is no longer preloaded. Tool server 132 → 91 MB; floor 377 → 336 MB (Windows). In-process tools are not needed. The Render figure comes with the step 7 run.
   - Already on the branch: `remote_run` wakes the server before every command (ba8dc93); decision 0011 and the E1 results.
 - [ ] **1. Diagnosis.**
   - `remote_run show` prints dropped claims with the reason each was dropped.
