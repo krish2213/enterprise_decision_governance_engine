@@ -532,6 +532,11 @@ class SqlRunRepository:
             row = s.get(ApiCache, key)
             return json.loads(row.response_json) if row else None
 
+    def cache_created_at(self, key: str) -> datetime | None:
+        with self._session() as s:
+            row = s.get(ApiCache, key)
+            return row.created_at if row else None
+
     def cache_put(self, key: str, provider: str, request: Any, response: Any) -> None:
         with self._session() as s, s.begin():
             row = s.get(ApiCache, key)

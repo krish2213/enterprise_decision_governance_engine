@@ -45,6 +45,11 @@ def service(id_="S1", sentences=(1,), source="principal_doc:bbb"):
     }
 
 
+def bare(dropped):
+    """Dropped entries without the cited source_id (checked in its own test)."""
+    return [{k: v for k, v in d.items() if k != "source_id"} for d in dropped]
+
+
 def matrix(company=None, client=None, matches=(), **kw):
     return build_need_matrix(
         company if company is not None else {"services": [service()]},
@@ -97,19 +102,19 @@ def test_cited_need_and_service_get_exact_quotes_from_the_source():
 def test_bad_needs_are_dropped_with_their_reason(item, reason):
     m = matrix(client={"needs": [item]})
     assert m["needs"] == []
-    assert m["dropped"] == [{"item": "need", "id": "N1", "reason": reason}]
+    assert bare(m["dropped"]) == [{"item": "need", "id": "N1", "reason": reason}]
 
 
 def test_service_citing_a_client_source_is_dropped():
     m = matrix(company={"services": [service(source="client_doc:aaa")]})
     assert m["services"] == []
-    assert m["dropped"][0] == {"item": "service", "id": "S1", "reason": "wrong_side"}
+    assert bare(m["dropped"])[0] == {"item": "service", "id": "S1", "reason": "wrong_side"}
 
 
 def test_duplicate_ids_keep_the_first():
     m = matrix(client={"needs": [need(), need(sentences=(3,), kind="passing_mention")]})
     assert [n["kind"] for n in m["needs"]] == ["stated_priority"]
-    assert {"item": "need", "id": "N1", "reason": "duplicate_id"} in m["dropped"]
+    assert {"item": "need", "id": "N1", "reason": "duplicate_id"} in bare(m["dropped"])
 
 
 @pytest.mark.parametrize(
@@ -129,7 +134,7 @@ def test_duplicate_ids_keep_the_first():
 )
 def test_bad_matches_are_dropped_and_the_need_stays_unknown(match, reason):
     m = matrix(matches=[match])
-    assert m["dropped"] == [{"item": "match", "id": match["need_id"], "reason": reason}]
+    assert bare(m["dropped"]) == [{"item": "match", "id": match["need_id"], "reason": reason}]
     assert m["needs"][0]["match"]["label"] == "Unknown"
     assert m["needs"][0]["match"]["matched_by"] == "code"
     assert m["counts"]["unknown"] == 1
@@ -141,7 +146,7 @@ def test_a_match_for_a_dropped_need_is_dropped_too():
         matches=[{"need_id": "N1", "service_id": "S1", "label": "Direct", "reason": "r"}],
     )
     assert m["counts"] == {"direct": 0, "partial": 0, "none": 0, "unknown": 0}
-    assert {"item": "match", "id": "N1", "reason": "unknown_need"} in m["dropped"]
+    assert {"item": "match", "id": "N1", "reason": "unknown_need"} in bare(m["dropped"])
 
 
 def test_only_the_first_match_per_need_counts():
@@ -153,7 +158,7 @@ def test_only_the_first_match_per_need_counts():
     )
     assert m["needs"][0]["match"]["label"] == "None"
     assert m["needs"][0]["match"]["service_quote_parts"] == []
-    assert {"item": "match", "id": "N1", "reason": "duplicate_match"} in m["dropped"]
+    assert {"item": "match", "id": "N1", "reason": "duplicate_match"} in bare(m["dropped"])
 
 
 def test_none_and_unknown_labels_carry_no_service():
@@ -259,7 +264,7 @@ def test_unreadable_principal_minimum_is_dropped():
     }
     m = matrix(company=company, min_employees=100)
     assert m["deal_breaker_settings"]["min_employees"]["source"] == "default"
-    assert {"item": "limit", "id": "min_employees", "reason": "invalid_value"} in m["dropped"]
+    assert {"item": "limit", "id": "min_employees", "reason": "invalid_value"} in bare(m["dropped"])
 
 
 def test_client_facts_are_verified():
@@ -282,14 +287,14 @@ def test_client_facts_are_verified():
     }
     m = matrix(client=client)
     assert [f["kind"] for f in m["facts"]] == ["employees"]
-    assert {"item": "fact", "id": "financial_distress", "reason": "unknown_sentence"} in m[
-        "dropped"
-    ]
+    assert {"item": "fact", "id": "financial_distress", "reason": "unknown_sentence"} in bare(
+        m["dropped"]
+    )
 
 
 def test_empty_contexts_give_an_empty_matrix():
     m = build_need_matrix({}, {}, [], {}, today=TODAY)
-    assert m["needs"] == [] and m["services"] == [] and m["dropped"] == []
+    assert m["needs"] == [] and m["services"] == [] and bare(m["dropped"]) == []
     assert m["counts"] == {"direct": 0, "partial": 0, "none": 0, "unknown": 0}
 
 
@@ -341,3 +346,34 @@ def test_crewai_accepts_the_retry_guardrail():
         guardrail_max_retries=1,
     )
     assert t.guardrail_max_retries == 1
+
+
+def test_dropped_items_keep_the_source_they_cited():
+    m = matrix(client={"needs": [need(source="web_company_size_and_scale")]})
+    assert m["dropped"] == [
+        {
+            "item": "need",
+            "id": "N1",
+            "reason": "unknown_source",
+            "source_id": "web_company_size_and_scale",
+        }
+    ]
+
+
+def test_a_date_found_in_the_cited_text_is_marked_as_read_from_the_source():
+    sources = SOURCES | {"news:n": "Acme opens a plant | published 2026-12-19 | Example News"}
+    client = {
+        "needs": [need()],
+        "timing_signals": [
+            {"statement": "Plant", "date": "2026-12-19", "source_id": "news:n", "sentences": [1]},
+            {"statement": "Plant", "date": "2026-12", "source_id": "news:n", "sentences": [1]},
+            {
+                "statement": "Tender",
+                "date": "2027-03",
+                "source_id": "client_doc:aaa",
+                "sentences": [4],
+            },
+        ],
+    }
+    m = build_need_matrix({}, client, [], sources, today=TODAY)
+    assert [s["date_read_by"] for s in m["timing"]["signals"]] == ["source", "source", "agent"]

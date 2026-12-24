@@ -6,6 +6,7 @@ import sys
 
 from mcp.server.fastmcp import FastMCP
 
+from edge.dates import news_date
 from edge.repository import get_repository
 from edge.scoring import score_contexts
 from edge.search import SerperClient
@@ -100,6 +101,17 @@ def retrieve_target_client_internal_docs():
 # ── Search client (Serper, cached, credits logged per run) ───────────────────
 
 
+def _fetched_date(data: dict):
+    from datetime import date, datetime
+
+    from edge.search import FETCHED_AT
+
+    try:
+        return datetime.fromisoformat(data[FETCHED_AT]).date()
+    except (KeyError, TypeError, ValueError):
+        return date.today()
+
+
 def _search_client():
     return SerperClient()
 
@@ -122,9 +134,14 @@ def fetch_target_client_latest_news(org_name: str):
         client = _search_client()
         for key, q in queries.items():
             data = client.search(q, kind="news", num=5, node=f"news_{key}")
+            fetched = _fetched_date(data)
             texts = []
             for a in data.get("news", []) or []:
-                parts = [a.get("title"), a.get("snippet"), a.get("date"), a.get("source")]
+                # A calendar date the agent can copy and code can check (decision 0012
+                # timing); the raw text is kept when it cannot be read.
+                iso = news_date(a.get("date"), fetched)
+                when = f"published {iso}" if iso else a.get("date")
+                parts = [a.get("title"), a.get("snippet"), when, a.get("source")]
                 texts.append(" | ".join(str(p).strip() for p in parts if p))
             out[key] = register_sources("news", texts)
         return out

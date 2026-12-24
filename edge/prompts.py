@@ -19,7 +19,8 @@ CLAIM_RULES = (
 )
 
 _CITE = (
-    "Each item cites 'source_id' (copied exactly from the tool output item) and 'sentences' "
+    "Each item cites 'source_id' (copied exactly from the tool output item, including the "
+    "part after the colon) and 'sentences' "
     "(the [n] numbers of the 1 to 3 sentences that state it). Do not copy the text; the "
     "system copies it, and drops any item whose citation does not check out.\n"
 )
@@ -28,8 +29,10 @@ SERVICE_RULES = (
     "SERVICES AND LIMITS (required keys 'services' and 'limits', from the principal's "
     "documents only):\n"
     "  services: one object per concrete service, product or delivery capacity the principal "
-    "offers (for example '24/7 support across 40 countries'), with keys id (S1, S2, ...), "
-    "statement, source_id, sentences.\n"
+    "offers, with keys id (S1, S2, ...), statement, source_id, sentences. A stated capacity "
+    "(for example 'supports over 4,000 locations' or '24/7 support in 40 countries') is its "
+    "own service, with the number as stated, so a client's capacity requirement can be "
+    "matched against it.\n"
     "  limits: only what the documents state outright, with keys kind, value, source_id, "
     "sentences. kind 'min_employees' (value: the smallest client headcount served, digits "
     "only) or 'unsupported_regulation' (value: a regulation the principal says it cannot "
@@ -39,7 +42,9 @@ SERVICE_RULES = (
 NEED_RULES = (
     "NEEDS, FACTS AND TIMING (required keys 'needs', 'facts', 'timing_signals', from "
     "client sources only: uploaded documents, web profile, news):\n"
-    "  needs: one object per distinct client need, with keys id (N1, N2, ...), statement, "
+    "  needs: one object per distinct client need (never several needs in one statement: "
+    "a sentence listing three priorities gives three needs citing the same sentence), with "
+    "keys id (N1, N2, ...), statement, "
     "kind, source_id, sentences. kind is 'stated_priority' when the source presents it as a "
     "priority, goal or requirement, otherwise 'passing_mention'. A capacity the client "
     "requires of a partner (scale, coverage, hours, certifications) is a need too.\n"
@@ -48,9 +53,11 @@ NEED_RULES = (
     "regulation the client must meet), 'financial_distress' (only a dated bankruptcy or "
     "insolvency filing, a debt default, or a going-concern warning; layoffs or a lawsuit "
     "are not distress).\n"
-    "  timing_signals: dated events that make now a good time (a project, tender, expansion "
-    "or leadership change), with keys statement, date (YYYY-MM-DD or YYYY-MM as the cited "
-    "text states it, null if it gives none), source_id, sentences.\n"
+    "  timing_signals: only a project, tender, expansion or leadership change that makes now "
+    "a good time; sales results, traffic, promotions and long-term targets ('by 2030') are "
+    "not timing signals. Keys statement, date, source_id, sentences. date is YYYY-MM-DD or "
+    "YYYY-MM as written in the cited text (news items state 'published YYYY-MM-DD': copy "
+    "it), or null.\n"
     "Sentences flagged (priority), (need), (size), (compliance) or (timing) are the first "
     "place to look. Empty lists are acceptable; invented items are not.\n" + _CITE
 )
