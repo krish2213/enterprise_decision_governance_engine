@@ -93,6 +93,32 @@ def full_read_chars() -> int:
     return int(raw)
 
 
+def timing_window_months() -> int:
+    """EDGE_TIMING_WINDOW_MONTHS: a dated timing signal counts when it falls within this
+    many months before the run, or later (decision 0012; owner chose 6, 2026-12-23)."""
+    raw = os.getenv("EDGE_TIMING_WINDOW_MONTHS", "6").strip() or "6"
+    if not raw.isdigit() or int(raw) < 1:
+        raise ConfigError("EDGE_TIMING_WINDOW_MONTHS must be a whole number, 1 or more.")
+    return int(raw)
+
+
+def min_client_employees() -> int:
+    """EDGE_MIN_CLIENT_EMPLOYEES: the default minimum client size; a quoted employee count
+    below it is a deal-breaker. A minimum quoted in the principal's documents wins."""
+    raw = os.getenv("EDGE_MIN_CLIENT_EMPLOYEES", "100").strip() or "100"
+    if not raw.isdigit():
+        raise ConfigError("EDGE_MIN_CLIENT_EMPLOYEES must be a whole number, 0 or more.")
+    return int(raw)
+
+
+def unsupported_regulations() -> list[str]:
+    """EDGE_UNSUPPORTED_REGULATIONS: comma-separated regulations the principal cannot meet;
+    a client that must meet one is a deal-breaker. Empty (default) means the check does not
+    apply. Regulations quoted in the principal's documents win."""
+    raw = os.getenv("EDGE_UNSUPPORTED_REGULATIONS", "")
+    return [r.strip() for r in raw.split(",") if r.strip()]
+
+
 def review_max_change() -> float:
     """EDGE_REVIEW_MAX_CHANGE: most the review may move one dimension score (0-1)."""
     raw = os.getenv("EDGE_REVIEW_MAX_CHANGE", "0.10").strip() or "0.10"

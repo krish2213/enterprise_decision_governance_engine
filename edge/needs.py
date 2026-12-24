@@ -1,0 +1,370 @@
+"""Need matrix, timing signals and deal-breaker settings (decision 0012, E2 step 4).
+
+Agents list items that cite a source_id and sentence numbers; code copies the cited text
+(as for claims, `edge.evidence.cited_quote`), checks that each item cites a source from
+the right side (needs, facts and timing from client sources; services and limits from the
+principal's documents), and drops anything that fails with its reason. Deterministic; no
+LLM call. A verified quote proves the text exists, not that it supports the item.
+
+The Scorer labels each need against the principal's services in one batched answer
+(Direct, Partial, None or Unknown); a need the Scorer did not validly label stays
+Unknown, marked as filled in by code. Counts only: no percentage, no similarity score.
+"""
+
+from __future__ import annotations
+
+import calendar
+import json
+import re
+from datetime import date
+from typing import Literal
+
+from pydantic import BaseModel, Field, ValidationError
+
+from edge.evidence import QUOTE_JOIN, cited_quote
+
+PRINCIPAL_SOURCE_KINDS = ("principal_doc",)
+LABELS = ("Direct", "Partial", "None", "Unknown")
+# Decision 0012: the preferred client size, shown as information only; it decides nothing.
+PREFERRED_EMPLOYEES = {"min": 500, "max": 50000, "note": "information only"}
+VERIFY_NOTE = (
+    "A verified quote proves the text exists in its source, not that it supports the item."
+)
+
+
+def source_side(source_id: str) -> str:
+    """'principal' for the principal's documents; every other source is about the client."""
+    return "principal" if source_id.split(":", 1)[0] in PRINCIPAL_SOURCE_KINDS else "client"
+
+
+class Cited(BaseModel):
+    source_id: str = Field(description="source_id of the text the item comes from")
+    sentences: list[int] = Field(
+        default_factory=list,
+        description="Numbers [n] of the 1 to 3 sentences in that source that state it; "
+        "the system copies their text",
+    )
+    quote: str = Field(default="", description="Filled by the system; leave empty")
+    quote_parts: list[str] = Field(
+        default_factory=list, description="Filled by the system; leave empty"
+    )
+
+
+class Service(Cited):
+    id: str = Field(description="S1, S2, ... unique in this output")
+    statement: str = Field(description="One concrete service or capacity the principal offers")
+
+
+class ClientNeed(Cited):
+    id: str = Field(description="N1, N2, ... unique in this output")
+    statement: str = Field(description="One thing the client needs, in your own words")
+    kind: Literal["stated_priority", "passing_mention"]
+
+
+class TimingSignal(Cited):
+    statement: str = Field(description="A project, tender, expansion or leadership change")
+    date: str | None = Field(
+        default=None,
+        description="YYYY-MM-DD or YYYY-MM as the cited text states it; null if undated",
+    )
+
+
+class ClientFact(Cited):
+    kind: Literal["employees", "regulation", "financial_distress"]
+    value: str = Field(description="The fact as stated, e.g. '12,000 employees' or 'HIPAA'")
+    date: str | None = Field(default=None, description="YYYY-MM-DD or YYYY-MM when stated")
+
+
+class PrincipalLimit(Cited):
+    kind: Literal["min_employees", "unsupported_regulation"]
+    value: str = Field(description="The stated minimum headcount, or the regulation's name")
+
+
+class NeedMatch(BaseModel):
+    need_id: str
+    service_id: str | None = None
+    label: Literal["Direct", "Partial", "None", "Unknown"]
+    reason: str = Field(description="One line")
+
+
+def _raw_id(raw, key: str) -> str | None:
+    return raw.get(key) if isinstance(raw, dict) else None
+
+
+def _verify(model, raws, sources: dict[str, str], side: str, item: str, id_key: str):
+    """(verified models, dropped entries). Ids must be unique; the first one wins."""
+    verified, dropped, seen = [], [], set()
+    for raw in raws or []:
+        try:
+            obj = model.model_validate(raw)
+        except ValidationError:
+            dropped.append({"item": item, "id": _raw_id(raw, id_key), "reason": "invalid_item"})
+            continue
+        ident = getattr(obj, id_key)
+        reason = None
+        if obj.source_id not in sources:
+            reason = "unknown_source"
+        elif source_side(obj.source_id) != side:
+            reason = "wrong_side"
+        else:
+            parts, reason = cited_quote(sources[obj.source_id], obj.sentences)
+        if reason is None and id_key == "id" and ident in seen:
+            reason = "duplicate_id"
+        if reason:
+            dropped.append({"item": item, "id": ident, "reason": reason})
+            continue
+        seen.add(ident)
+        verified.append(
+            obj.model_copy(update={"quote": QUOTE_JOIN.join(parts), "quote_parts": parts})
+        )
+    return verified, dropped
+
+
+def verified_needs(client: dict, sources: dict[str, str]) -> list[ClientNeed]:
+    return _verify(ClientNeed, (client or {}).get("needs"), sources, "client", "need", "id")[0]
+
+
+# ── timing window ────────────────────────────────────────────────────────────
+
+_DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_MONTH = re.compile(r"^(\d{4})-(\d{2})$")
+
+
+def _parse(value: str | None) -> tuple[str, date | None]:
+    """(date_status, the last day the value covers). A month covers to its last day."""
+    if not value:
+        return "undated", None
+    try:
+        if m := _DAY.match(value):
+            return "dated", date(int(m[1]), int(m[2]), int(m[3]))
+        if m := _MONTH.match(value):
+            y, mo = int(m[1]), int(m[2])
+            return "dated", date(y, mo, calendar.monthrange(y, mo)[1])
+    except ValueError:
+        pass
+    return "invalid", None
+
+
+def _months_before(day: date, months: int) -> date:
+    total = day.year * 12 + day.month - 1 - months
+    y, m = divmod(total, 12)
+    return date(y, m + 1, min(day.day, calendar.monthrange(y, m + 1)[1]))
+
+
+def within_window(value: str | None, today: date, months: int) -> bool:
+    """True when the dated signal falls on or after `today` minus `months`. Upcoming dates
+    count: a tender opening next quarter is a timing signal. Undated or unreadable: False."""
+    _, last_day = _parse(value)
+    return last_day is not None and last_day >= _months_before(today, months)
+
+
+# ── deal-breaker settings ────────────────────────────────────────────────────
+
+
+def _settings(limits: list[PrincipalLimit], min_employees: int, regulations: list[str], dropped):
+    minimum = {"value": min_employees, "source": "default"}
+    for lim in (x for x in limits if x.kind == "min_employees"):
+        digits = lim.value.replace(",", "").strip()
+        if not digits.isdigit():
+            dropped.append({"item": "limit", "id": lim.kind, "reason": "invalid_value"})
+            continue
+        minimum = {
+            "value": int(digits),
+            "source": "principal",
+            "source_id": lim.source_id,
+            "quote_parts": lim.quote_parts,
+        }
+        break
+    stated = [x for x in limits if x.kind == "unsupported_regulation"]
+    if stated:
+        regs = {
+            "values": [x.value for x in stated],
+            "source": "principal",
+            "quotes": [{"source_id": x.source_id, "quote_parts": x.quote_parts} for x in stated],
+        }
+    else:
+        regs = {"values": list(regulations), "source": "default"}
+    # An empty list means the check does not apply, not that it is unknown (decision 0012).
+    regs["applies"] = bool(regs["values"])
+    return {
+        "min_employees": minimum,
+        "preferred_employees": dict(PREFERRED_EMPLOYEES),
+        "unsupported_regulations": regs,
+    }
+
+
+# ── the matrix ───────────────────────────────────────────────────────────────
+
+
+def _matches(raws, needs: dict[str, ClientNeed], services: dict[str, Service], dropped):
+    out: dict[str, NeedMatch] = {}
+    for raw in raws or []:
+        try:
+            m = NeedMatch.model_validate(raw)
+        except ValidationError:
+            dropped.append(
+                {"item": "match", "id": _raw_id(raw, "need_id"), "reason": "invalid_item"}
+            )
+            continue
+        reason = None
+        if m.need_id not in needs:
+            reason = "unknown_need"
+        elif m.need_id in out:
+            reason = "duplicate_match"
+        elif m.label in ("Direct", "Partial") and not m.service_id:
+            reason = "missing_service"
+        elif m.label in ("Direct", "Partial") and m.service_id not in services:
+            reason = "unknown_service"
+        if reason:
+            dropped.append({"item": "match", "id": m.need_id, "reason": reason})
+            continue
+        if m.label in ("None", "Unknown"):
+            m = m.model_copy(update={"service_id": None})
+        out[m.need_id] = m
+    return out
+
+
+def build_need_matrix(
+    company: dict,
+    client: dict,
+    matches: list,
+    sources: dict[str, str],
+    today: date | None = None,
+    window_months: int | None = None,
+    min_employees: int | None = None,
+    unsupported_regulations: list[str] | None = None,
+) -> dict:
+    """The verified need matrix, timing signals, client facts and deal-breaker settings,
+    with every dropped item and its reason. Settings not given come from configuration."""
+    import config
+
+    company, client, sources = company or {}, client or {}, sources or {}
+    today = today or date.today()
+    window_months = config.timing_window_months() if window_months is None else window_months
+    if min_employees is None:
+        min_employees = config.min_client_employees()
+    if unsupported_regulations is None:
+        unsupported_regulations = config.unsupported_regulations()
+
+    dropped: list[dict] = []
+
+    def verify(model, key, side, item, id_key="id"):
+        ok, bad = _verify(
+            model,
+            client.get(key) if side == "client" else company.get(key),
+            sources,
+            side,
+            item,
+            id_key,
+        )
+        dropped.extend(bad)
+        return ok
+
+    services = verify(Service, "services", "principal", "service")
+    limits = verify(PrincipalLimit, "limits", "principal", "limit", "kind")
+    needs = verify(ClientNeed, "needs", "client", "need")
+    facts = verify(ClientFact, "facts", "client", "fact", "kind")
+    timing = verify(TimingSignal, "timing_signals", "client", "timing", "statement")
+
+    by_service = {s.id: s for s in services}
+    labelled = _matches(matches, {n.id: n for n in needs}, by_service, dropped)
+    rows = []
+    for n in needs:
+        m = labelled.get(n.id)
+        service = by_service.get(m.service_id) if m and m.service_id else None
+        rows.append(
+            n.model_dump()
+            | {
+                "match": {
+                    "label": m.label if m else "Unknown",
+                    "reason": m.reason if m else "Not matched by the Scorer.",
+                    "service_id": service.id if service else None,
+                    "service_quote_parts": service.quote_parts if service else [],
+                    "matched_by": "scorer" if m else "code",
+                }
+            }
+        )
+    counts = {label.lower(): sum(r["match"]["label"] == label for r in rows) for label in LABELS}
+
+    signals = []
+    for t in timing:
+        status, _ = _parse(t.date)
+        signals.append(
+            t.model_dump()
+            | {
+                "date_status": status,
+                # The date is the agent's reading of the cited text (news dates are often
+                # relative); the cross-check judges it (decision 0012, Phase E3).
+                "date_read_by": "agent",
+                "within_window": within_window(t.date, today, window_months),
+            }
+        )
+
+    return {
+        "services": [s.model_dump() for s in services],
+        "needs": rows,
+        "counts": counts,
+        "stated_priorities": sum(n.kind == "stated_priority" for n in needs),
+        "timing": {
+            "window_months": window_months,
+            "as_of": today.isoformat(),
+            "signals": signals,
+            "in_window": sum(s["within_window"] for s in signals),
+        },
+        "facts": [f.model_dump() for f in facts],
+        "deal_breaker_settings": _settings(limits, min_employees, unsupported_regulations, dropped),
+        "dropped": dropped,
+        "note": VERIFY_NOTE,
+    }
+
+
+def counts_text(m: dict) -> str:
+    c = m.get("counts") or {}
+    return (
+        f"{c.get('direct', 0)} direct, {c.get('partial', 0)} partial, {c.get('none', 0)} none, "
+        f"{c.get('unknown', 0)} unknown; {m.get('timing', {}).get('in_window', 0)} timing "
+        f"signal(s) in window; {len(m.get('dropped') or [])} item(s) dropped"
+    )
+
+
+# ── the one retry when client sources yield no verified need ─────────────────
+
+NEED_RETRY_FEEDBACK = (
+    "No client need in your output could be verified, but the client sources are not empty. "
+    "Read the sources again, especially sentences flagged (priority) or (need), and list each "
+    "client need under 'needs' with its source_id and the sentence numbers [n] that state it. "
+    "If the sources truly state no need, return an empty 'needs' list again."
+)
+
+
+def _output_dict(output) -> dict:
+    try:
+        if getattr(output, "pydantic", None):
+            return output.pydantic.model_dump(mode="json")
+        data = json.loads(getattr(output, "raw", "") or "")
+        return data if isinstance(data, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def make_need_retry(load_sources, on_retry=None):
+    """A CrewAI guardrail for the Synthesizer's task. When client sources exist and no need
+    verifies, it asks the agent once more (decision 0012); the second answer is always
+    accepted, so CrewAI never fails the task over it. Use with guardrail_max_retries=1."""
+    state = {"asked": False}
+
+    # No return annotation: CrewAI checks it, and postponed annotations would fail that check.
+    def need_retry(output):
+        if state["asked"]:
+            return True, output
+        sources = {
+            sid: t for sid, t in (load_sources() or {}).items() if source_side(sid) == "client"
+        }
+        if not sources or verified_needs(_output_dict(output), sources):
+            return True, output
+        state["asked"] = True
+        if on_retry:
+            on_retry()
+        return False, NEED_RETRY_FEEDBACK
+
+    return need_retry

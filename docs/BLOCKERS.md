@@ -94,6 +94,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Limitation of this finding: the typed profile values of that run were not stored (fixed going forward by item 3 of branch `scoring-hardening`), so the empty `minimum_client_scale` is inferred from the reason string and the stored source text, not read directly.
 - Not fixed: closing the gap means new typed fields (principal capacity; client's minimum partner capacity) and a second size rule, which is a scoring-model change, not a prompt or parser defect. Owner decision; scores were not tuned.
 - 2026-12-23: superseded by decision 0012. The client's required partner capacity becomes a need in the need matrix, matched against the principal's quoted capacity (Phase E2 step 4).
+- 2026-12-24: E2 step 4 adds this to the prompts (a required partner capacity is a need; a delivery capacity is a service). Whether the agents list it is confirmed in the next live run.
 
 
 ## B16 — Open checks for the live MVP (added 2026-12-21; each is verified when its phase is reached, not assumed)

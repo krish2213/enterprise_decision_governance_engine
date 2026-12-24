@@ -83,11 +83,14 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - [x] Documents up to `EDGE_FULL_READ_CHARS` (default 12,000 characters per scope) are rebuilt from their chunks and read in full, with no embedding call; longer ones use retrieval plus every chunk with a priority, need or compliance sentence.
   - [x] Keyword flags for sentences about priorities, needs, size, compliance and timing, shown in the numbered view (`[4] (priority, need) ...`). On the synthetic Burger King document, the sentence lost in run 8293f485 is flagged `priority, need`.
   - Moved to step 4: the single retry when non-empty sources yield no client need. Step 4 reshapes the Synthesizer's output, and the retry checks that output.
-- [ ] **4. Need matrix and timing.**
-  - The Synthesizer lists needs (quote; stated priority or passing mention), facts, and dated timing signals. If non-empty client sources yield no verified need, it is asked once more (the retry moved here from step 3).
-  - The Scorer matches all needs to principal services in one batched call: Direct, Partial, None or Unknown, with a reason and the service quote.
-  - The principal analyst outputs deal-breaker settings with quotes; the defaults are in decision 0012.
-  - This also covers B15: a client's required partner capacity becomes a need matched against the principal's stated capacity.
+- [x] **4. Need matrix and timing** (2026-12-24; tests with fakes, not yet run live).
+  - The Synthesizer lists needs (cited sentences; stated priority or passing mention), facts (employees, regulation, financial distress), and timing signals with a date. If non-empty client sources yield no verified need, a CrewAI guardrail asks it once more; the second answer is always accepted, so the task never fails over it (the retry moved here from step 3).
+  - The Scorer labels all needs against principal services in its existing answer (no extra call): Direct, Partial, None or Unknown, with a one-line reason; code copies the service quote.
+  - The principal analyst outputs services and quoted limits (`min_employees`, `unsupported_regulation`); otherwise `EDGE_MIN_CLIENT_EMPLOYEES` (100) and `EDGE_UNSUPPORTED_REGULATIONS` (empty = not applicable) apply, and the record says which.
+  - Code (`edge/needs.py`) verifies every item: right side (needs from client sources, services from the principal's), existing sentences, unique ids, valid labels. Each dropped item keeps its reason; a need without a valid label stays Unknown, marked "filled in by code". Stored as the `need_matrix` artifact with counts; the run timeline shows the counts.
+  - Timing window `EDGE_TIMING_WINDOW_MONTHS` (6): a signal counts from 6 months before the run onwards, upcoming dates included; a month counts if any of its days is inside. The date is the agent's reading of the cited text (news dates are often relative) and is labelled so; the E3 cross-check judges it.
+  - This also covers B15: the prompts tell the Synthesizer that a capacity the client requires of a partner is a need, and the analyst that a delivery capacity is a service.
+  - Additive: the weighted score still runs until step 5 replaces it.
 - [ ] **5. Outcome rules.**
   - The six ordered rules live in code (`edge/outcome.py`), with a test for each rule and for the first-match order. The rule that fired and the gaps are stored.
   - Retired: weighted dimensions, the 0.6 threshold, and cosine demand fit. Embeddings remain for retrieval only.

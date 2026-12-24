@@ -41,6 +41,13 @@ A check is **unknown** only when its sources failed or were never collected. Sea
 
 **Timing.** A dated signal (a project, tender, expansion or leadership change) within the last **6 months** (owner, 2026-12-23), configurable.
 
+*Implementation notes (E2 step 4, 2026-12-24):*
+- Upcoming dated events (a tender opening next quarter) also count.
+- A month-only date counts if any day of that month falls inside the window.
+- The date is the agent's reading of the cited text, because news dates are often relative ("3 days ago"); the record labels it so, and the cross-check judges it.
+- Settings: `EDGE_TIMING_WINDOW_MONTHS`, `EDGE_MIN_CLIENT_EMPLOYEES`, `EDGE_UNSUPPORTED_REGULATIONS`.
+- Every cited item must come from the right side: needs, facts and timing from client sources; services and limits from the principal's documents.
+
 **Review.**
 - Advocate and Skeptic challenge need labels and deal-breaker findings; they no longer move scores. The deterministic arbiter marks an item **disputed** when a challenge cites a verified opposing quote. A disputed item cannot count towards Pursue or prove a deal-breaker.
 - The bounded rescoring (max 0.10 per dimension) is retired with the score.
