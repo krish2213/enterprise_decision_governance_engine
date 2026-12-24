@@ -146,6 +146,8 @@ def report(run: dict, seconds: float) -> list[str]:
             f"failed verification (of {summary.get('total')})"
         )
     out += _claim_lines(run.get("evidence") or {})
+    out += _need_lines(run.get("need_matrix"))
+    out += _step_lines(run.get("steps") or [])
     mem = run.get("resources") or {}
     keys = (
         "container_anon_peak_mb",
@@ -170,6 +172,67 @@ def report(run: dict, seconds: float) -> list[str]:
             f"{e.get('error_message')}"
         )
     return out
+
+
+# Timeline steps worth reading after a run: the need matrix counts, the Synthesizer's
+# retry, and any warning (for example the review run by the pipeline).
+SHOWN_STEP_TOOLS = ("need_matrix", "need_retry")
+
+
+def _short(text, limit: int = 90) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _need_lines(m: dict | None) -> list[str]:
+    """The need matrix (decision 0012): each need with its label, timing signals, client
+    facts, deal-breaker settings and every dropped item with its reason."""
+    if not m:
+        return []
+    out = [
+        f"needs:         {m.get('stated_priorities', 0)} stated priorities; counts {m.get('counts')}"
+    ]
+    services = {s.get("id"): s for s in m.get("services") or []}
+    for s in services.values():
+        out.append(f"  service {s.get('id')}: {_short(s.get('statement'))}")
+    for n in m.get("needs") or []:
+        match = n.get("match") or {}
+        out.append(
+            f"  need {n.get('id')} ({n.get('kind')}): {_short(n.get('statement'))}"
+            f" -> {match.get('label')} {match.get('service_id') or ''} by {match.get('matched_by')}:"
+            f" {_short(match.get('reason'))}"
+        )
+    t = m.get("timing") or {}
+    out.append(
+        f"timing:        {t.get('in_window', 0)} in window of {t.get('window_months')} months"
+        f" (as of {t.get('as_of')}); {len(t.get('signals') or [])} listed"
+    )
+    for s in t.get("signals") or []:
+        out.append(
+            f"  {s.get('date') or 'no date'} ({s.get('date_status')}, in window "
+            f"{s.get('within_window')}): {_short(s.get('statement'))} [{s.get('source_id')}]"
+        )
+    for f in m.get("facts") or []:
+        out.append(
+            f"fact:          {f.get('kind')}: {_short(f.get('value'))} [{f.get('source_id')}]"
+        )
+    d = m.get("deal_breaker_settings") or {}
+    mn, regs = d.get("min_employees") or {}, d.get("unsupported_regulations") or {}
+    out.append(
+        f"deal-breakers: min employees {mn.get('value')} ({mn.get('source')}); unsupported "
+        f"regulations {regs.get('values')} ({regs.get('source')}, applies {regs.get('applies')})"
+    )
+    for x in m.get("dropped") or []:
+        out.append(f"  dropped {x.get('item')} {_short(x.get('id'), 60)}: {x.get('reason')}")
+    return out
+
+
+def _step_lines(steps: list[dict]) -> list[str]:
+    return [
+        f"step:          {s.get('agent')}/{s.get('tool')}: {s.get('detail')}"
+        for s in steps
+        if s.get("tool") in SHOWN_STEP_TOOLS or s.get("kind") == "warning"
+    ]
 
 
 def _claim_lines(evidence: dict) -> list[str]:
