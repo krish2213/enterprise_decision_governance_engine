@@ -1,6 +1,10 @@
-"""Evidence verification: each claim must carry a source_id and an exact quote, and
-the quote must be a substring of the stored source text after normalising
-whitespace, case and unicode (NFKC). Deterministic; no LLM call, no dependency.
+"""Evidence verification. Deterministic; no LLM call, no dependency.
+
+A claim cites a source_id and either sentence numbers (decision 0012: the agent saw the
+source as numbered sentences, and code copies the cited text, so the stored quote is
+an exact slice of the source) or, in the older shape, a quote that must be a substring
+of the source after normalising whitespace, case and unicode (NFKC). A claim may be
+limited to a fixed list of dimensions; anything else is dropped with its reason.
 
 This proves the quote exists in the source. It does NOT prove the quote supports
 the claim.
@@ -24,8 +28,15 @@ class Claim(BaseModel):
     )
     side: Literal["principal", "client"] = Field(description="Which company the claim is about")
     statement: str = Field(description="The factual claim, in your own words")
-    source_id: str = Field(description="source_id of the text the quote is copied from")
-    quote: str = Field(description="Exact words copied from that source")
+    source_id: str = Field(description="source_id of the text the claim comes from")
+    sentences: list[int] = Field(
+        default_factory=list,
+        description="Numbers [n] of the 1 to 3 adjacent sentences in that source that state "
+        "the fact; the system copies their text",
+    )
+    quote: str = Field(
+        default="", description="Filled by the system from the cited sentences; leave empty"
+    )
 
 
 def normalise_text(text: str) -> str:
@@ -36,7 +47,9 @@ def normalise_text(text: str) -> str:
 @dataclass
 class DroppedClaim:
     claim: Claim
-    reason: str  # missing_quote | unknown_source | quote_not_in_source
+    # unknown_dimension | unknown_source | unknown_sentence | sentence_span_too_long
+    # | missing_quote | quote_not_in_source
+    reason: str
 
 
 @dataclass
@@ -67,10 +80,42 @@ class VerificationResult:
         }
 
 
-def verify_claims(claims: list[Claim], sources: dict[str, str]) -> VerificationResult:
+MAX_SENTENCES = 3  # a cited span covers at most this many adjacent sentences
+
+
+def cited_quote(text: str, numbers: list[int]) -> tuple[str | None, str | None]:
+    """(quote, None) with the exact text from the first to the last cited sentence, or
+    (None, reason) when a number is outside the source or the span is too long."""
+    from edge.sentences import sentence_spans
+
+    spans = sentence_spans(text)
+    wanted = sorted(set(numbers))
+    if not wanted or wanted[0] < 1 or wanted[-1] > len(spans):
+        return None, "unknown_sentence"
+    if wanted[-1] - wanted[0] + 1 > MAX_SENTENCES:
+        return None, "sentence_span_too_long"
+    return text[spans[wanted[0] - 1][0] : spans[wanted[-1] - 1][1]], None
+
+
+def verify_claims(
+    claims: list[Claim], sources: dict[str, str], dimensions: set[str] | None = None
+) -> VerificationResult:
     normalised = {sid: normalise_text(text) for sid, text in sources.items()}
     result = VerificationResult()
     for c in claims:
+        if dimensions is not None and c.dimension not in dimensions:
+            result.dropped.append(DroppedClaim(c, "unknown_dimension"))
+            continue
+        if c.sentences:
+            if c.source_id not in sources:
+                result.dropped.append(DroppedClaim(c, "unknown_source"))
+                continue
+            quote, reason = cited_quote(sources[c.source_id], c.sentences)
+            if reason:
+                result.dropped.append(DroppedClaim(c, reason))
+            else:
+                result.verified.append(c.model_copy(update={"quote": quote}))
+            continue
         quote = normalise_text(c.quote)
         if not quote:
             result.dropped.append(DroppedClaim(c, "missing_quote"))

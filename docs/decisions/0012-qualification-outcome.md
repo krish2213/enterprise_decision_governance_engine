@@ -1,0 +1,91 @@
+# 0012 — Replace the weighted score with an evidence-backed qualification outcome (2026-12-23)
+
+**Context.** The deploy spike (run `8293f485`) ended `insufficient_evidence` although the uploaded client document states the client's priorities. Reviewing the scoring end to end (scoring brief, 2026-12-22) showed the weighted score cannot be defended without labelled data: the weights (0.4/0.2/0.1…), the 0.6 threshold and the cosine "demand fit" are all unlabelled guesses, and demand fit compared agent-written text, not source text. The owner had the brief reviewed by other AI assistants and brought back a redesign (2026-12-23), adopted here with the owner's answers.
+
+## Decision
+EDGE stops producing a 0–1 score. Each run ends in one of five **outcomes**, decided by code from verified evidence:
+
+| Order | Condition | Outcome |
+|---|---|---|
+| 1 | A deal-breaker is proven and not contradicted | Do Not Pursue |
+| 2 | No proven client need, or no proven principal service | Insufficient Evidence |
+| 3 | Every need is labelled None | Do Not Pursue |
+| 4 | No Direct match on a stated priority, or a deal-breaker check is unknown or disputed | Qualify Further |
+| 5 | No dated timing signal within the timing window | Monitor |
+| 6 | Everything else | Pursue |
+
+Code applies the rules in order and stops at the first match. Other missing facts are listed as gaps and do not change the outcome.
+
+**Evidence.**
+- Each source is split into numbered sentences when it is stored. Agents cite `source_id` and sentence numbers; code copies the text, so a stored quote always matches its source. The existing normalised substring check stays for claims in the old shape.
+- Uploaded documents up to a size limit are read in full; larger ones use retrieval.
+- Simple keyword rules flag sentences about priorities, needs, size, compliance and timing, and those sentences are always given to the agents.
+- If non-empty sources yield no client need, the collector retries once (this replaces the planned "gap loop").
+
+**Need matrix.**
+- Each client need carries its quote and whether it is a **stated priority** or a **passing mention**.
+- Each need is matched to the best principal service (with its quote) in one batched call. The label is **Direct, Partial, None or Unknown**, with a one-line reason:
+  - **Unknown:** we could not tell.
+  - **None:** the principal's material was checked and nothing fits.
+- Counts are shown (for example "2 direct, 1 partial, 1 unmatched"). There is no percentage and no similarity score.
+- Embeddings stay for retrieval only.
+
+**Deal-breakers** (only these unless the owner adds more):
+- **Below the minimum client size.** Default: a quoted employee count below **100**. The preferred range is 500–50,000, shown as information only. There is no maximum.
+- **A mandatory regulation the principal cannot meet.** The default list is **empty**, and an empty list means "not applicable", not "unknown".
+- **Financial distress**, proven only by a dated bankruptcy or insolvency filing, a debt default, or a going-concern warning.
+
+A single news item about layoffs or a lawsuit is a risk to show, not a deal-breaker.
+
+A check is **unknown** only when its sources failed or were never collected. Searching and finding no sign of distress counts as checked. Values the principal's documents state (with a quote) override the defaults, and the record says which source applied.
+
+**Timing.** A dated signal (a project, tender, expansion or leadership change) within the last **6 months** (owner, 2026-12-23), configurable.
+
+**Review.**
+- Advocate and Skeptic challenge need labels and deal-breaker findings; they no longer move scores. The deterministic arbiter marks an item **disputed** when a challenge cites a verified opposing quote. A disputed item cannot count towards Pursue or prove a deal-breaker.
+- The bounded rescoring (max 0.10 per dimension) is retired with the score.
+
+**Second checker (Groq).**
+- In one or two batched calls, Groq checks whether each quote, with its surrounding sentences, supports its claim and match label. Groq is not shown Gemini's confidence or the outcome.
+- A rejected item becomes disputed.
+- If Groq is unavailable, the outcome stands and is shown as **Not cross-checked**, never as passed.
+- Results are cached by quote, claim and model. Groq is used for this role only.
+
+**Agent roles** (all 7 kept, hard rule 2):
+
+| Agent | Job |
+|---|---|
+| Principal Company Analyst | services, ideal customer, deal-breaker settings |
+| Client Data Collector | research and numbered sources |
+| Client Context Synthesizer | client needs, facts and timing signals |
+| Lead Scoring Model | match needs to services and explain gaps; code decides the outcome |
+| Senior Compatibility Auditor | challenge matches, find contradictions, write the approver note |
+| Final Report Presenter | short executive report |
+| Outreach Strategist | outreach and first-call questions |
+
+**Approver.**
+- The Approval screen shows the outcome, the rule that produced it, open gaps and the cross-check status.
+- "What could change the outcome": code re-runs the rules with each unknown resolved.
+- The approver may **override** the outcome with a required reason. The override is stored beside the original, and both go to the audit log.
+
+**Zoho fields** (owner: reuse the existing set):
+- `EDGE_Verdict` takes the final outcome.
+- New `EDGE_Check_Status` takes Cross-checked, Not cross-checked or Disputed.
+- `EDGE_Run_ID` is unchanged.
+- `EDGE_Score` is left empty for new runs.
+- The rule that fired, the need counts, and any override with its reason go in the Description.
+
+**Old runs** stay viewable: each run records a `rubric_version`. Runs made before this change show their weighted score, labelled "scored with rubric v1".
+
+## Alternatives rejected
+- **Keep the score and tune the weights:** there are no labels to tune against (hard rule 7).
+- **Hybrid search (RRF/BM25) first:** it improves retrieval, not judgement. Kept as a last, conditional step, only if documents are still being missed after full reads and keyword flags.
+- **Gemini judging its own claims:** replaced by Groq, a different model family.
+- **Optional Advocate/Skeptic rebuttal round:** superseded by label challenges.
+- **A "do not upload confidential files" notice:** conflicts with decision 0011. The form instead states the fact: "documents are sent to Gemini's free tier, which may use them to improve Google's products."
+
+## Open (recorded in `docs/BLOCKERS.md` B16)
+- Groq's free-tier limits: reported as 10 requests a minute, 100 a day, 8,000 tokens a minute and 200,000 tokens a day. Confirm in the Groq console, and confirm its terms for a public site.
+- Whether Gemini's free-tier terms allow serving users in the EU, UK or Switzerland. Unverified; the owner checks.
+- Whether the `EDGE_Check_Status` field can be created on Zoho's Free edition.
+- The six synthetic test prospects and the outcome each is designed to trigger are owner-approved test fixtures. Results are reported as "fixture matched or not", never as accuracy.

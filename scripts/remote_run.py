@@ -8,7 +8,7 @@
 
 The access code is asked for without echo and is never printed or stored. `run` makes LIVE Gemini and Serper calls on the server, counted against
 the deployment's quota and the daily run cap. The default documents are the synthetic
-test inputs in inputs/ (hard rule 11: public or synthetic data only).
+test inputs in inputs/.
 
 wake:         times GET /healthz until the server answers (the free instance sleeps).
 principal:    uploads the principal document unless the server already has one.
@@ -145,6 +145,7 @@ def report(run: dict, seconds: float) -> list[str]:
             f"claims:        {summary.get('verified')} verified, {summary.get('dropped')} "
             f"failed verification (of {summary.get('total')})"
         )
+    out += _claim_lines(run.get("evidence") or {})
     mem = run.get("resources") or {}
     out.append(
         "memory (MB):   container peak {container_peak_mb}, now {container_current_mb}; "
@@ -166,6 +167,34 @@ def report(run: dict, seconds: float) -> list[str]:
         out.append(
             f"open error:    {e.get('stage')}/{e.get('agent')}: {e.get('error_type')}: "
             f"{e.get('error_message')}"
+        )
+    return out
+
+
+def _claim_lines(evidence: dict) -> list[str]:
+    """Which sources the run stored, and per dimension and side the claims verified and
+    dropped (with why), to tell "never written" from "written and rejected". Short
+    snippets only: no long document text."""
+    out = []
+    kinds = evidence.get("sources_by_kind")
+    if kinds is not None:
+        out.append("sources:       " + (", ".join(f"{k} {n}" for k, n in kinds.items()) or "none"))
+    verified, dropped = evidence.get("verified") or [], evidence.get("dropped") or []
+    dims = sorted({c.get("dimension") or "?" for c in verified + dropped})
+    for dim in dims:
+        for side in ("client", "principal"):
+            v = sum(1 for c in verified if c.get("dimension") == dim and c.get("side") == side)
+            d = sum(1 for c in dropped if c.get("dimension") == dim and c.get("side") == side)
+            label = f"{dim}/{side}"
+            state = f"verified {v}, dropped {d}" if v or d else "none written"
+            out.append(f"  {label:<34} {state}")
+    for c in dropped:
+        statement = str(c.get("statement") or "")[:120]
+        quote = str(c.get("quote") or "")[:80]
+        cited = f"sentences {c.get('sentences')}" if c.get("sentences") else f"quote: {quote}"
+        out.append(
+            f"dropped:       {c.get('dimension')}/{c.get('side')} {c.get('source_id')} "
+            f"{c.get('reason')}: {statement} | {cited}"
         )
     return out
 
@@ -296,15 +325,25 @@ def main(argv=None) -> int:
     if args.command in ("principal", "run", "show"):
         code = getpass.getpass("Access code: ")
     http = Http(args.url, code)
-    if args.command == "wake":
-        return wake(http)
+    if args.command == "show" and not args.run_id:
+        p.error("show needs a run id")
+    # The free instance sleeps when idle: every command waits for it first.
+    awake = wake(http)
+    if awake != 0 or args.command == "wake":
+        return awake
+    try:
+        return _command(http, args)
+    except OSError as e:  # timeouts and dropped connections: no traceback
+        print(f"network error: {type(e).__name__}: {e}. The server may have restarted; retry.")
+        return 1
+
+
+def _command(http, args) -> int:
     if args.command == "principal":
         return principal(http, Path(args.principal_doc))
     if args.command == "proxy-check":
         return proxy_check(http)
     if args.command == "show":
-        if not args.run_id:
-            p.error("show needs a run id")
         return show(http, args.run_id)
     doc = None if args.no_client_doc else Path(args.client_doc)
     return run(http, args.org, args.principal, doc)

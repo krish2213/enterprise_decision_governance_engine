@@ -152,7 +152,7 @@ def score_contexts(company: dict, client: dict, sources: dict[str, str], embedde
     company, client = company or {}, client or {}
     claims = [Claim.model_validate(c) for c in (company.get("claims") or [])]
     claims += [Claim.model_validate(c) for c in (client.get("claims") or [])]
-    verification = verify_claims(claims, sources or {})
+    verification = verify_claims(claims, sources or {}, dimensions=set(WEIGHTS))
 
     principal, prospect = typed_profiles(company, client)
 

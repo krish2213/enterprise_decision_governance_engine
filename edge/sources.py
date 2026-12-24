@@ -7,6 +7,7 @@ import logging
 import os
 
 from edge.scoring import is_missing
+from edge.sentences import number_sentences
 from edge.untrusted import wrap
 
 logger = logging.getLogger("edge")
@@ -38,12 +39,14 @@ def register_sources(
             repo.add_source(run_id, item["source_id"], kind, item["text"])
     elif out:
         logger.warning("sources of kind %s not stored: no run id", kind)
-    # What the LLM sees: labelled, delimited untrusted text. Raw text is stored above.
+    # What the LLM sees: labelled, delimited untrusted text as numbered sentences, which
+    # claims cite by number (decision 0012). The raw text is stored above; the numbering
+    # is recomputed from it when claims are verified.
     return [
         {
             "source_id": i["source_id"],
             "kind": kind,
-            "content": wrap(i["text"], kind, i["source_id"]),
+            "content": wrap(number_sentences(i["text"]), kind, i["source_id"]),
         }
         for i in out
     ]

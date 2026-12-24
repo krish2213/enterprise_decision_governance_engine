@@ -869,7 +869,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 ),
                 expected_output=(
                     "Valid JSON matching CompanyContext: 8 text fields (precise phrase or "
-                    "'not_available'), a typed 'profile', and 'claims' with source_id and exact quote."
+                    "'not_available'), a typed 'profile', and 'claims' with source_id and sentence numbers."
                 ),
                 output_pydantic=CompanyContext,
                 agent=company_agent,

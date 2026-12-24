@@ -45,7 +45,7 @@ def test_client_retrieval_is_per_run(repo, tmp_path):
     embed_and_store_documents(
         _folder(tmp_path, "b", {"doc.txt": "beta only in run b"}), b, embeddings=E, repo=repo
     )
-    got = retrieve_client_context("alpha", run_id=a, embeddings=E, repo=repo)
+    got = retrieve_client_context("alpha", run_id=a, embeddings=E, repo=repo, full_read_chars=0)
     assert got == ["alpha only in run a"]
 
 
@@ -71,7 +71,7 @@ def test_principal_retrieval_ranks_by_similarity_and_limits_k(repo, tmp_path):
     )
     embed_and_store_documents(folder, PRINCIPAL_SCOPE, embeddings=E, repo=repo)
     assert repo.count_chunks(PRINCIPAL_SCOPE) == 3
-    got = retrieve_context("beta", k=2, embeddings=E, repo=repo)
+    got = retrieve_context("beta", k=2, embeddings=E, repo=repo, full_read_chars=0)
     assert got[0] == "beta finance" and len(got) == 2
 
 
@@ -91,3 +91,44 @@ def test_expired_run_chunks_are_deleted_but_principal_chunks_stay(repo, tmp_path
     assert repo.delete_chunks_before(future, keep_scope=PRINCIPAL_SCOPE) == 1
     assert repo.count_chunks(run_id) == 0
     assert repo.count_chunks(PRINCIPAL_SCOPE) == 1
+
+
+class NoEmbeddings:
+    def embed_query(self, text):
+        raise AssertionError("a full read must not call the embedding API")
+
+
+def test_short_documents_are_read_in_full_one_item_per_file(repo, tmp_path):
+    folder = _folder(tmp_path, "p", {"a.txt": "alpha services", "b.txt": "beta finance"})
+    embed_and_store_documents(folder, PRINCIPAL_SCOPE, embeddings=E, repo=repo)
+    got = retrieve_context("q", k=1, embeddings=NoEmbeddings(), repo=repo, full_read_chars=1000)
+    assert got == ["alpha services", "beta finance"]
+
+
+def test_full_read_rebuilds_a_chunked_document_without_overlap(repo, tmp_path):
+    sentences = [f"Sentence number {i} says something specific about topic {i}." for i in range(60)]
+    text = " ".join(sentences)
+    run_id = repo.create_run("A")
+    embed_and_store_documents(
+        _folder(tmp_path, "c", {"doc.txt": text}), run_id, embeddings=E, repo=repo
+    )
+    assert repo.count_chunks(run_id) > 2  # really chunked, with overlaps
+    [got] = retrieve_client_context(
+        "q", run_id=run_id, embeddings=NoEmbeddings(), repo=repo, full_read_chars=10_000
+    )
+    assert " ".join(got.split()) == " ".join(text.split())
+
+
+def test_over_the_limit_retrieval_also_returns_chunks_with_flagged_sentences(repo, tmp_path):
+    files = {
+        "1.txt": "alpha alpha alpha",
+        "2.txt": "alpha beta",
+        "3.txt": "Our top priority is faster delivery.",
+        "4.txt": "gamma delta",
+    }
+    embed_and_store_documents(
+        _folder(tmp_path, "p", files), PRINCIPAL_SCOPE, embeddings=E, repo=repo
+    )
+    got = retrieve_context("alpha", k=2, embeddings=E, repo=repo, full_read_chars=0)
+    assert got[:2] == ["alpha alpha alpha", "alpha beta"]
+    assert "Our top priority is faster delivery." in got and "gamma delta" not in got

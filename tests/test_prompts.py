@@ -37,10 +37,12 @@ def test_context_tasks_request_claims_and_profiles():
     assert "+ PRINCIPAL_PROFILE_RULES" in main and "+ CLIENT_PROFILE_RULES" in main
 
 
-def test_claim_rules_require_source_id_and_exact_quote():
+def test_claim_rules_require_source_id_and_sentence_numbers():
     from edge.prompts import CLAIM_RULES
 
-    assert "source_id" in CLAIM_RULES and "copied exactly" in CLAIM_RULES
+    assert "source_id" in CLAIM_RULES and "sentences" in CLAIM_RULES
+    assert "Do not copy or retype the text" in CLAIM_RULES
+    assert "Any other name is discarded" in CLAIM_RULES
     assert "insufficient_evidence" in CLAIM_RULES
 
 

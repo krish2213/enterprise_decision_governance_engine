@@ -43,7 +43,7 @@ def gemini_model() -> str:
     """Model name for every agent, as "gemini/<model id>". No hard-coded default:
     the current Flash-Lite id must be confirmed in Google's docs or AI Studio.
 
-    CrewAI 1.11 uses its native Gemini provider (google-genai) only when the id
+    CrewAI (1.11 and 1.15.54, checked in source) uses its native Gemini provider (google-genai) only when the id
     starts with gemini-, gemma- or learnlm-; any other "gemini/<x>" goes to LiteLLM
     (not installed), and a bare "gemini-x" goes to the OpenAI provider, which would
     send the Gemini key to the wrong client. So the value is checked and a bare id
@@ -82,6 +82,15 @@ def review_debate_enabled() -> bool:
     if value not in ("on", "off"):
         raise ConfigError("EDGE_REVIEW_DEBATE must be 'on' or 'off'.")
     return value == "on"
+
+
+def full_read_chars() -> int:
+    """EDGE_FULL_READ_CHARS: documents up to this many characters in total (per scope)
+    are given to the agents whole; longer ones go through retrieval. 0 always retrieves."""
+    raw = os.getenv("EDGE_FULL_READ_CHARS", "12000").strip() or "12000"
+    if not raw.isdigit():
+        raise ConfigError("EDGE_FULL_READ_CHARS must be a whole number, 0 or more.")
+    return int(raw)
 
 
 def review_max_change() -> float:

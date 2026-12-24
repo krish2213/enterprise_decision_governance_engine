@@ -92,3 +92,12 @@ def test_tool_items_are_wrapped(monkeypatch, repo):
     assert item["content"].startswith("<untrusted_data")
     assert item["source_id"] in item["content"]
     assert "text" not in item
+
+
+def test_tool_items_show_numbered_sentences_and_store_the_raw_text(repo):
+    from edge.sources import register_sources
+
+    run_id = repo.create_run("Acme", "P")
+    [item] = register_sources("client_doc", ["First fact. Second fact."], run_id, repo)
+    assert "[1] First fact.\n[2] Second fact." in item["content"]
+    assert repo.list_sources(run_id)[item["source_id"]] == "First fact. Second fact."

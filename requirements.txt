@@ -1,24 +1,24 @@
 # Direct runtime dependencies only (transitive packages are resolved by pip).
 # Versions are pinned exactly to what is installed and used in this repo's venv
-# (recorded 2026-12-10; Phase B changes 2026-12-21). Never run an unpinned install of crewai or mcp.
+# (recorded 2026-12-10; Phase B changes 2026-12-21; CrewAI 1.15.54 upgrade 2026-12-23). Never run an unpinned install of crewai or mcp.
 # Dev tools live in requirements-dev.txt.
 
 # Web API
 Flask==3.1.3
 flask-cors==6.0.2
 Werkzeug==3.1.6
-python-dotenv==1.1.1
+python-dotenv==1.2.4  # crewai 1.15 needs >=1.2.2
 
 # Agents and tool server
-# CLAUDE.md asks for a tested CrewAI 1.15.x; 1.11.0 is what is installed and
-# is kept until an upgrade can be tested (see docs/BLOCKERS.md).
+# Latest releases that pass the full suite (hard rule 4, checked 2026-12-23).
+# mcp stays on 1.x: crewai and crewai-tools 1.15.54 require mcp<2 (mcp 2.4.1 exists).
 # The google-genai extra installs CrewAI's native Gemini provider; without it
 # LLM(model="gemini/...") raises ImportError on a clean install.
-crewai[google-genai]==1.11.0
-google-genai==1.65.0  # Apache-2.0; matches crewai 1.11.0's ~=1.65.0 extra
-crewai-tools[mcp]==1.11.0
-mcp==1.26.0
-pydantic==2.11.10
+crewai[google-genai]==1.15.54
+google-genai==1.65.0  # Apache-2.0; matches crewai 1.15.54's ~=1.65.0 extra
+crewai-tools[mcp]==1.15.54
+mcp==1.30.0
+pydantic==2.14.4
 
 # Retrieval and scoring (embeddings come from the Gemini API: decision 0007;
 # chromadb is still installed as a CrewAI dependency but EDGE does not import it)
@@ -44,4 +44,4 @@ langgraph-checkpoint-sqlite==3.2.0  # MIT; local and tests
 langgraph-checkpoint-postgres==3.3.0  # MIT; production (Neon); pulls psycopg-pool (LGPL-3.0-only)
 
 # HTTP (search, news, CRM)
-requests==2.32.5
+requests==2.34.2

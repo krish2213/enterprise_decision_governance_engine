@@ -123,19 +123,49 @@ class GeminiEmbedder:
             return [list(map(float, v)) for v in vectors]
 
 
-def gemini_embed_fn(model: str, api_key: str) -> Callable[[list[str], str], list[list[float]]]:
-    from google import genai
-    from google.genai import types
+API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+REQUEST_TIMEOUT_S = 60
 
-    client = genai.Client(api_key=api_key)
+
+def gemini_embed_fn(
+    model: str, api_key: str, post: Callable | None = None
+) -> Callable[[list[str], str], list[list[float]]]:
+    """One batchEmbedContents request per call, over plain HTTPS.
+
+    The google-genai SDK is not used here: it costs the tool server about 34 MB, and
+    the tool server needs only this call. The request is the one google-genai sends
+    (a test compares them). The key goes in a header, never in the URL or in errors.
+    """
+    if post is None:
+        import requests
+
+        post = requests.post
+    name = f"models/{model}"
+    url = f"{API_BASE}/{name}:batchEmbedContents"
 
     def embed(texts: list[str], task: str) -> list[list[float]]:
-        resp = client.models.embed_content(
-            model=model,
-            contents=texts,
-            config=types.EmbedContentConfig(task_type=task, output_dimensionality=EMBED_DIM),
-        )
-        return [e.values for e in (resp.embeddings or [])]
+        body = {
+            "requests": [
+                {
+                    "content": {"parts": [{"text": t}], "role": "user"},
+                    "taskType": task,
+                    "outputDimensionality": EMBED_DIM,
+                    "model": name,
+                }
+                for t in texts
+            ]
+        }
+        headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
+        resp = post(url, headers=headers, json=body, timeout=REQUEST_TIMEOUT_S)
+        try:
+            data = resp.json()
+        except ValueError:
+            data = {}
+        if resp.status_code != 200:
+            error = data.get("error") if isinstance(data, dict) else None
+            detail = str((error or {}).get("message") or "")[:300]
+            raise RuntimeError(f"Gemini embedding API HTTP {resp.status_code}: {detail}")
+        return [e.get("values") or [] for e in (data.get("embeddings") or [])]
 
     return embed
 

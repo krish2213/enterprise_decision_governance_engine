@@ -1,14 +1,15 @@
 # EDGE — Phased Plan (zero cost, live MVP)
 
-Work top to bottom, one phase per branch. Read `CLAUDE.md` first; hosting details are in `DEPLOYMENT.md`; why the plan changed is in `docs/decisions/0005`–`0008`.
+Work top to bottom, one phase per branch. Read `CLAUDE.md` first; hosting details are in `DEPLOYMENT.md`; why the plan changed is in `docs/decisions/0005`–`0008`; why scoring became a qualification outcome is in `0012`.
 
 ## First release (v2.0) scope — redrafted 2026-12-21
 The owner changed the direction from a replay-only demo to a **live, end-to-end MVP**, used for 2–3 demos a day:
 - **In:** real live runs on the deployed site (behind an access code), all 7 agents, LangGraph workflow with an approval step, real Zoho CRM push (India data centre) after human approval, Postgres in production, the corporate UI (Home, New analysis, Run, Review, Approval, read-only Audit log), basic CI, hosting on Vercel (frontend) + Render free (backend) + Neon (database), README with measured facts and limitations.
 - **Dropped:** the replay-only public mode, the mock CRM in deployments (it stays as a test fake), the 30-pair labelled evaluation and its results table, local Docker / docker compose.
 - **Later:** tracing, Promptfoo injection tests (live-model attacks; offline delimiter tests exist), SSE progress (polling for now), image publishing and protected deploys, the optional v1 baseline run.
-- **Competition (added 2026-12-22):** after v2 is complete the owner plans to submit EDGE to the Dubai Chamber Digital "Create AI Agent" competition. Rules, deadline and criteria are not yet recorded here; Phase E2 deepens the agent behaviour judges will look at.
+- **Competition (added 2026-12-22):** after v2 is complete the owner plans to submit EDGE to the Dubai Chamber Digital "Create AI Agent" competition. Rules, deadline and criteria are not yet recorded here; Phases E2 and E3 deepen the agent behaviour judges will look at; Phase G prepares the hand-in.
 - **Peer review (2026-12-22):** an outside AI review was triaged; accepted points are folded into the phases below and recorded in `docs/decisions/0009-peer-review-2026-12-22.md`.
+- **Scoring redesign (2026-12-23):** the weighted score is replaced by an evidence-backed qualification outcome (`docs/decisions/0012-qualification-outcome.md`). The remaining work is regrouped into four phases: E2, E3, F, G (G now includes the documentation formerly in Phase H).
 - **No accuracy claims:** without owner-written labels there is no measure of agreement; the README reports only measured facts (calls per run, citation pass rate, cold-start time).
 
 ## Done before the redraft
@@ -50,45 +51,139 @@ The owner changed the direction from a replay-only demo to a **live, end-to-end 
 ## Phase E — Access code and public safety (`access-and-public-safety`)
 - [x] `EDGE_ACCESS_CODE` required to start runs, upload, set up the principal, approve, reject and connect Zoho (and for downloads and outreach). Deny by default (no code configured: read-only). Wrong-code attempts rate limited per IP; `EDGE_DAILY_RUN_CAP`; one live run at a time. Client IP behind proxies (`EDGE_TRUSTED_PROXIES`) to be confirmed in E1.
 - [x] Without the code: read-only browsing of real past runs (`GET /api/runs`, `GET /api/runs/{id}` with timeline, evidence excerpts around each quote, review, decision, audit and CRM result), redacted (no error contexts, no approver email, no full documents).
-- [ ] Data notice on the input form: public or synthetic documents only. Moved to Phase F (the form is rebuilt there; the current UI cannot start runs after Phase E because it does not send the access code).
 **Accept:** every protected route refuses without the code; read-only routes leak no keys or long document text beyond the quoted excerpts. Verified with tests (2026-12-22).
 
 ## Phase E1 — Deploy spike on Render (`deploy-spike`)
 Moved forward from Phase G so the 512 MB and 0.1-CPU fit is known before the UI is built.
-- [ ] Owner: Neon project, Render Blueprint from `render.yaml`, secrets in Render (a separate Gemini project and key for the deployment). Claude: checklist (`docs/e1-deploy-spike.md`, done), `scripts/remote_run.py` (done) and each run's memory peak recorded on the server (done).
-- [ ] One real run on Render through the API: record peak memory, run duration, cold-start time and calls per run.
-- [ ] If memory or duration does not fit: decide (with the owner) between running the tool server in-process and resuming runs from the last stored stage. Neither is built in advance.
+- [x] Owner: Neon project, Render Blueprint from `render.yaml`, secrets in Render (a separate Gemini project and key for the deployment). Claude: checklist (`docs/e1-deploy-spike.md`), `scripts/remote_run.py` and each run's memory peak recorded on the server.
+- [x] One real run on Render through the API (run 8293f485, 2026-12-22): figures in `DEPLOYMENT.md` section 9. The spike found and fixed two bugs: the tool server got no keys on Render (its environment is cleaned by mcp; locally `.env` hid it), and evidence-collection errors were marked "recovered" when the run ended.
+- [x] Fit: it fits, with a thin memory margin (469 of 512 MB). Plan: trim what the tool server loads in Phase E2 (step 0); run the tools in-process only if that is not enough (owner may veto). Duration (131 s) fits.
+- [ ] Client-IP check (`proxy-check`) deferred to Phase G, where Vercel changes the proxy hops anyway.
 **Accept:** measurements recorded in `DEPLOYMENT.md`; the backend stays private (access code on) until Phase G.
 
-## Phase E2 — Agent depth and claim support (`agent-depth`) — owner-approved 2026-12-22
-- [ ] Scorer and Auditor do useful work instead of retyping tool output that code overrides: the Auditor writes the plain-language review summary for the approver; the Scorer states which evidence gaps matter most for the verdict. Numbers still come from code. All 7 agents kept; no extra calls.
-- [ ] Gap loop: when a dimension is `insufficient_evidence`, a collector agent chooses targeted searches and retries once, within the LLM and Serper budgets; calls counted under their own node.
-- [ ] Claim-support check (layer 2 after the exact-quote check): one batched Gemini call judges whether each verified quote supports its statement. A "no" flags and down-weights the claim on the Review screen; it is never deleted silently (the judge can be wrong, and it is the same model family that wrote the claims: say so in the UI and README). Support rate reported per run.
-- [ ] Untrusted text: a test that the Auditor's summary input (built from web and document text) is wrapped in the untrusted-data delimiters.
-- [ ] Optional, owner to decide after the spike: one Advocate/Skeptic rebuttal round (+2 calls per run).
-**Accept:** tests with fakes for all three; calls per run re-measured on one live run and `EDGE_LLM_MIN_CALLS_PER_RUN` updated from the measurement.
+## Remaining work — four phases
 
-## Phase F — Corporate UI (`phase-f-ui`)
-- [ ] Design system: CLAUDE.md tokens, light and dark themes, self-hosted IBM Plex Sans and Source Serif 4, shadcn/ui on Tailwind, 8-px grid, one page-header pattern, numbers right-aligned in tabular figures, no gradients.
-- [ ] Wake-up experience: the shell renders at once; the backend is pinged on first load; a calm status strip with elapsed time and a skeleton of the real page while the free server starts; actions disabled with the reason until ready.
-- [ ] Screens: Home (real past runs), New analysis, Run (agent timeline with status, duration, calls), Review (scores and claims left, source text with the exact quote highlighted right; support-check flags; Advocate/Skeptic; demand fit labelled "relative similarity, not calibrated"), Approval (approve or reject with reason, then Connect Zoho CRM).
-- [ ] Loading, empty and error states; keyboard navigation; visible focus; mobile layout. Remove the v1 wizard, `recharts`, the PDF export and unused packages.
-- [ ] Read-only Audit log screen (pulled into the first release by the owner, 2026-12-22): per run, the decision (who, when, reason, score, verdict) and CRM push events from `audit_log`; visible without the access code, redacted.
-**Accept:** `npm run build` clean; keyboard-only run-through works; no unused dependencies.
+### Phase E2 — Evidence and outcome (`agent-depth`)
+The core of decision 0012. Each step: failing test first, one commit, calls and memory noted.
+- [x] **0. Groundwork.**
+  - [x] CrewAI and `crewai-tools` 1.15.54, `mcp` 1.30.0: the latest releases that pass the suite (`mcp` 2.x is blocked by CrewAI's `mcp<2`). 445 tests passed in a fresh venv. Offline memory floor 362 → 377 MB. Details are in B3. The live smoke run comes with the step 7 run.
+  - [x] Tool-server trim: embeddings use plain HTTPS instead of the google-genai SDK (the request is checked against the SDK's own), and `numpy` is no longer preloaded. Tool server 132 → 91 MB; floor 377 → 336 MB (Windows). In-process tools are not needed. The Render figure comes with the step 7 run.
+  - Already on the branch: `remote_run` wakes the server before every command (ba8dc93); decision 0011 and the E1 results.
+- [x] **1. Diagnosis** (2026-12-23). `remote_run show` breaks the claims down per dimension and side, and lists each dropped claim with its reason. Run 8293f485:
+  - **Written and rejected.** The client need was written once and dropped as `quote_not_in_source`. The agent reworded the source while quoting it ("Burger King's current strategic priorities include…" where the uploaded document says "The company's current strategic priorities include…"). The check worked as designed; step 2 removes the cause.
+  - **Second finding:** a claim was filed under a dimension that does not exist (`target_financial_stability_indicator`) and was silently not counted. Step 2 validates dimension names against a fixed list, and drops and logs unknown ones.
+  - The uploaded document is 2,156 characters, well within a full read (step 3).
+- [x] **2. Numbered sentences** (2026-12-24; tests with fakes, not yet run live).
+  - Sources are stored as numbered sentences. Agents cite `source_id` and sentence numbers, and code copies the text.
+  - Old-shape claims keep the substring check.
+  - Claim dimensions come from a fixed list; an unknown name is dropped with the reason `unknown_dimension`, never silently ignored.
+  - Check: every stored quote matches its source exactly.
+- [x] **3. Coverage** (2026-12-24; tests with fakes, not yet run live).
+  - [x] Documents up to `EDGE_FULL_READ_CHARS` (default 12,000 characters per scope) are rebuilt from their chunks and read in full, with no embedding call; longer ones use retrieval plus every chunk with a priority, need or compliance sentence.
+  - [x] Keyword flags for sentences about priorities, needs, size, compliance and timing, shown in the numbered view (`[4] (priority, need) ...`). On the synthetic Burger King document, the sentence lost in run 8293f485 is flagged `priority, need`.
+  - Moved to step 4: the single retry when non-empty sources yield no client need. Step 4 reshapes the Synthesizer's output, and the retry checks that output.
+- [ ] **4. Need matrix and timing.**
+  - The Synthesizer lists needs (quote; stated priority or passing mention), facts, and dated timing signals. If non-empty client sources yield no verified need, it is asked once more (the retry moved here from step 3).
+  - The Scorer matches all needs to principal services in one batched call: Direct, Partial, None or Unknown, with a reason and the service quote.
+  - The principal analyst outputs deal-breaker settings with quotes; the defaults are in decision 0012.
+  - This also covers B15: a client's required partner capacity becomes a need matched against the principal's stated capacity.
+- [ ] **5. Outcome rules.**
+  - The six ordered rules live in code (`edge/outcome.py`), with a test for each rule and for the first-match order. The rule that fired and the gaps are stored.
+  - Retired: weighted dimensions, the 0.6 threshold, and cosine demand fit. Embeddings remain for retrieval only.
+- [ ] **6. Agents and review.**
+  - Advocate and Skeptic challenge labels, and the arbiter marks items disputed. Bounded rescoring is retired.
+  - The Auditor writes the approver note. The Reporter writes a short executive report.
+  - Test: the Auditor's input is wrapped in the untrusted-data delimiters.
+- [ ] **7. Records, API and CRM.**
+  - `rubric_version` on runs. The public view shows new runs as outcomes and old runs as "scored with rubric v1".
+  - `GET /api/runs/{id}` returns the outcome, rule, need matrix and gaps.
+  - Zoho mapping per decision 0012: outcome into `EDGE_Verdict`, `EDGE_Check_Status`, Description lines.
+  - `remote_run` prints the outcome.
 
-## Phase G — Deploy live (`deploy-live`)
-- [ ] Owner: Neon project, Render Blueprint, Vercel project `edge-business`, Zoho API Console client (zoho.in), secrets in each host. Claude: `render.yaml`, `frontend/vercel.json`, checklists.
-- [ ] Smoke on the live URLs: `/healthz`, `/api/version`, one full run, approve, lead visible in Zoho. Record calls per run, peak memory and cold-start time.
-- [ ] Label-free measurements (owner-approved, about 100 Gemini calls in total, within one day's 500): the same client pair run 3 times with the LLM response cache bypassed for those runs (search results stay cached, so only model variation is measured), reporting the spread of scores and verdicts; plus one run with `EDGE_REVIEW_DEBATE=off` to show the review's effect. Facts only, no accuracy claims.
-- [ ] Judge access: a dedicated access code for judges, and a short recorded walkthrough of a full run, including the Zoho push, as a backup to the live site.
-**Accept:** the full flow works on `edge-business.vercel.app` with the backend asleep at the start.
+**Accept:**
+- Tests pass on SQLite and Postgres (CI).
+- One live run on Render, recording: outcome and rule, Gemini calls, Serper credits, peak memory, claims verified.
+- `EDGE_LLM_MIN_CALLS_PER_RUN` updated from that run.
+- `docs/api-changes.md` updated.
 
-## Phase H — Documentation
-- [ ] README: problem, Mermaid architecture, live URL, quickstart (`python -m edge.serve`, `npm run dev`), measured facts, limitations (free-tier sleep, 512 MB, quota, free-tier LLM data use, a quote existing in a source does not prove it supports the claim), link to the archived v1 tag.
-- [ ] One page on users and value: who uses EDGE (a B2B sales or partnerships team), the manual work it replaces, and what it does not do. Measured times only.
-- [ ] Up-front notice: synthetic or public data only, because the Gemini free tier may use inputs to improve Google's products.
-- [ ] Competition write-up, once the owner supplies the rules and criteria.
-- [ ] Decision notes kept current; short demo script.
+### Phase E3 — Cross-check and decision aids (`decision-aids`)
+- [ ] **Groq cross-check.**
+  - Before the first use: the owner confirms the free-tier limits and terms in the Groq console (B16). Use the HTTP API through an already-installed client if possible; otherwise ask for the package (rule 3).
+  - `GROQ_API_KEY`, `GROQ_MODEL` and the limits live in configuration. Calls are counted, capped and cached.
+  - One or two batched calls per run. A rejection marks the item disputed.
+  - A simulated outage leaves the outcome unchanged and visibly "Not cross-checked".
+- [ ] **What could change the outcome.** Code re-runs the rules with each unknown or disputed item resolved both ways, and lists the outcomes that would change.
+- [ ] **First-call questions.** The Outreach Strategist turns open gaps into questions.
+- [ ] **Override.** The approver may change the outcome with a required reason, through `approve`. It is stored beside the original, recorded in the audit log, and the final outcome is pushed to Zoho.
+- [ ] **Synthetic prospects.**
+  - About six made-up prospects (labelled synthetic), each designed to trigger one rule; the owner approves the intended outcomes.
+  - Three of them are rerun three times with the LLM cache off and search cached: about 300 Gemini calls spread over two days, and about 54 Serper credits once.
+  - Report: fixture matched or not, and how often outcomes changed between reruns. No accuracy claims.
+- [ ] **Conditional: hybrid search.** Combined keyword (BM25) and meaning-based search with rank fusion (RRF), only if the reruns show document sentences still being missed.
+
+**Accept:**
+- Tests with fakes, including the Groq outage.
+- One live run with the cross-check, recording Groq calls per run.
+- The synthetic-prospect results recorded in `docs/` as measured facts.
+
+### Phase F — Corporate UI (`phase-f-ui`)
+- [ ] **Design system:** the `CLAUDE.md` tokens, light and dark themes, self-hosted IBM Plex Sans and Source Serif 4, shadcn/ui on Tailwind, an 8-px grid, one page-header pattern, numbers right-aligned in tabular figures, no gradients. The owner's logos (`frontend/public/brand`) are used here, and the palette matches them (owner, 2026-12-23): logo orange accent, logo ink text, tokens in `CLAUDE.md`.
+- [ ] **Wake-up experience:** the shell renders at once; the backend is pinged on first load; a calm status strip shows elapsed time and a skeleton of the real page while the free server starts; actions stay disabled, with the reason, until it is ready.
+- [ ] **Screens:**
+  - Home (real past runs, with their outcome).
+  - New analysis, with the data note: "documents are sent to Gemini's free tier, which may use them" (decision 0012).
+  - Run (agent timeline with status, duration and calls).
+  - Review: the outcome and its rule; the need matrix with both quotes highlighted in their sources; fit, timing and risk shown separately; per claim its source type, date, check status and any opposing quote; Advocate/Skeptic challenges.
+  - Approval: outcome, gaps, cross-check status, what could change the outcome, approve or reject with reason, override with reason, then Connect Zoho CRM.
+  - Read-only Audit log.
+  - Old runs render as rubric v1.
+- [ ] **On every screen:** loading, empty and error states; keyboard navigation; visible focus; mobile layout.
+- [ ] **Remove:** the v1 wizard, `recharts`, the PDF export and unused packages. Close their Dependabot pull requests.
+
+**Accept:** `npm run build` is clean, a keyboard-only run-through works, and there are no unused dependencies.
+
+### Phase G — Go live and hand in (`deploy-live`; includes the former Phase H)
+- [ ] **Owner:**
+  - Vercel project `edge-business`.
+  - Zoho API Console client (zoho.in) with redirect `https://edge-business.vercel.app/api/crm/zoho/callback`.
+  - Zoho custom fields `EDGE_Verdict`, `EDGE_Check_Status` and `EDGE_Run_ID`, if the Free edition allows them (B16).
+  - Groq key in Render.
+- [ ] **Claude:**
+  - `frontend/vercel.json`.
+  - `render.yaml` maps Render's commit variable to `git_sha`.
+  - `EDGE_TRUSTED_PROXIES` set for Vercel → Render, confirmed with `proxy-check`.
+  - The runbook (deploy, roll back, rotate keys, tear down).
+- [ ] **Smoke on the live URLs:**
+  - `/healthz` and `/api/version`.
+  - One full run starting with the backend asleep, then approve.
+  - The first real Zoho push, with the lead visible in Zoho, closing the B6 and B16 checks.
+  - Record calls per run, peak memory and cold-start time.
+- [ ] **Competition:**
+  - A judges' access code (rotated afterwards).
+  - A short recorded walkthrough of a full run, including the Zoho push.
+  - The competition write-up, once the owner supplies the rules and deadline.
+- [ ] **README:**
+  - Problem, Mermaid architecture, live URL, quickstart, measured facts.
+  - Limitations: free-tier sleep, 512 MB, quota, "a verified quote proves the text exists, and the cross-check is a second model's opinion".
+  - One page on users and value.
+  - A link to the archived v1 tag. Decision notes kept current.
+
+**Accept:**
+- The full flow works on `edge-business.vercel.app` from a sleeping backend.
+- The README claims match the implemented behaviour.
 
 ## Optional backlog
-Scoring calibration (graded rule steps, demand-fit rescaling against a reference; needs real outcomes first), scoring version stamped on each run, Tracing (Langfuse or Phoenix), Promptfoo injection tests, SSE progress, release pipeline, resume a run from its last stage (if the spike shows it is needed), v1 baseline run, principal-capacity size rule (B15), CrewAI 1.15.x upgrade (B3), Docling for PDF tables.
+- Tracing (Langfuse or Phoenix).
+- Promptfoo injection tests.
+- SSE progress.
+- Release pipeline.
+- Resume a run from its last stage.
+- v1 baseline run.
+- Docling for PDF tables.
+- Run the tools in-process (only if the E2 memory trim is not enough).
+
+Retired by decision 0012:
+- Score calibration.
+- The weighted rubric.
+- The optional rebuttal round.
+- The Gemini self-judge claim check.
