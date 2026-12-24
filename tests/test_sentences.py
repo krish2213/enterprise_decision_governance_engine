@@ -50,3 +50,27 @@ def test_empty_text_has_no_sentences():
 
 def test_number_sentences_labels_each_from_one():
     assert number_sentences("Alpha one. Beta two.") == "[1] Alpha one.\n[2] Beta two."
+
+
+def test_flags_mark_priorities_needs_size_compliance_and_timing():
+    from edge.sentences import sentence_flags
+
+    assert sentence_flags(
+        "The company's current strategic priorities include improving consistency."
+    ) == ["priority", "need"]
+    assert sentence_flags("It runs 18,000 restaurants in 100 countries.") == ["size"]
+    assert sentence_flags("Revenue was $1.8 billion.") == ["size"]
+    assert sentence_flags("All suppliers must hold ISO 22000 and Halal certification.") == [
+        "need",
+        "compliance",
+    ]
+    assert sentence_flags("A vendor tender opens in Q3 2026.") == ["timing"]
+    assert sentence_flags("The logo is red.") == []
+
+
+def test_numbered_view_shows_flags_before_the_text():
+    text = "The logo is red. Its priority is lower costs."
+    assert (
+        number_sentences(text)
+        == "[1] The logo is red.\n[2] (priority) Its priority is lower costs."
+    )

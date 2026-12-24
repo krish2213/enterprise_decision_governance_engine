@@ -84,6 +84,15 @@ def review_debate_enabled() -> bool:
     return value == "on"
 
 
+def full_read_chars() -> int:
+    """EDGE_FULL_READ_CHARS: documents up to this many characters in total (per scope)
+    are given to the agents whole; longer ones go through retrieval. 0 always retrieves."""
+    raw = os.getenv("EDGE_FULL_READ_CHARS", "12000").strip() or "12000"
+    if not raw.isdigit():
+        raise ConfigError("EDGE_FULL_READ_CHARS must be a whole number, 0 or more.")
+    return int(raw)
+
+
 def review_max_change() -> float:
     """EDGE_REVIEW_MAX_CHANGE: most the review may move one dimension score (0-1)."""
     raw = os.getenv("EDGE_REVIEW_MAX_CHANGE", "0.10").strip() or "0.10"

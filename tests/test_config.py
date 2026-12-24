@@ -209,3 +209,16 @@ def test_review_settings_reject_bad_values(monkeypatch, name, value):
 def test_review_max_change_default(monkeypatch):
     monkeypatch.delenv("EDGE_REVIEW_MAX_CHANGE", raising=False)
     assert config.review_max_change() == 0.10
+
+
+def test_full_read_chars_default_override_and_validation(monkeypatch):
+    import config
+
+    monkeypatch.delenv("EDGE_FULL_READ_CHARS", raising=False)
+    assert config.full_read_chars() == 12_000
+    monkeypatch.setenv("EDGE_FULL_READ_CHARS", "0")
+    assert config.full_read_chars() == 0
+    for bad in ("-1", "lots", "2.5"):
+        monkeypatch.setenv("EDGE_FULL_READ_CHARS", bad)
+        with pytest.raises(config.ConfigError):
+            config.full_read_chars()

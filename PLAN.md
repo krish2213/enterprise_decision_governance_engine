@@ -78,12 +78,12 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - Old-shape claims keep the substring check.
   - Claim dimensions come from a fixed list; an unknown name is dropped with the reason `unknown_dimension`, never silently ignored.
   - Check: every stored quote matches its source exactly.
-- [ ] **3. Coverage.**
-  - Uploads up to a size limit are read in full (`EDGE_FULL_READ_CHARS`); larger ones use retrieval.
-  - Keyword flags for sentences about priorities, needs, size, compliance and timing.
-  - One retry if non-empty sources yield no client need.
+- [x] **3. Coverage** (2026-12-24; tests with fakes, not yet run live).
+  - [x] Documents up to `EDGE_FULL_READ_CHARS` (default 12,000 characters per scope) are rebuilt from their chunks and read in full, with no embedding call; longer ones use retrieval plus every chunk with a priority, need or compliance sentence.
+  - [x] Keyword flags for sentences about priorities, needs, size, compliance and timing, shown in the numbered view (`[4] (priority, need) ...`). On the synthetic Burger King document, the sentence lost in run 8293f485 is flagged `priority, need`.
+  - Moved to step 4: the single retry when non-empty sources yield no client need. Step 4 reshapes the Synthesizer's output, and the retry checks that output.
 - [ ] **4. Need matrix and timing.**
-  - The Synthesizer lists needs (quote; stated priority or passing mention), facts, and dated timing signals.
+  - The Synthesizer lists needs (quote; stated priority or passing mention), facts, and dated timing signals. If non-empty client sources yield no verified need, it is asked once more (the retry moved here from step 3).
   - The Scorer matches all needs to principal services in one batched call: Direct, Partial, None or Unknown, with a reason and the service quote.
   - The principal analyst outputs deal-breaker settings with quotes; the defaults are in decision 0012.
   - This also covers B15: a client's required partner capacity becomes a need matched against the principal's stated capacity.

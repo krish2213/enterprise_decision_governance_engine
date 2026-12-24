@@ -56,6 +56,60 @@ def sentence_spans(text: str) -> list[tuple[int, int]]:
     return out
 
 
+# Keyword rules that flag sentences the agents must not miss (decision 0012). Simple and
+# deterministic on purpose: a flag only draws attention, it never decides anything.
+_UNITS = (
+    r"employees|staff|people|workers|headcount|restaurants|stores|locations|outlets|sites"
+    r"|branches|franchises|countries|markets|units|plants|factories"
+)
+FLAG_RULES: tuple[tuple[str, re.Pattern], ...] = (
+    ("priority", re.compile(r"\bpriorit|\bstrateg|\bgoals?\b|\bobjectives?\b|\bfocus", re.I)),
+    (
+        "need",
+        re.compile(
+            r"\bneed|\brequire|\bmust\b|\bseek|\blooking for|\bchalleng|\bpain point"
+            r"|\bproblem|\bstruggl|\bgaps?\b|\bshortage|\bimprov|\breduc|\baccelerat",
+            re.I,
+        ),
+    ),
+    (
+        "size",
+        re.compile(
+            rf"\d[\d,.]*\+?\s*(?:{_UNITS})\b|\brevenue|\bturnover"
+            r"|[$\u20ac\u00a3]\s?\d[\d,.]*\s*(?:million|billion|bn|m|b)?\b|\d\s*(?:million|billion)\b",
+            re.I,
+        ),
+    ),
+    (
+        "compliance",
+        re.compile(
+            r"\bregulat|\bcomplian|\bcertif|\bISO\s?\d|\bFDA\b|\bGDPR\b|\bHIPAA\b|\bSOC\s?2"
+            r"|\bhalal|\bkosher|\blicen[cs]|\baudit",
+            re.I,
+        ),
+    ),
+    (
+        "timing",
+        re.compile(
+            r"\bQ[1-4]\b|\b(?:this|next) (?:year|quarter|month)|\bwithin \d+|\bdeadline"
+            r"|\btender|\bRFP\b|\bRFQ\b|\blaunch|\broll ?out|\bupcoming|\bby (?:the )?end of",
+            re.I,
+        ),
+    ),
+)
+
+
+def sentence_flags(sentence: str) -> list[str]:
+    """Names of the flag rules that match, in a fixed order."""
+    return [name for name, rule in FLAG_RULES if rule.search(sentence)]
+
+
 def number_sentences(text: str) -> str:
-    """The text as the agents see it: one "[n] sentence" per line, numbered from 1."""
-    return "\n".join(f"[{i}] {text[s:e]}" for i, (s, e) in enumerate(sentence_spans(text), 1))
+    """The text as the agents see it: one "[n] sentence" per line, numbered from 1, with
+    any flags in brackets before the sentence ("[4] (priority, need) ...")."""
+    lines = []
+    for i, (s, e) in enumerate(sentence_spans(text), 1):
+        flags = sentence_flags(text[s:e])
+        label = f"({', '.join(flags)}) " if flags else ""
+        lines.append(f"[{i}] {label}{text[s:e]}")
+    return "\n".join(lines)
