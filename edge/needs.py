@@ -48,6 +48,7 @@ class Cited(BaseModel):
     quote_parts: list[str] = Field(
         default_factory=list, description="Filled by the system; leave empty"
     )
+    cited_as: str | None = Field(default=None, description="Filled by the system; leave empty")
 
 
 class Service(Cited):
@@ -91,6 +92,18 @@ def _raw_id(raw, key: str) -> str | None:
     return raw.get(key) if isinstance(raw, dict) else None
 
 
+def _resolve_kind(obj, sources: dict[str, str]):
+    """An item citing only a source kind ("web_company_size_and_scale", without the part
+    after the colon) is pointed at that kind's source when the run has exactly one; the
+    id as written is kept in `cited_as`. With none or several it stays unknown_source."""
+    if obj.source_id in sources or ":" in obj.source_id:
+        return obj
+    same_kind = [sid for sid in sources if sid.split(":", 1)[0] == obj.source_id]
+    if len(same_kind) != 1:
+        return obj
+    return obj.model_copy(update={"source_id": same_kind[0], "cited_as": obj.source_id})
+
+
 def _verify(model, raws, sources: dict[str, str], side: str, item: str, id_key: str):
     """(verified models, dropped entries). Ids must be unique; the first one wins."""
     verified, dropped, seen = [], [], set()
@@ -101,6 +114,7 @@ def _verify(model, raws, sources: dict[str, str], side: str, item: str, id_key: 
             dropped.append({"item": item, "id": _raw_id(raw, id_key), "reason": "invalid_item"})
             continue
         ident = getattr(obj, id_key)
+        obj = _resolve_kind(obj, sources)
         reason = None
         if obj.source_id not in sources:
             reason = "unknown_source"

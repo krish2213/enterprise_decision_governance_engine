@@ -71,6 +71,9 @@ NEED_MATCH_RULES = (
     "  Partial : the service addresses part of the need (service_id required).\n"
     "  None    : the principal's services were checked and nothing fits (service_id null).\n"
     "  Unknown : you cannot tell from what is given (service_id null).\n"
+    "When the need states a figure (locations, markets, days, headcount), Direct requires "
+    "the service's stated figure to meet it; a smaller figure is Partial at most, and the "
+    "reason names both figures.\n"
     "reason is one line. Use only the ids given; a match with an unknown id is discarded and "
     "the need stays Unknown.\n"
 )

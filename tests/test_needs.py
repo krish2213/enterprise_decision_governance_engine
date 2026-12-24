@@ -377,3 +377,24 @@ def test_a_date_found_in_the_cited_text_is_marked_as_read_from_the_source():
     }
     m = build_need_matrix({}, client, [], sources, today=TODAY)
     assert [s["date_read_by"] for s in m["timing"]["signals"]] == ["source", "source", "agent"]
+
+
+def test_a_bare_source_kind_is_resolved_when_the_run_has_one_source_of_it():
+    sources = SOURCES | {"web_company_size_and_scale:abc": "It employs 150,000 people."}
+    fact = {
+        "kind": "employees",
+        "value": "150,000",
+        "source_id": "web_company_size_and_scale",
+        "sentences": [1],
+    }
+    m = build_need_matrix({}, {"facts": [fact]}, [], sources, today=TODAY)
+    assert m["facts"][0]["source_id"] == "web_company_size_and_scale:abc"
+    assert m["facts"][0]["cited_as"] == "web_company_size_and_scale"
+    assert m["facts"][0]["quote"] == "It employs 150,000 people."
+
+
+def test_a_bare_source_kind_with_several_sources_stays_unknown():
+    sources = SOURCES | {"news:a": "One.", "news:b": "Two."}
+    fact = {"kind": "employees", "value": "x", "source_id": "news", "sentences": [1]}
+    m = build_need_matrix({}, {"facts": [fact]}, [], sources, today=TODAY)
+    assert bare(m["dropped"]) == [{"item": "fact", "id": "employees", "reason": "unknown_source"}]

@@ -96,6 +96,9 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
     - Two of the 4 listed signals were not timing events (holiday traffic, a pilot practice). The prompt now limits timing signals to a project, tender, expansion or leadership change, and excludes sales, traffic, promotions and long-term targets.
     - N1 bundled three needs into one; N3 was matched Partial to an analytics platform because the principal's capacity (4,000 locations) was not listed as a service. The prompts now ask for one need per object and for a stated capacity as its own service.
     - Two facts were dropped as `unknown_source`. Dropped items now keep the source_id they cited, so the next run shows why.
+  - Live run 407995e6 (2026-12-24, after the fixes; 15 Gemini calls + 1 embedding, 0 Serper credits, 107 s, program memory 340.6 MB): 9 services including "supports over 4,000 QSR locations"; 5 separate stated-priority needs, 4 Direct and 1 None; 1 news timing signal dated 2026-12-19 from its `published` date, inside the window. Two further findings, fixed (tests with fakes):
+    - N5 ("at least 5,000 locations") was labelled Direct against "over 4,000 locations". The match rules now say a smaller stated figure is Partial at most, with both figures in the reason. Step 6's label challenges and the E3 cross-check remain the checks on this.
+    - The headcount fact cited `web_company_size_and_scale` without the part after the colon. When a run has exactly one source of the cited kind, code now points the item at it and keeps the id as written in `cited_as`; with several it stays `unknown_source`.
 - [ ] **5. Outcome rules.**
   - The six ordered rules live in code (`edge/outcome.py`), with a test for each rule and for the first-match order. The rule that fired and the gaps are stored.
   - Retired: weighted dimensions, the 0.6 threshold, and cosine demand fit. Embeddings remain for retrieval only.
