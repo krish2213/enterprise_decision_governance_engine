@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import logging
 import os
 import sys
 
@@ -18,14 +19,33 @@ from rag.doc_retriever import retrieve_client_context, retrieve_context
 mcp = FastMCP("sales_agent")
 
 
+def record_memory() -> None:
+    """Save this process's memory for the run (Render's 512 MB limit). The API's view of
+    a child's peak is not reliable on Linux, so the tool server reports its own.
+    Measurement only: a failure is logged and never breaks a tool."""
+    run_id = os.getenv("EDGE_RUN_ID")
+    if not run_id:
+        return
+    try:
+        from edge import resources
+
+        get_repository().save_artifact(run_id, "tool_server_memory", resources.process_status())
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("edge").warning("tool server memory not recorded (%s)", type(e).__name__)
+
+
 def stdout_to_stderr(fn):
     """stdout is the protocol channel to the pipeline: anything a tool (or a library
-    it calls) prints goes to stderr instead. Logging already goes to stderr."""
+    it calls) prints goes to stderr instead. Logging already goes to stderr. After each
+    call the tool server records its own memory for the run."""
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         with contextlib.redirect_stdout(sys.stderr):
-            return fn(*args, **kwargs)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                record_memory()
 
     wrapper._stdout_to_stderr = True
     return wrapper

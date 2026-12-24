@@ -201,7 +201,10 @@ def upload_client():
 
 # ── runs ────────────────────────────────────────────────────────────────────
 def _run_pipeline(run_id: str, org_name: str, principal_company_name: str, uploads: list):
+    from edge import resources
+
     repo = _repo()
+    sampler = None
     try:
         repo.update_run(run_id, status="running", current_stage="initializing")
         if uploads:
@@ -212,20 +215,23 @@ def _run_pipeline(run_id: str, org_name: str, principal_company_name: str, uploa
             with use_run(run_id):  # embedding requests are counted against this run
                 embed_and_store_documents(folder, run_id, repo=repo)
         # Analysis (all 7 agents) runs inside the workflow and stops at approval.
-        _workflow().start(run_id, org_name, principal_company_name)
+        with resources.AnonSampler() as sampler:
+            _workflow().start(run_id, org_name, principal_company_name)
     except Exception as e:
         log_error("pipeline", "api", e, {"run_id": run_id, "org_name": org_name})
         repo.fail_run(run_id, public_message(f"{type(e).__name__}: {e}"), stage="failed")
     finally:
-        _record_memory(repo, run_id)
+        _record_memory(repo, run_id, sampler)
 
 
-def _record_memory(repo, run_id: str) -> None:
-    """Save the memory peak after the analysis (measurement only: never fails a run)."""
+def _record_memory(repo, run_id: str, sampler=None) -> None:
+    """Save the memory figures after the analysis (measurement only: never fails a run)."""
     from edge import resources
 
     try:
-        snapshot = resources.memory_snapshot()
+        snapshot = resources.memory_snapshot(
+            sampler=sampler, tool_server=repo.get_artifact(run_id, "tool_server_memory")
+        )
         repo.save_artifact(run_id, "resources", snapshot)
         logger.info("run %s memory: %s", run_id, snapshot)
     except Exception as e:
