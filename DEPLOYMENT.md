@@ -102,3 +102,19 @@ Render free web service (Singapore, 0.1 CPU, 512 MB) and Neon free Postgres (Sin
   - Evidence-collection errors were marked "recovered" when a run finished, which hid that first failure.
 - **Not checked yet:** the client-IP check behind proxies, deferred to Phase G.
 
+### Run after E2 steps 0–3 (2026-12-24, run `1d783f89`)
+Same documents and principal, on CrewAI 1.15.54 and `mcp` 1.30.0, with numbered-sentence claims and full reads. One measurement each.
+
+| Measure | Result |
+|---|---|
+| Run wall time | 161 s (the review ran this time) |
+| Gemini calls | 18 (Flash-Lite, including Advocate and Skeptic) + 1 embedding call (full reads: no query embeddings) |
+| Serper credits | 0 (all cached from the earlier runs) |
+| Claims | 11 verified of 12; the client's priority need verified (it was dropped in `8293f485`) |
+| Result | scored 0.886, reviewed 0.949; `target_size_fit` insufficient because of the size rule (B15), not missing evidence |
+| Memory | container peak 512.0 MB including file cache; API process peak 375 MB (327 in E1) |
+
+- **The memory figures in this run are incomplete.** The container peak includes the kernel's file cache, and the "children peak" (362 MB) turned out to include the API's memory at fork time, so the tool server's real size is unknown. Fixed afterwards: program memory is sampled during the run, and the tool server records its own peak. Re-measure on the next run.
+- **Seen in this run:** CrewAI 1.15.54 raised the API process peak by about 48 MB on Render. `crewai_tools` alone adds about 42 MB on import (Windows), and EDGE uses only its MCP adapter. Proposal to the owner: use `mcpadapt` directly and remove `crewai-tools`.
+- **Rule 4's live smoke run for the upgrade:** passed (the run completed, and the review ran).
+
