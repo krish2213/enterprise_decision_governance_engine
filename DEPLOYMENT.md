@@ -118,3 +118,17 @@ Same documents and principal, on CrewAI 1.15.54 and `mcp` 1.30.0, with numbered-
 - **Seen in this run:** CrewAI 1.15.54 raised the API process peak by about 48 MB on Render. `crewai_tools` alone adds about 42 MB on import (Windows), and EDGE uses only its MCP adapter. Proposal to the owner: use `mcpadapt` directly and remove `crewai-tools`.
 - **Rule 4's live smoke run for the upgrade:** passed (the run completed, and the review ran).
 
+### Run after the `mcpadapt` swap (2026-12-24, run `819f9348`)
+Same inputs, after decision 0013 (`crewai-tools` removed) and the memory instrumentation. Each figure is a single measurement.
+
+| Memory on Render (Linux) | Before (`1d783f89`, with `crewai-tools`) | After (`819f9348`) |
+|---|---|---|
+| API process peak | 375 MB | 300.5 MB |
+| Tool server peak (its own figure) | not measured | 97.4 MB |
+| Program memory peak (container, without file cache) | not measured | 334.7 MB of 512 |
+| Container peak including file cache | 512.0 MB | 376.5 MB |
+
+- **Evidence:** 12 of 12 claims verified, and all six dimensions scored. In `1d783f89`, size had been insufficient.
+- **Calls:** 13 Gemini calls and 1 embedding call before the failure.
+- **Failed:** "The review tool was never called". The Auditor answered without calling the review tool (1 call where earlier runs made 2). The review tool is a plain CrewAI tool in the API process and does not go through the MCP adapter. This is consistent with Flash-Lite's minimal thinking ending tool use early (BLOCKERS B12), but one run cannot prove the cause. Fixed: when the Auditor skips the tool, the pipeline runs the same review itself and records `run_by: pipeline` with a warning step. Phase E2 step 6 makes the review a code step outright.
+

@@ -92,6 +92,7 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - The six ordered rules live in code (`edge/outcome.py`), with a test for each rule and for the first-match order. The rule that fired and the gaps are stored.
   - Retired: weighted dimensions, the 0.6 threshold, and cosine demand fit. Embeddings remain for retrieval only.
 - [ ] **6. Agents and review.**
+  - The review becomes a code step that does not depend on the Auditor calling a tool. Interim since 2026-12-24 (live run 819f9348): if the Auditor skips the tool, the pipeline runs the review and records `run_by: pipeline`.
   - Advocate and Skeptic challenge labels, and the arbiter marks items disputed. Bounded rescoring is retired.
   - The Auditor writes the approver note. The Reporter writes a short executive report.
   - Test: the Auditor's input is wrapped in the untrusted-data delimiters.

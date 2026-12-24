@@ -133,12 +133,31 @@ def test_failed_review_fails_the_run(pipeline, repo, monkeypatch):
     assert any(s["kind"] == "error" for s in repo.list_steps(run_id))
 
 
-def test_review_tool_never_called_fails_the_run(pipeline, repo, monkeypatch):
+def test_review_without_any_result_fails_the_run(pipeline, repo, monkeypatch):
     monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
     run_id = repo.create_run("Acme")
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert repo.get_run(run_id)["status"] == "failed"
-    assert "never called" in repo.get_run(run_id)["error_message"]
+    assert "review produced no result" in repo.get_run(run_id)["error_message"]
+
+
+def test_pipeline_runs_the_review_when_the_auditor_skips_the_tool(pipeline, repo, monkeypatch):
+    """Live run 819f9348: the Auditor answered without calling the review tool. The
+    review is required, so the pipeline runs it itself and records that it did."""
+    run_id = repo.create_run("Acme")
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)  # FakeCrew never calls tools
+    assert out["status"] == "success"
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+    review = repo.get_artifact(run_id, "review")
+    assert review["run_by"] == "pipeline" and review["review_status"] == "skipped"
+    assert any("did not call the review tool" in s["detail"] for s in repo.list_steps(run_id))
+
+
+def test_review_called_by_the_auditor_is_marked_so(pipeline, repo, monkeypatch):
+    monkeypatch.setattr(pipeline, "Crew", ReviewingCrew)
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert repo.get_artifact(run_id, "review")["run_by"] == "auditor"
 
 
 def test_completed_review_waits_for_approval(pipeline, repo, monkeypatch):

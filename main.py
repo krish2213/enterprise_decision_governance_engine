@@ -1050,10 +1050,25 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             if _state.get("scoring_status") in (None, "failed"):
                 raise StageCriticalError("Compatibility scoring failed or produced no result.")
             review = review_tool.last_result
+            run_by = "auditor"
+            if review is None:
+                # The review is required, so it must not depend on the model choosing to
+                # call a tool (live run 819f9348: the Auditor answered without calling
+                # it). The pipeline runs the same review itself and records that it did.
+                run_by = "pipeline"
+                _emit(
+                    "auditor",
+                    "CompatibilityDebateEngine",
+                    "The Auditor did not call the review tool; the pipeline ran the review.",
+                    "warning",
+                )
+                review_tool._run()
+                review = review_tool.last_result
             if review is None:
                 _state["review_status"] = "failed"
-                _state["review_error"] = "The review tool was never called."
+                _state["review_error"] = "The review produced no result."
             else:
+                review = {**review, "run_by": run_by}
                 _state["reviewed_score"] = review["reviewed_score"]
                 _state["reviewed_classification"] = review["classification"]
                 _state["reviewed_dimensions"] = review.get("reviewed_dimensions", [])
