@@ -253,3 +253,12 @@ def test_older_claims_have_one_part_from_their_quote(client, repo):
     run_id = _finished_run(repo)
     [c] = client.get(f"/api/runs/{run_id}").get_json()["evidence"]["verified"]
     assert len(c["parts"]) == 1 and c["parts"][0]["excerpt"] == c["excerpt"]
+
+
+def test_run_view_returns_the_stored_need_matrix(client, repo):
+    run_id = repo.create_run("Acme")
+    matrix = {"counts": {"direct": 1, "partial": 0, "none": 0, "unknown": 0}, "needs": []}
+    repo.save_artifact(run_id, "need_matrix", matrix)
+    assert client.get(f"/api/runs/{run_id}").get_json()["need_matrix"] == matrix
+    other = repo.create_run("Beta")
+    assert client.get(f"/api/runs/{other}").get_json()["need_matrix"] is None

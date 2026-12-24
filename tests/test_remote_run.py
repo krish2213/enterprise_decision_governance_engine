@@ -309,3 +309,85 @@ def test_report_shows_program_memory_and_the_tool_servers_peak():
     text = "\n".join(remote_run.report(view, 1.0))
     assert "program memory peak 431.2" in text and "tool server peak 98.4" in text
     assert "children" not in text
+
+
+def test_report_shows_need_matrix_retry_and_warning_steps():
+    steps = [
+        {
+            "agent": "scorer",
+            "tool": "calculate_relevance_score",
+            "detail": "x",
+            "kind": "milestone",
+        },
+        {
+            "agent": "scorer",
+            "tool": "need_matrix",
+            "detail": "Need matrix: 1 direct",
+            "kind": "milestone",
+        },
+        {
+            "agent": "client_synthesizer",
+            "tool": "need_retry",
+            "detail": "asking once more",
+            "kind": "warning",
+        },
+        {
+            "agent": "auditor",
+            "tool": "CompatibilityDebateEngine",
+            "detail": "pipeline ran it",
+            "kind": "warning",
+        },
+    ]
+    lines = [line for line in remote_run.report({"steps": steps}, 1.0) if line.startswith("step:")]
+    assert lines == [
+        "step:          scorer/need_matrix: Need matrix: 1 direct",
+        "step:          client_synthesizer/need_retry: asking once more",
+        "step:          auditor/CompatibilityDebateEngine: pipeline ran it",
+    ]
+
+
+def test_report_prints_the_need_matrix_with_dropped_reasons():
+    m = {
+        "stated_priorities": 1,
+        "counts": {"direct": 1, "partial": 0, "none": 0, "unknown": 0},
+        "services": [{"id": "S1", "statement": "Forecasting"}],
+        "needs": [
+            {
+                "id": "N1",
+                "kind": "stated_priority",
+                "statement": "Cut waste",
+                "match": {
+                    "label": "Direct",
+                    "service_id": "S1",
+                    "matched_by": "scorer",
+                    "reason": "fits",
+                },
+            }
+        ],
+        "timing": {
+            "in_window": 0,
+            "window_months": 6,
+            "as_of": "2026-12-24",
+            "signals": [
+                {
+                    "date": None,
+                    "date_status": "undated",
+                    "within_window": False,
+                    "statement": "Tender",
+                    "source_id": "news:a",
+                }
+            ],
+        },
+        "facts": [{"kind": "employees", "value": "1,000 staff", "source_id": "web_x:b"}],
+        "deal_breaker_settings": {
+            "min_employees": {"value": 100, "source": "default"},
+            "unsupported_regulations": {"values": [], "source": "default", "applies": False},
+        },
+        "dropped": [{"item": "service", "id": "S2", "reason": "wrong_side"}],
+    }
+    text = "\n".join(remote_run.report({"need_matrix": m}, 1.0))
+    assert "need N1 (stated_priority): Cut waste -> Direct S1 by scorer: fits" in text
+    assert "no date (undated, in window False): Tender [news:a]" in text
+    assert "fact:          employees: 1,000 staff [web_x:b]" in text
+    assert "min employees 100 (default)" in text
+    assert "dropped service S2: wrong_side" in text
