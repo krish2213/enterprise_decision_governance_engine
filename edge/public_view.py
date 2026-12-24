@@ -23,8 +23,11 @@ def _quote_pattern(quote: str):
 
 def excerpt(source_text: str | None, quote: str) -> dict | None:
     """{'text', 'start', 'end'}: the quote with up to EXCERPT_CHARS of context on each
-    side, and the quote's offsets inside `text` for highlighting. None if not found."""
-    pattern = _quote_pattern(quote)
+    side, and the quote's offsets inside `text` for highlighting. None if not found.
+    A quote joined from separate sentences is located by its first part."""
+    from edge.evidence import QUOTE_JOIN
+
+    pattern = _quote_pattern((quote or "").split(QUOTE_JOIN)[0])
     if not source_text or pattern is None:
         return None
     m = pattern.search(source_text)

@@ -215,3 +215,11 @@ def test_run_view_has_the_scoring_breakdown(client, repo):
 def test_run_view_scoring_is_null_before_scoring(client, repo):
     run_id = repo.create_run("Acme", "FlameX")
     assert client.get(f"/api/runs/{run_id}").get_json()["scoring"] is None
+
+
+def test_excerpt_of_a_joined_quote_highlights_its_first_part():
+    from edge.public_view import excerpt
+
+    source = "Alpha one. Beta two. Gamma three."
+    ex = excerpt(source, "Alpha one. \u2026 Gamma three.")
+    assert ex["text"][ex["start"] : ex["end"]] == "Alpha one."
