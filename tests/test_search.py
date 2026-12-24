@@ -118,3 +118,32 @@ def test_network_is_blocked_in_tests():
 
     with pytest.raises(RuntimeError, match="blocked"):
         socket.create_connection(("192.0.2.1", 80), timeout=1)
+
+
+def test_results_carry_the_time_they_were_fetched(repo):
+    from edge.search import FETCHED_AT
+
+    http = FakeHttp()
+    c = SerperClient(api_key="k", http=http, repo=repo, run_id=None)
+    first = c.search("acme", kind="news")
+    assert first[FETCHED_AT][:4].isdigit()
+    assert c.search("acme", kind="news")[FETCHED_AT] == first[FETCHED_AT]
+
+
+def test_old_cache_entries_get_the_time_they_were_stored(repo):
+    from edge.search import FETCHED_AT, cache_key
+
+    key = cache_key("serper", {"kind": "news", "q": "old", "num": 5})
+    repo.cache_put(key, "serper", {}, {"news": []})
+    got = SerperClient(api_key="k", http=FakeHttp(), repo=repo).search("old", kind="news")
+    assert got[FETCHED_AT][:4].isdigit()
+
+
+def test_news_text_states_a_calendar_date(tools, repo, monkeypatch):
+    import edge.search
+
+    mcp, run_id, http = tools
+    monkeypatch.setattr(edge.search, "_now_iso", lambda: "2026-12-20T10:00:00+00:00")
+    out = mcp.fetch_target_client_latest_news("Acme")
+    content = out["execution_signals"][0]["content"]
+    assert "published 2026-12-19" in content and "1 day ago" not in content

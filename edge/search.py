@@ -28,6 +28,15 @@ class SearchClient(Protocol):
     ) -> dict: ...
 
 
+FETCHED_AT = "_fetched_at"
+
+
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat()
+
+
 def cache_key(provider: str, payload: dict) -> str:
     raw = json.dumps({"provider": provider, **payload}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -55,6 +64,9 @@ class SerperClient:
         cached = self.repo.cache_get(key)
         if cached is not None:
             self.repo.record_usage(self.run_id, "serper", node, kind, 0, cached=True)
+            if FETCHED_AT not in cached:  # stored before fetch times were recorded
+                stored = self.repo.cache_created_at(key)
+                cached = {**cached, FETCHED_AT: stored.isoformat() if stored else _now_iso()}
             return cached
         if not self.api_key:
             raise SearchConfigError("SERPER_API_KEY is not set.")
@@ -65,7 +77,8 @@ class SerperClient:
             timeout=10,
         )
         resp.raise_for_status()
-        data = resp.json()
+        # When it was fetched, so relative dates ("3 days ago") stay right on cache hits.
+        data = {**resp.json(), FETCHED_AT: _now_iso()}
         self.repo.cache_put(key, "serper", payload, data)
         self.repo.record_usage(self.run_id, "serper", node, kind, CREDITS_PER_REQUEST, cached=False)
         return data

@@ -223,7 +223,8 @@ def _need_lines(m: dict | None) -> list[str]:
         f"regulations {regs.get('values')} ({regs.get('source')}, applies {regs.get('applies')})"
     )
     for x in m.get("dropped") or []:
-        out.append(f"  dropped {x.get('item')} {_short(x.get('id'), 60)}: {x.get('reason')}")
+        cited = f" (cited {x['source_id']})" if x.get("source_id") else ""
+        out.append(f"  dropped {x.get('item')} {_short(x.get('id'), 60)}: {x.get('reason')}{cited}")
     return out
 
 

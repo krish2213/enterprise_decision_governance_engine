@@ -111,7 +111,10 @@ def _verify(model, raws, sources: dict[str, str], side: str, item: str, id_key: 
         if reason is None and id_key == "id" and ident in seen:
             reason = "duplicate_id"
         if reason:
-            dropped.append({"item": item, "id": ident, "reason": reason})
+            # The cited source_id is kept so a drop can be diagnosed (e.g. a mistyped id).
+            dropped.append(
+                {"item": item, "id": ident, "reason": reason, "source_id": obj.source_id}
+            )
             continue
         seen.add(ident)
         verified.append(
@@ -293,9 +296,10 @@ def build_need_matrix(
             t.model_dump()
             | {
                 "date_status": status,
-                # The date is the agent's reading of the cited text (news dates are often
-                # relative); the cross-check judges it (decision 0012, Phase E3).
-                "date_read_by": "agent",
+                # "source" when the date is written in the cited text (news items state a
+                # calendar date since E2 step 4); otherwise it is the agent's reading of
+                # the text, which the cross-check judges (decision 0012, Phase E3).
+                "date_read_by": "source" if t.date and t.date in t.quote else "agent",
                 "within_window": within_window(t.date, today, window_months),
             }
         )
