@@ -1,0 +1,219 @@
+"""The six ordered outcome rules (decision 0012, E2 step 5). Pure code, no LLM."""
+
+import pytest
+
+from edge.outcome import (
+    DO_NOT_PURSUE,
+    INSUFFICIENT,
+    MONITOR,
+    PURSUE,
+    QUALIFY,
+    RUBRIC_VERSION,
+    decide,
+)
+
+KINDS = {"client_doc", "news", "principal_doc", "web_company_size_and_scale"}
+
+
+def need(id_="N1", label="Direct", kind="stated_priority"):
+    return {"id": id_, "statement": f"need {id_}", "kind": kind, "match": {"label": label}}
+
+
+def fact(kind, value, quote=None, date=None):
+    return {"kind": kind, "value": value, "quote": quote or value, "date": date, "source_id": "x:1"}
+
+
+def matrix(needs=None, services=1, facts=(), timing=None, min_employees=100, regs=()):
+    signals = (
+        timing
+        if timing is not None
+        else [{"statement": "Tender", "date": "2026-12-01", "within_window": True}]
+    )
+    return {
+        "services": [{"id": f"S{i + 1}"} for i in range(services)],
+        "needs": needs if needs is not None else [need()],
+        "facts": list(facts),
+        "timing": {"window_months": 6, "signals": signals},
+        "deal_breaker_settings": {
+            "min_employees": {"value": min_employees, "source": "default"},
+            "unsupported_regulations": {"values": list(regs), "applies": bool(regs)},
+        },
+        "dropped": [],
+    }
+
+
+def run(m, kinds=KINDS, failed=(), disputed=()):
+    return decide(m, source_kinds=set(kinds), failed_stages=set(failed), disputed=set(disputed))
+
+
+# ── each rule ────────────────────────────────────────────────────────────────
+
+
+def test_rule_6_pursue_when_everything_holds():
+    r = run(matrix(facts=[fact("employees", "12,000 employees")]))
+    assert (r["outcome"], r["rule"]) == (PURSUE, 6)
+    assert r["rubric_version"] == RUBRIC_VERSION
+
+
+def test_rule_1_size_below_minimum():
+    r = run(matrix(facts=[fact("employees", "40 employees")]))
+    assert (r["outcome"], r["rule"]) == (DO_NOT_PURSUE, 1)
+    assert r["deal_breakers"]["size"]["status"] == "proven"
+    assert r["deal_breakers"]["size"]["figure"] == 40
+
+
+def test_rule_1_unsupported_regulation():
+    r = run(matrix(facts=[fact("regulation", "FedRAMP Moderate")], regs=["FedRAMP"]))
+    assert (r["outcome"], r["rule"]) == (DO_NOT_PURSUE, 1)
+    assert r["deal_breakers"]["regulation"]["status"] == "proven"
+
+
+def test_rule_1_dated_financial_distress():
+    r = run(matrix(facts=[fact("financial_distress", "Chapter 11 filing", date="2026-10-02")]))
+    assert (r["outcome"], r["rule"]) == (DO_NOT_PURSUE, 1)
+    assert r["deal_breakers"]["distress"]["status"] == "proven"
+
+
+def test_rule_2_no_need():
+    assert run(matrix(needs=[]))["rule"] == 2
+    assert run(matrix(needs=[]))["outcome"] == INSUFFICIENT
+
+
+def test_rule_2_no_service():
+    assert (run(matrix(services=0))["outcome"], run(matrix(services=0))["rule"]) == (
+        INSUFFICIENT,
+        2,
+    )
+
+
+def test_rule_3_every_need_none():
+    r = run(matrix(needs=[need("N1", "None"), need("N2", "None")]))
+    assert (r["outcome"], r["rule"]) == (DO_NOT_PURSUE, 3)
+
+
+def test_rule_4_no_direct_match_on_a_stated_priority():
+    needs = [need("N1", "Partial"), need("N2", "Direct", kind="passing_mention")]
+    r = run(matrix(needs=needs))
+    assert (r["outcome"], r["rule"]) == (QUALIFY, 4)
+
+
+def test_rule_4_a_deal_breaker_check_is_unknown():
+    # web search failed and no document gives a size: the size check is unknown
+    r = run(matrix(), kinds={"news", "principal_doc"}, failed={"search"})
+    assert r["deal_breakers"]["size"]["status"] == "unknown"
+    assert (r["outcome"], r["rule"]) == (QUALIFY, 4)
+
+
+def test_rule_5_monitor_without_a_dated_signal_in_window():
+    signals = [
+        {"statement": "Old", "date": "2025-01-01", "within_window": False},
+        {"statement": "Undated", "date": None, "within_window": False},
+    ]
+    r = run(matrix(timing=signals))
+    assert (r["outcome"], r["rule"]) == (MONITOR, 5)
+
+
+# ── order: the first matching rule wins ──────────────────────────────────────
+
+
+def test_deal_breaker_beats_insufficient_evidence():
+    r = run(matrix(needs=[], facts=[fact("employees", "12 employees")]))
+    assert r["rule"] == 1
+
+
+def test_insufficient_evidence_beats_all_none():
+    assert run(matrix(needs=[], services=0))["rule"] == 2
+
+
+def test_all_none_beats_qualify_further_and_monitor():
+    r = run(
+        matrix(needs=[need("N1", "None")], timing=[]), kinds={"principal_doc"}, failed={"search"}
+    )
+    assert r["rule"] == 3
+
+
+def test_qualify_further_beats_monitor():
+    assert run(matrix(needs=[need("N1", "Partial")], timing=[]))["rule"] == 4
+
+
+# ── what counts as unknown, checked or not applicable ───────────────────────
+
+
+def test_no_headcount_found_is_checked_not_unknown():
+    r = run(matrix())
+    assert r["deal_breakers"]["size"]["status"] == "not_found"
+    assert r["rule"] == 6
+    assert any(g["kind"] == "size" for g in r["gaps"])
+
+
+def test_headcount_figure_must_be_in_its_quote():
+    r = run(matrix(facts=[fact("employees", "40 employees", quote="A small team runs it.")]))
+    assert r["deal_breakers"]["size"]["status"] == "not_found"
+    assert r["rule"] == 6
+
+
+@pytest.mark.parametrize(
+    "value, figure",
+    [("150,000 employees", 150000), ("about 1.2 million staff", 1200000), ("12k people", 12000)],
+)
+def test_headcount_figures_are_read(value, figure):
+    r = run(matrix(facts=[fact("employees", value)]))
+    assert r["deal_breakers"]["size"]["figure"] == figure
+
+
+def test_the_largest_quoted_headcount_decides():
+    facts = [fact("employees", "50 employees"), fact("employees", "9,000 employees")]
+    r = run(matrix(facts=facts))
+    assert r["deal_breakers"]["size"]["status"] == "clear" and r["rule"] == 6
+
+
+def test_empty_regulation_list_is_not_applicable():
+    r = run(matrix(facts=[fact("regulation", "HIPAA")]))
+    assert r["deal_breakers"]["regulation"]["status"] == "not_applicable"
+    assert r["rule"] == 6
+
+
+def test_undated_distress_is_a_gap_not_a_deal_breaker():
+    r = run(matrix(facts=[fact("financial_distress", "going-concern doubts")]))
+    assert r["deal_breakers"]["distress"]["status"] == "clear"
+    assert r["rule"] == 6
+    assert any(g["kind"] == "distress" for g in r["gaps"])
+
+
+def test_distress_unknown_only_when_its_sources_failed():
+    r = run(matrix(), kinds={"client_doc", "principal_doc"}, failed={"news", "search"})
+    assert r["deal_breakers"]["distress"]["status"] == "unknown"
+    ok = run(matrix(), kinds={"client_doc", "principal_doc"}, failed=())
+    assert ok["deal_breakers"]["distress"]["status"] == "clear"
+
+
+# ── disputed items (the review marks them; step 6 and E3) ───────────────────
+
+
+def test_a_disputed_deal_breaker_cannot_prove_and_makes_qualify_further():
+    r = run(matrix(facts=[fact("employees", "40 employees")]), disputed={"size"})
+    assert r["deal_breakers"]["size"]["status"] == "disputed"
+    assert (r["outcome"], r["rule"]) == (QUALIFY, 4)
+
+
+def test_a_disputed_direct_match_does_not_count_towards_pursue():
+    r = run(matrix(needs=[need("N1", "Direct"), need("N2", "Partial")]), disputed={"N1"})
+    assert r["rule"] == 4
+
+
+def test_gaps_list_unknown_and_partial_needs_and_undated_timing():
+    needs = [need("N1"), need("N2", "Unknown"), need("N3", "Partial")]
+    signals = [
+        {"statement": "Tender", "date": "2026-12-01", "within_window": True},
+        {"statement": "Rollout", "date": None, "within_window": False},
+    ]
+    r = run(matrix(needs=needs, timing=signals))
+    kinds = [g["kind"] for g in r["gaps"]]
+    assert kinds.count("need") == 2 and "timing" in kinds
+    assert r["rule"] == 6  # gaps never change the outcome
+
+
+def test_result_explains_the_rule():
+    r = run(matrix(needs=[]))
+    assert r["rule_text"] and r["reason"]
+    assert r["counts"] == {"direct": 0, "partial": 0, "none": 0, "unknown": 0}

@@ -19,6 +19,7 @@ from edge.db import database_url
 from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
 from edge.mcp_tools import McpToolServer
 from edge.needs import build_need_matrix, counts_text, make_need_retry
+from edge.outcome import decide
 from edge.prompts import (
     CLAIM_RULES,
     CLIENT_PROFILE_RULES,
@@ -256,6 +257,9 @@ def _build_pipeline_output(
         "generated_at": _now_utc(),
         "ui_message": "Lead evaluated. Approve or reject it before any CRM push.",
         "classification": classification,
+        # Decision 0012 outcome, decided by code (edge/outcome.py). The weighted score
+        # below still runs until the review (E2 step 6) and the CRM (step 7) move to it.
+        "outcome": state.get("outcome"),
         "lead": {
             "name": org_name,
             "score": score,
@@ -444,6 +448,27 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         repo.save_artifact(run_id, "need_matrix", matrix)
         _state["need_counts"] = matrix["counts"]
         _emit("scorer", "need_matrix", f"Need matrix: {counts_text(matrix)}", "milestone")
+        _store_outcome(matrix)
+
+    def _store_outcome(matrix: dict, disputed: set[str] | None = None):
+        # The six ordered rules (decision 0012), from the verified matrix only. A check
+        # is unknown only when its sources failed or were never collected, so the run's
+        # collected source kinds and failed fetch stages are passed in.
+        result = decide(
+            matrix,
+            source_kinds={sid.split(":", 1)[0] for sid in repo.list_sources(run_id)},
+            failed_stages={e["stage"] for e in repo.list_errors(run_id)},
+            disputed=disputed,
+        )
+        repo.save_artifact(run_id, "outcome", result)
+        _state["outcome"] = result
+        _emit(
+            "scorer",
+            "outcome",
+            f"Outcome: {result['outcome']} (rule {result['rule']}: {result['reason']}); "
+            f"{len(result['gaps'])} gap(s)",
+            "milestone",
+        )
 
     def _store_profiles():
         # The validated typed profiles the rules scored, so the score can be reproduced.

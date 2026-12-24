@@ -262,3 +262,9 @@ def test_run_view_returns_the_stored_need_matrix(client, repo):
     assert client.get(f"/api/runs/{run_id}").get_json()["need_matrix"] == matrix
     other = repo.create_run("Beta")
     assert client.get(f"/api/runs/{other}").get_json()["need_matrix"] is None
+
+
+def test_run_view_returns_the_stored_outcome(client, repo):
+    run_id = repo.create_run("Acme")
+    repo.save_artifact(run_id, "outcome", {"outcome": "Monitor", "rule": 5})
+    assert client.get(f"/api/runs/{run_id}").get_json()["outcome"]["rule"] == 5

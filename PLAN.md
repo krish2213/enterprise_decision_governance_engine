@@ -99,10 +99,12 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - Live run 407995e6 (2026-12-24, after the fixes; 15 Gemini calls + 1 embedding, 0 Serper credits, 107 s, program memory 340.6 MB): 9 services including "supports over 4,000 QSR locations"; 5 separate stated-priority needs, 4 Direct and 1 None; 1 news timing signal dated 2026-12-19 from its `published` date, inside the window. Two further findings, fixed (tests with fakes):
     - N5 ("at least 5,000 locations") was labelled Direct against "over 4,000 locations". The match rules now say a smaller stated figure is Partial at most, with both figures in the reason. Step 6's label challenges and the E3 cross-check remain the checks on this.
     - The headcount fact cited `web_company_size_and_scale` without the part after the colon. When a run has exactly one source of the cited kind, code now points the item at it and keeps the id as written in `cited_as`; with several it stays `unknown_source`.
-- [ ] **5. Outcome rules.**
-  - The six ordered rules live in code (`edge/outcome.py`), with a test for each rule and for the first-match order. The rule that fired and the gaps are stored.
-  - Retired: weighted dimensions, the 0.6 threshold, and cosine demand fit. Embeddings remain for retrieval only.
+- [x] **5. Outcome rules** (2026-12-24; tests with fakes, not yet run live).
+  - The six ordered rules live in code (`edge/outcome.py`, `decide`), with a test for each rule and for the first-match order. The `outcome` artifact stores the outcome, the rule and why it fired, each deal-breaker check (proven, clear, not found, not applicable, unknown or disputed) and the gaps; `rubric_version` is "2". The run timeline, the pipeline summary, `GET /api/runs/<id>` and `remote_run` show it.
+  - It reads only the verified need matrix, the source kinds the run collected and the fetch stages that failed. Disputed items are an input, empty until step 6 and E3 fill it.
+  - Moved to steps 6 and 7: retiring the weighted dimensions, the 0.6 threshold and the cosine demand fit. The review still adjusts dimension scores (step 6) and the reporter and CRM still read the score (step 7), so the score keeps running beside the outcome until those move over; removing it here would leave them without input. Embeddings remain for retrieval only.
 - [ ] **6. Agents and review.**
+  - Retire the weighted score from the review: weights, the 0.6 threshold and the cosine demand fit go once nothing reads them (with step 7 for the reporter and CRM).
   - The review becomes a code step that does not depend on the Auditor calling a tool. Interim since 2026-12-24 (live run 819f9348): if the Auditor skips the tool, the pipeline runs the review and records `run_by: pipeline`.
   - Advocate and Skeptic challenge labels, and the arbiter marks items disputed. Bounded rescoring is retired.
   - The Auditor writes the approver note. The Reporter writes a short executive report.

@@ -415,7 +415,16 @@ def test_synthesizer_is_asked_once_more_when_no_need_verifies(pipeline, repo, mo
 
 def test_need_matrix_is_built_from_stored_sources_and_scorer_labels(pipeline, repo, monkeypatch):
     monkeypatch.setattr(pipeline, "Crew", NeedCrew)
-    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
+    review = {
+        "base_score": 0.42,
+        "reviewed_score": 0.42,
+        "classification": "do_not_proceed",
+        "adjustment_reason": "Review completed: no change.",
+        "reviewed_dimensions": [],
+        "review_status": "completed",
+        "review_error": None,
+    }
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(review))
     run_id = repo.create_run("Acme")
     repo.add_source(run_id, "principal_doc:p", "principal_doc", "We forecast demand. We are small.")
     repo.add_source(
@@ -427,3 +436,8 @@ def test_need_matrix_is_built_from_stored_sources_and_scorer_labels(pipeline, re
     assert m["needs"][0]["quote"] == "Our priority is cutting waste."
     assert m["needs"][0]["match"]["service_quote_parts"] == ["We forecast demand."]
     assert m["deal_breaker_settings"]["min_employees"] == {"value": 100, "source": "default"}
+    # One Direct stated priority, no timing signal, nothing failed: rule 5, Monitor.
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Monitor", 5)
+    assert o["deal_breakers"]["size"]["status"] == "not_found"
+    assert repo.get_artifact(run_id, "pipeline")["outcome"]["outcome"] == "Monitor"

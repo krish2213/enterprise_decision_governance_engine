@@ -48,6 +48,16 @@ A check is **unknown** only when its sources failed or were never collected. Sea
 - Settings: `EDGE_TIMING_WINDOW_MONTHS`, `EDGE_MIN_CLIENT_EMPLOYEES`, `EDGE_UNSUPPORTED_REGULATIONS`.
 - Every cited item must come from the right side: needs, facts and timing from client sources; services and limits from the principal's documents.
 
+*Implementation notes (E2 step 5, 2026-12-24), `edge/outcome.py`:*
+- **Size:** a headcount counts only when its figure also appears in the quoted text. With several figures, the largest decides, so a deal-breaker is proven only when every quoted figure is below the minimum. No figure, with sources collected, is "not found": checked, listed as a gap, not unknown.
+- **Unknown:** a check is unknown only when none of the source kinds that can answer it was collected and a fetch failed:
+  - size: uploaded documents or web size/overview; fails when the web search failed;
+  - regulation: uploaded documents or web procurement context;
+  - distress: news or web financial-health results.
+- **Regulation:** a client regulation matches an unsupported one when either name contains the other, ignoring case.
+- **Distress:** a distress fact proves the deal-breaker only with a date; without one it is a gap.
+- **Order of retirement:** the weighted score keeps running beside the outcome until the review (step 6) and the reporter and CRM (step 7) read the outcome instead.
+
 **Review.**
 - Advocate and Skeptic challenge need labels and deal-breaker findings; they no longer move scores. The deterministic arbiter marks an item **disputed** when a challenge cites a verified opposing quote. A disputed item cannot count towards Pursue or prove a deal-breaker.
 - The bounded rescoring (max 0.10 per dimension) is retired with the score.
