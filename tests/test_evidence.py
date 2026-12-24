@@ -164,3 +164,21 @@ def test_every_verified_cited_quote_is_an_exact_slice_of_its_source():
     r = verify_claims(claims, {"doc:bk": DOC})
     assert len(r.verified) == len(claims)
     assert all(part in DOC for c in r.verified for part in c.quote.split(" \u2026 "))
+
+
+def test_unrelated_sentences_are_never_joined_to_read_as_one_quote():
+    """Sentences 1 and 4 are unrelated: they stay two separate parts, each an exact
+    slice, and their joined text never appears in the source as if it were one quote."""
+    r = verify_claims([cited([1, 4])], {"doc:bk": DOC})
+    [c] = r.verified
+    assert c.quote_parts == ["Burger King is a burger chain.", "Revenue is $1.8B."]
+    assert all(part in DOC for part in c.quote_parts)
+    assert "Burger King is a burger chain. Revenue is $1.8B." not in DOC
+    assert "Burger King is a burger chain. Revenue is $1.8B." not in c.quote
+    assert c.quote == " \u2026 ".join(c.quote_parts)
+
+
+def test_adjacent_sentences_stay_one_part():
+    r = verify_claims([cited([2, 3])], {"doc:bk": DOC})
+    [c] = r.verified
+    assert len(c.quote_parts) == 1 and c.quote_parts[0] == c.quote and c.quote in DOC

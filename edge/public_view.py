@@ -56,7 +56,12 @@ def evidence(repo, run_id: str) -> dict:
         out = {k: claim.get(k) for k in keys}
         if "reason" in claim:
             out["reason"] = claim["reason"]
-        out["excerpt"] = excerpt(sources.get(claim.get("source_id") or ""), claim.get("quote", ""))
+        source = sources.get(claim.get("source_id") or "")
+        out["excerpt"] = excerpt(source, claim.get("quote", ""))
+        # One entry per cited part, each with its own excerpt, so the Review screen shows
+        # separate sentences separately and never as one quote.
+        parts = claim.get("quote_parts") or ([claim["quote"]] if claim.get("quote") else [])
+        out["parts"] = [{"text": p, "excerpt": excerpt(source, p)} for p in parts]
         return out
 
     return {
