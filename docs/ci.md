@@ -10,7 +10,7 @@ Workflow: `.github/workflows/ci.yml`. It runs on every pull request to `main` an
 | `Frontend (build)` | Node 20. `npm ci` and `npm run build` in `frontend/`. |
 | `Secret scan (gitleaks)` | gitleaks over the full git history. |
 
-Dependabot opens no pull requests: `.github/dependabot.yml` sets `open-pull-requests-limit: 0` for pip, npm and GitHub Actions. Upgrade dependencies by hand on their own branch with a test run (CLAUDE.md rule 3). Raising the limit turns grouped minor and patch updates back on (majors stay excluded). Security-update PRs are a repository setting (Settings → Code security → Dependabot security updates) and must be off there as well; Dependabot alerts can stay on, since they notify without opening PRs. It never proposes `mcp` 2.x, `crewai`, `crewai-tools` or `google-genai`: CLAUDE.md rule 4 says to upgrade those by hand, with a test run.
+Dependabot opens no pull requests: `.github/dependabot.yml` sets `open-pull-requests-limit: 0` for pip, npm and GitHub Actions. Upgrade dependencies by hand on their own branch with a test run (CLAUDE.md rule 3). Raising the limit turns grouped minor and patch updates back on (majors stay excluded). Security-update PRs are a repository setting (Settings → Code security → Dependabot security updates) and must be off there as well; Dependabot alerts can stay on, since they notify without opening PRs. It never proposes `mcp`, `crewai`, `mcpadapt` or `google-genai`: CLAUDE.md rule 4 says to upgrade those by hand, with a test run and a live run.
 
 ## Not covered
 - Live behaviour: Gemini, Serper and Zoho are never called. The live smoke test (`scripts/smoke_live.py`) stays manual.

@@ -5,7 +5,6 @@ import sys
 from datetime import datetime
 
 from crewai import LLM, Agent, Crew, Process, Task
-from crewai_tools import MCPServerAdapter
 from dotenv import load_dotenv
 from mcp import StdioServerParameters
 
@@ -18,6 +17,7 @@ from config import (
 )
 from edge.db import database_url
 from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
+from edge.mcp_tools import McpToolServer
 from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RULES
 from edge.repository import get_repository
 from edge.review_tool import CompatibilityDebateEngine
@@ -542,7 +542,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
 
-        with MCPServerAdapter(server_params, connect_timeout=120) as mcp_tools:
+        with McpToolServer(server_params, connect_timeout=120) as mcp_tools:
             tool_limit = tool_timeout_seconds()
             tools = limit_tool_time(mcp_tools, tool_limit, _on_tool_timeout)
             limit_tool_time([review_tool], tool_limit, _on_tool_timeout)

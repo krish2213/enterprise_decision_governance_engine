@@ -105,7 +105,7 @@ def pipeline(monkeypatch, repo):
     monkeypatch.setattr(main, "Agent", FakeAgent)
     monkeypatch.setattr(main, "Task", FakeTask)
     monkeypatch.setattr(main, "Crew", FakeCrew)
-    monkeypatch.setattr(main, "MCPServerAdapter", FakeAdapter)
+    monkeypatch.setattr(main, "McpToolServer", FakeAdapter)
     return main
 
 
@@ -239,7 +239,7 @@ def test_hung_tool_fails_the_run_with_clear_error(pipeline, repo, monkeypatch):
 
     monkeypatch.setattr(error_handler, "_repository", lambda: repo)
     monkeypatch.setenv("EDGE_TOOL_TIMEOUT_SECONDS", "0.3")
-    monkeypatch.setattr(pipeline, "MCPServerAdapter", Adapter)
+    monkeypatch.setattr(pipeline, "McpToolServer", Adapter)
     monkeypatch.setattr(pipeline, "Crew", Crew)
     monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
     run_id = repo.create_run("Acme", "Principal")

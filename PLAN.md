@@ -67,6 +67,7 @@ Moved forward from Phase G so the 512 MB and 0.1-CPU fit is known before the UI 
 The core of decision 0012. Each step: failing test first, one commit, calls and memory noted.
 - [x] **0. Groundwork.**
   - [x] CrewAI and `crewai-tools` 1.15.54, `mcp` 1.30.0: the latest releases that pass the suite (`mcp` 2.x is blocked by CrewAI's `mcp<2`). 445 tests passed in a fresh venv. Offline memory floor 362 → 377 MB. Details are in B3. The live smoke run comes with the step 7 run.
+  - [x] `crewai-tools` replaced by `mcpadapt` 0.1.20 and a small EDGE adapter (decision 0013, owner-approved 2026-12-24): importing `crewai_tools` loaded every bundled tool into the API process.
   - [x] Tool-server trim: embeddings use plain HTTPS instead of the google-genai SDK (the request is checked against the SDK's own), and `numpy` is no longer preloaded. Tool server 132 → 91 MB; floor 377 → 336 MB (Windows). In-process tools are not needed. The Render figure comes with the step 7 run.
   - Already on the branch: `remote_run` wakes the server before every command (ba8dc93); decision 0011 and the E1 results.
 - [x] **1. Diagnosis** (2026-12-23). `remote_run show` breaks the claims down per dimension and side, and lists each dropped claim with its reason. Run 8293f485:
@@ -134,6 +135,7 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - New analysis, with the data note: "documents are sent to Gemini's free tier, which may use them" (decision 0012).
   - Run (agent timeline with status, duration and calls).
   - Review: the outcome and its rule; the need matrix with both quotes highlighted in their sources; fit, timing and risk shown separately; per claim its source type, date, check status and any opposing quote; Advocate/Skeptic challenges.
+  - Each cited part of a claim is shown separately with its own highlight (`parts` in the API); separate sentences are never shown as one quote.
   - Approval: outcome, gaps, cross-check status, what could change the outcome, approve or reject with reason, override with reason, then Connect Zoho CRM.
   - Read-only Audit log.
   - Old runs render as rubric v1.
