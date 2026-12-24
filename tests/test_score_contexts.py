@@ -140,3 +140,29 @@ def test_reconcile_no_mismatch():
 
 def test_reconcile_missing_agent_output():
     assert reconcile(None, run())[1]["fields"] == ["missing"]
+
+
+def test_claims_citing_sentence_numbers_verify_and_score():
+    """Sentence 1 of c1 is "The client wants alpha vendor consolidation."."""
+    claims = [c for c in CLIENT["claims"] if c["dimension"] != "target_priority_demands"]
+    claims.append(
+        {
+            "dimension": "target_priority_demands",
+            "side": "client",
+            "statement": "Burger King's priority is consolidation.",
+            "source_id": "c1",
+            "sentences": [1],
+        }
+    )
+    r = run(client=dict(CLIENT, claims=claims))
+    assert r["reasoning_breakdown"]["target_priority_demands"]["status"] == "scored"
+    [c] = [v for v in r["evidence"]["verified_claims"] if v["sentences"] == [1]]
+    assert c["quote"] == "The client wants alpha vendor consolidation."
+
+
+def test_claim_under_an_unknown_dimension_is_dropped_not_ignored():
+    claims = CLIENT["claims"] + [cc("target_financial_stability_indicator", "finances are strong")]
+    r = run(client=dict(CLIENT, claims=claims))
+    [d] = r["evidence"]["dropped_claims"]
+    assert d["dimension"] == "target_financial_stability_indicator"
+    assert d["reason"] == "unknown_dimension"

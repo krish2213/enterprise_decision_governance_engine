@@ -73,7 +73,7 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - **Written and rejected.** The client need was written once and dropped as `quote_not_in_source`. The agent reworded the source while quoting it ("Burger King's current strategic priorities include…" where the uploaded document says "The company's current strategic priorities include…"). The check worked as designed; step 2 removes the cause.
   - **Second finding:** a claim was filed under a dimension that does not exist (`target_financial_stability_indicator`) and was silently not counted. Step 2 validates dimension names against a fixed list, and drops and logs unknown ones.
   - The uploaded document is 2,156 characters, well within a full read (step 3).
-- [ ] **2. Numbered sentences.**
+- [x] **2. Numbered sentences** (2026-12-24; tests with fakes, not yet run live).
   - Sources are stored as numbered sentences. Agents cite `source_id` and sentence numbers, and code copies the text.
   - Old-shape claims keep the substring check.
   - Claim dimensions come from a fixed list; an unknown name is dropped with the reason `unknown_dimension`, never silently ignored.

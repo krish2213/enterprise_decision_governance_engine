@@ -49,7 +49,8 @@ def evidence(repo, run_id: str) -> dict:
     sources = repo.list_sources(run_id)
 
     def with_excerpt(claim: dict) -> dict:
-        out = {k: claim.get(k) for k in ("dimension", "side", "statement", "source_id", "quote")}
+        keys = ("dimension", "side", "statement", "source_id", "sentences", "quote")
+        out = {k: claim.get(k) for k in keys}
         if "reason" in claim:
             out["reason"] = claim["reason"]
         out["excerpt"] = excerpt(sources.get(claim.get("source_id") or ""), claim.get("quote", ""))

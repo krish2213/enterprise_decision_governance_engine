@@ -83,3 +83,76 @@ def test_summary_is_serialisable():
     s = r.summary()
     assert s["total"] == 2 and s["verified"] == 1 and s["dropped"] == 1
     assert s["dropped_claims"][0]["reason"] == "quote_not_in_source"
+
+
+# ── Claims that cite sentence numbers: code copies the text ────────────────────
+
+DOC = (
+    "Burger King is a burger chain. The company's current strategic priorities include "
+    "improving operational consistency. It also wants faster menu cycles. Revenue is $1.8B. "
+    "It has 18,000 restaurants."
+)
+
+
+def cited(sentences, source_id="doc:bk", dimension="target_priority_demands", quote=""):
+    return Claim(
+        dimension=dimension,
+        side="client",
+        statement="Burger King's priorities include operational consistency.",
+        source_id=source_id,
+        quote=quote,
+        sentences=sentences,
+    )
+
+
+def test_cited_sentence_text_is_copied_by_code():
+    r = verify_claims([cited([2])], {"doc:bk": DOC})
+    [c] = r.verified
+    assert c.quote == (
+        "The company's current strategic priorities include improving operational consistency."
+    )
+
+
+def test_a_reworded_quote_is_replaced_by_the_cited_sentence():
+    """Run 8293f485: the agent wrote "Burger King's" for "The company's". With a sentence
+    number the agent's wording no longer matters."""
+    r = verify_claims(
+        [cited([2], quote="Burger King's current strategic priorities")], {"doc:bk": DOC}
+    )
+    assert len(r.verified) == 1 and r.verified[0].quote.startswith("The company's")
+
+
+def test_adjacent_sentences_give_one_exact_span():
+    r = verify_claims([cited([3, 2])], {"doc:bk": DOC})
+    quote = r.verified[0].quote
+    assert quote in DOC and quote.startswith("The company's") and quote.endswith("menu cycles.")
+
+
+def test_a_span_longer_than_three_sentences_is_dropped():
+    r = verify_claims([cited([1, 4])], {"doc:bk": DOC})
+    assert r.verified == [] and r.dropped[0].reason == "sentence_span_too_long"
+
+
+def test_a_sentence_number_outside_the_source_is_dropped():
+    r = verify_claims([cited([9])], {"doc:bk": DOC})
+    assert r.dropped[0].reason == "unknown_sentence"
+    r = verify_claims([cited([0])], {"doc:bk": DOC})
+    assert r.dropped[0].reason == "unknown_sentence"
+
+
+def test_cited_sentences_need_a_known_source():
+    r = verify_claims([cited([1], source_id="doc:other")], {"doc:bk": DOC})
+    assert r.dropped[0].reason == "unknown_source"
+
+
+def test_unknown_dimension_is_dropped_with_a_reason():
+    c = cited([2], dimension="target_financial_stability_indicator")
+    r = verify_claims([c], {"doc:bk": DOC}, dimensions={"target_priority_demands"})
+    assert r.verified == [] and r.dropped[0].reason == "unknown_dimension"
+
+
+def test_every_verified_cited_quote_is_an_exact_slice_of_its_source():
+    claims = [cited([n]) for n in range(1, 6)] + [cited([1, 2]), cited([3, 4, 5])]
+    r = verify_claims(claims, {"doc:bk": DOC})
+    assert len(r.verified) == len(claims)
+    assert all(c.quote in DOC for c in r.verified)

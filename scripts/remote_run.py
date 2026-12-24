@@ -191,9 +191,10 @@ def _claim_lines(evidence: dict) -> list[str]:
     for c in dropped:
         statement = str(c.get("statement") or "")[:120]
         quote = str(c.get("quote") or "")[:80]
+        cited = f"sentences {c.get('sentences')}" if c.get("sentences") else f"quote: {quote}"
         out.append(
             f"dropped:       {c.get('dimension')}/{c.get('side')} {c.get('source_id')} "
-            f"{c.get('reason')}: {statement} | quote: {quote}"
+            f"{c.get('reason')}: {statement} | {cited}"
         )
     return out
 
