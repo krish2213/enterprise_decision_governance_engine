@@ -3,6 +3,7 @@ from typing import Any, Dict, Optional
 from pydantic import BaseModel, Field
 
 from edge.evidence import Claim
+from edge.needs import ClientFact, ClientNeed, NeedMatch, PrincipalLimit, Service, TimingSignal
 from edge.profiles import ClientProfile, PrincipalProfile
 
 
@@ -18,6 +19,9 @@ class CompanyContext(BaseModel):
     # Typed fields for rule-based dimensions, and the evidence behind them.
     profile: PrincipalProfile = Field(default_factory=PrincipalProfile)
     claims: list[Claim] = Field(default_factory=list)
+    # Decision 0012: services the needs are matched to, and quoted deal-breaker settings.
+    services: list[Service] = Field(default_factory=list)
+    limits: list[PrincipalLimit] = Field(default_factory=list)
 
 
 class ClientContext(BaseModel):
@@ -29,6 +33,10 @@ class ClientContext(BaseModel):
     target_long_term_potential: str
     profile: ClientProfile = Field(default_factory=ClientProfile)
     claims: list[Claim] = Field(default_factory=list)
+    # Decision 0012: cited needs, deal-breaker facts and dated timing signals.
+    needs: list[ClientNeed] = Field(default_factory=list)
+    facts: list[ClientFact] = Field(default_factory=list)
+    timing_signals: list[TimingSignal] = Field(default_factory=list)
 
 
 class CompatibilityResult(BaseModel):
@@ -42,6 +50,8 @@ class CompatibilityResult(BaseModel):
     insufficient_dimensions: list[str] = Field(default_factory=list)
     failed_dimensions: list[str] = Field(default_factory=list)
     evidence: Optional[Dict[str, Any]] = None
+    # The Scorer's batched need-to-service labels (decision 0012); code verifies them.
+    need_matches: list[NeedMatch] = Field(default_factory=list)
 
 
 class FinalCompatibilityReport(BaseModel):

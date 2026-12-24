@@ -72,6 +72,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Impact here: the Collector and Scorer agents call MCP tools over several steps, so a run may stop calling tools before all sources are gathered. That would show up as fewer sources, more `insufficient_evidence` dimensions, or a missing score — not as an error.
 - Done: removed `temperature=0.0` from the Gemini LLM (it had no effect and suggested repeatable output); repeatability comes only from the response cache (commit for item 4 on `fix-deps-and-pdf`).
 - Not done: no thinking-level setting was added. Checked offline in CrewAI 1.11 source: `GeminiCompletion` accepts `thinking_config` (a `google.genai` `ThinkingConfig` with `thinking_level` / `thinking_budget`); when it is not set, models 2.5+ get only `include_thoughts=True`, so the model's default (minimal) thinking level applies. Thought text may then be returned to CrewAI; how that interacts with tool calls and the response cache is unverified.
+- 2026-12-24, run 819f9348: the Auditor answered without calling its review tool (1 call instead of 2). This is consistent with minimal thinking, but unproven. The pipeline now runs the review itself when this happens (`run_by: pipeline`).
 - Owner: in the first live run (`scripts/smoke_live.py`), check that every tool step ran (step list and `llm_calls` by node), and compare sources and claims with what the synthetic docs contain. If tool use ends early, consider raising the thinking level (if CrewAI exposes it) and record the extra quota cost.
 
 ## B13 — First live run hung at its first tool call — FIXED 2026-12-21 (branch `fix-tool-hang`)
@@ -93,6 +94,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Limitation of this finding: the typed profile values of that run were not stored (fixed going forward by item 3 of branch `scoring-hardening`), so the empty `minimum_client_scale` is inferred from the reason string and the stored source text, not read directly.
 - Not fixed: closing the gap means new typed fields (principal capacity; client's minimum partner capacity) and a second size rule, which is a scoring-model change, not a prompt or parser defect. Owner decision; scores were not tuned.
 - 2026-12-23: superseded by decision 0012. The client's required partner capacity becomes a need in the need matrix, matched against the principal's quoted capacity (Phase E2 step 4).
+- 2026-12-24: E2 step 4 adds this to the prompts (a required partner capacity is a need; a delivery capacity is a service). Whether the agents list it is confirmed in the next live run.
 
 
 ## B16 — Open checks for the live MVP (added 2026-12-21; each is verified when its phase is reached, not assumed)

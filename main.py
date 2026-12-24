@@ -18,7 +18,15 @@ from config import (
 from edge.db import database_url
 from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
 from edge.mcp_tools import McpToolServer
-from edge.prompts import CLAIM_RULES, CLIENT_PROFILE_RULES, PRINCIPAL_PROFILE_RULES
+from edge.needs import build_need_matrix, counts_text, make_need_retry
+from edge.prompts import (
+    CLAIM_RULES,
+    CLIENT_PROFILE_RULES,
+    NEED_MATCH_RULES,
+    NEED_RULES,
+    PRINCIPAL_PROFILE_RULES,
+    SERVICE_RULES,
+)
 from edge.repository import get_repository
 from edge.review_tool import CompatibilityDebateEngine
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
@@ -415,6 +423,28 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         _set_agent("scorer")
         _log_stage("Compatibility Scoring — Started")
 
+    def _on_need_retry():
+        _state["need_retry"] = True
+        _emit(
+            "client_synthesizer",
+            "need_retry",
+            "No client need verified although client sources exist; asking the Synthesizer once more",
+            "warning",
+        )
+
+    def _store_need_matrix(agent_data: dict):
+        # Code verifies every cited need, service, fact, limit and timing signal, and the
+        # Scorer's labels; the outcome rules (step 5) read this artifact, never agent text.
+        matrix = build_need_matrix(
+            _contexts.get("company", {}),
+            _contexts.get("client", {}),
+            agent_data.get("need_matches") or [],
+            repo.list_sources(run_id),
+        )
+        repo.save_artifact(run_id, "need_matrix", matrix)
+        _state["need_counts"] = matrix["counts"]
+        _emit("scorer", "need_matrix", f"Need matrix: {counts_text(matrix)}", "milestone")
+
     def _store_profiles():
         # The validated typed profiles the rules scored, so the score can be reproduced.
         try:
@@ -443,6 +473,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             )
             data, mismatch = reconcile(agent_data, recomputed)
             _store_profiles()
+            _store_need_matrix(agent_data)
             if mismatch:
                 _state["scorer_override"] = mismatch
                 logger.warning(
@@ -863,13 +894,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "market position is it building toward over the next 3-5 years?\n\n"
                     + PRINCIPAL_PROFILE_RULES
                     + CLAIM_RULES
+                    + SERVICE_RULES
                     + "RULES: Set missing text fields to 'not_available'. Never invent. "
-                    "Output ONLY a valid JSON object with the 8 text keys plus 'profile' and "
-                    "'claims'. No backticks."
+                    "Output ONLY a valid JSON object with the 8 text keys plus 'profile', "
+                    "'claims', 'services' and 'limits'. No backticks."
                 ),
                 expected_output=(
                     "Valid JSON matching CompanyContext: 8 text fields (precise phrase or "
-                    "'not_available'), a typed 'profile', and 'claims' with source_id and sentence numbers."
+                    "'not_available'), a typed 'profile', 'claims', 'services' and 'limits', "
+                    "each item citing source_id and sentence numbers."
                 ),
                 output_pydantic=CompanyContext,
                 agent=company_agent,
@@ -934,17 +967,23 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "direction suggest about long-term partnership value?\n\n"
                     + CLIENT_PROFILE_RULES
                     + CLAIM_RULES
-                    + "Output EXACTLY ONE valid JSON object with these 6 keys plus 'profile' and 'claims'. "
+                    + NEED_RULES
+                    + "Output EXACTLY ONE valid JSON object with these 6 keys plus 'profile', "
+                    "'claims', 'needs', 'facts' and 'timing_signals'. "
                     "No duplicate structures. No extra keys. No backticks. No prose."
                 ),
                 expected_output=(
-                    "A single valid JSON object matching ClientContext: 6 text fields, 'profile', 'claims'. "
+                    "A single valid JSON object matching ClientContext: 6 text fields, 'profile', "
+                    "'claims', 'needs', 'facts', 'timing_signals'. "
                     "Each field populated with a precise intelligence phrase or 'not_available'."
                 ),
                 output_pydantic=ClientContext,
                 agent=target_client_synthesizer,
                 context=[task_client_collect],
                 callback=_on_client_synth_done,
+                # Asked once more when client sources yield no verified need (decision 0012).
+                guardrail=make_need_retry(lambda: repo.list_sources(run_id), _on_need_retry),
+                guardrail_max_retries=1,
             )
 
             task_compatibility = Task(
@@ -954,7 +993,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     f"STEP 1 — Call 'calculate_relevance_score' ONCE with run_id='{run_id}' and "
                     "no other arguments. It reads this run's stored CompanyContext and "
                     "ClientContext itself; do not pass them.\n"
-                    "STEP 2 — Return the raw tool output unchanged.\n\n"
+                    "STEP 2 — Return the raw tool output unchanged, plus the key "
+                    "'need_matches' described below.\n\n"
                     "The tool scores 6 weighted dimensions (demand fit by embedding similarity; the "
                     "rest by rules over typed fields; unverified evidence → insufficient_evidence):\n"
                     "  target_priority_demands (weight 0.40) — highest weight: demand-service fit\n"
@@ -963,7 +1003,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "  target_regulatory_constraints (0.10) — regulatory overlap\n"
                     "  target_risk_profile     (weight 0.10) — risk posture compatibility\n"
                     "  target_long_term_potential  (0.10) — strategic partnership value\n\n"
-                    "Output ONLY the raw tool result — a dict with exactly 4 keys:\n"
+                    + NEED_MATCH_RULES
+                    + "Output ONLY the raw tool result plus 'need_matches' — the tool result has 4 keys:\n"
                     "  score              : float — overall weighted compatibility score (0–1)\n"
                     "  proceed            : bool  — True if score ≥ 0.6\n"
                     "  reasoning_breakdown: dict  — per-dimension value, weight, status, method\n"
@@ -971,7 +1012,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "No extra text. No backticks. Do not call any other tool."
                 ),
                 expected_output=(
-                    "Valid Python dict matching CompatibilityResult schema: score (float), "
+                    "Valid Python dict matching CompatibilityResult schema, with need_matches: score (float), "
                     "proceed (bool), reasoning_breakdown (dict with per-dimension scores), "
                     "decision_note (str)."
                 ),
@@ -1050,10 +1091,25 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             if _state.get("scoring_status") in (None, "failed"):
                 raise StageCriticalError("Compatibility scoring failed or produced no result.")
             review = review_tool.last_result
+            run_by = "auditor"
+            if review is None:
+                # The review is required, so it must not depend on the model choosing to
+                # call a tool (live run 819f9348: the Auditor answered without calling
+                # it). The pipeline runs the same review itself and records that it did.
+                run_by = "pipeline"
+                _emit(
+                    "auditor",
+                    "CompatibilityDebateEngine",
+                    "The Auditor did not call the review tool; the pipeline ran the review.",
+                    "warning",
+                )
+                review_tool._run()
+                review = review_tool.last_result
             if review is None:
                 _state["review_status"] = "failed"
-                _state["review_error"] = "The review tool was never called."
+                _state["review_error"] = "The review produced no result."
             else:
+                review = {**review, "run_by": run_by}
                 _state["reviewed_score"] = review["reviewed_score"]
                 _state["reviewed_classification"] = review["classification"]
                 _state["reviewed_dimensions"] = review.get("reviewed_dimensions", [])

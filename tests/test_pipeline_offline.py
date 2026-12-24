@@ -133,12 +133,31 @@ def test_failed_review_fails_the_run(pipeline, repo, monkeypatch):
     assert any(s["kind"] == "error" for s in repo.list_steps(run_id))
 
 
-def test_review_tool_never_called_fails_the_run(pipeline, repo, monkeypatch):
+def test_review_without_any_result_fails_the_run(pipeline, repo, monkeypatch):
     monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
     run_id = repo.create_run("Acme")
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert repo.get_run(run_id)["status"] == "failed"
-    assert "never called" in repo.get_run(run_id)["error_message"]
+    assert "review produced no result" in repo.get_run(run_id)["error_message"]
+
+
+def test_pipeline_runs_the_review_when_the_auditor_skips_the_tool(pipeline, repo, monkeypatch):
+    """Live run 819f9348: the Auditor answered without calling the review tool. The
+    review is required, so the pipeline runs it itself and records that it did."""
+    run_id = repo.create_run("Acme")
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)  # FakeCrew never calls tools
+    assert out["status"] == "success"
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+    review = repo.get_artifact(run_id, "review")
+    assert review["run_by"] == "pipeline" and review["review_status"] == "skipped"
+    assert any("did not call the review tool" in s["detail"] for s in repo.list_steps(run_id))
+
+
+def test_review_called_by_the_auditor_is_marked_so(pipeline, repo, monkeypatch):
+    monkeypatch.setattr(pipeline, "Crew", ReviewingCrew)
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert repo.get_artifact(run_id, "review")["run_by"] == "auditor"
 
 
 def test_completed_review_waits_for_approval(pipeline, repo, monkeypatch):
@@ -327,3 +346,84 @@ def test_typed_profiles_are_stored_with_the_run(pipeline, repo, monkeypatch):
     # Fake contexts carry no profile, so the stored values are the typed defaults.
     assert profiles["principal"]["risk_tolerance"] == "unknown"
     assert profiles["client"]["regulatory_frameworks"] == []
+
+
+class NeedCrew(FakeCrew):
+    """Contexts with one cited need and service, and a Scorer that labels it Direct."""
+
+    def run_task(self, t):
+        from model_schemas import ClientContext, CompanyContext
+
+        model = getattr(t, "output_pydantic", None)
+        data = None
+        if model is CompanyContext:
+            data = {
+                "services": [
+                    {
+                        "id": "S1",
+                        "statement": "Forecasting",
+                        "source_id": "principal_doc:p",
+                        "sentences": [1],
+                    }
+                ]
+            }
+        elif model is ClientContext:
+            data = {
+                "needs": [
+                    {
+                        "id": "N1",
+                        "statement": "Cut waste",
+                        "kind": "stated_priority",
+                        "source_id": "client_doc:c",
+                        "sentences": [1],
+                    }
+                ]
+            }
+        elif model is CompatibilityResult:
+            data = SCORE | {
+                "need_matches": [
+                    {"need_id": "N1", "service_id": "S1", "label": "Direct", "reason": "fits"}
+                ]
+            }
+        if data is None:
+            return super().run_task(t)
+        t.callback(SimpleNamespace(pydantic=None, raw=json.dumps(data)))
+
+
+def test_synthesizer_is_asked_once_more_when_no_need_verifies(pipeline, repo, monkeypatch):
+    from model_schemas import ClientContext
+
+    seen = {}
+
+    class Crew(FakeCrew):
+        def run_task(self, t):
+            if getattr(t, "output_pydantic", None) is ClientContext:
+                seen["task"] = t
+            super().run_task(t)
+
+    monkeypatch.setattr(pipeline, "Crew", Crew)
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
+    run_id = repo.create_run("Acme")
+    repo.add_source(run_id, "client_doc:c", "client_doc", "Our priority is cutting waste.")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    t = seen["task"]
+    assert t.guardrail_max_retries == 1
+    empty = SimpleNamespace(pydantic=None, raw="{}")
+    assert t.guardrail(empty)[0] is False  # reads this run's stored sources
+    assert t.guardrail(empty) == (True, empty)
+
+
+def test_need_matrix_is_built_from_stored_sources_and_scorer_labels(pipeline, repo, monkeypatch):
+    monkeypatch.setattr(pipeline, "Crew", NeedCrew)
+    monkeypatch.setattr(pipeline, "CompatibilityDebateEngine", make_engine(None))
+    run_id = repo.create_run("Acme")
+    repo.add_source(run_id, "principal_doc:p", "principal_doc", "We forecast demand. We are small.")
+    repo.add_source(
+        run_id, "client_doc:c", "client_doc", "Our priority is cutting waste. Other text."
+    )
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    m = repo.get_artifact(run_id, "need_matrix")
+    assert m["counts"] == {"direct": 1, "partial": 0, "none": 0, "unknown": 0}
+    assert m["needs"][0]["quote"] == "Our priority is cutting waste."
+    assert m["needs"][0]["match"]["service_quote_parts"] == ["We forecast demand."]
+    assert m["deal_breaker_settings"]["min_employees"] == {"value": 100, "source": "default"}

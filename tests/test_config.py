@@ -222,3 +222,30 @@ def test_full_read_chars_default_override_and_validation(monkeypatch):
         monkeypatch.setenv("EDGE_FULL_READ_CHARS", bad)
         with pytest.raises(config.ConfigError):
             config.full_read_chars()
+
+
+def test_outcome_settings_defaults(monkeypatch):
+    for name in (
+        "EDGE_TIMING_WINDOW_MONTHS",
+        "EDGE_MIN_CLIENT_EMPLOYEES",
+        "EDGE_UNSUPPORTED_REGULATIONS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    assert config.timing_window_months() == 6
+    assert config.min_client_employees() == 100
+    assert config.unsupported_regulations() == []
+
+
+def test_outcome_settings_read_and_validated(monkeypatch):
+    monkeypatch.setenv("EDGE_TIMING_WINDOW_MONTHS", "12")
+    monkeypatch.setenv("EDGE_MIN_CLIENT_EMPLOYEES", "250")
+    monkeypatch.setenv("EDGE_UNSUPPORTED_REGULATIONS", " FedRAMP, ,ITAR ")
+    assert config.timing_window_months() == 12
+    assert config.min_client_employees() == 250
+    assert config.unsupported_regulations() == ["FedRAMP", "ITAR"]
+    monkeypatch.setenv("EDGE_TIMING_WINDOW_MONTHS", "0")
+    with pytest.raises(config.ConfigError, match="EDGE_TIMING_WINDOW_MONTHS"):
+        config.timing_window_months()
+    monkeypatch.setenv("EDGE_MIN_CLIENT_EMPLOYEES", "-5")
+    with pytest.raises(config.ConfigError, match="EDGE_MIN_CLIENT_EMPLOYEES"):
+        config.min_client_employees()

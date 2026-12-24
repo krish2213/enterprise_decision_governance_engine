@@ -18,6 +18,56 @@ CLAIM_RULES = (
     "outcome; invented evidence is not.\n"
 )
 
+_CITE = (
+    "Each item cites 'source_id' (copied exactly from the tool output item) and 'sentences' "
+    "(the [n] numbers of the 1 to 3 sentences that state it). Do not copy the text; the "
+    "system copies it, and drops any item whose citation does not check out.\n"
+)
+
+SERVICE_RULES = (
+    "SERVICES AND LIMITS (required keys 'services' and 'limits', from the principal's "
+    "documents only):\n"
+    "  services: one object per concrete service, product or delivery capacity the principal "
+    "offers (for example '24/7 support across 40 countries'), with keys id (S1, S2, ...), "
+    "statement, source_id, sentences.\n"
+    "  limits: only what the documents state outright, with keys kind, value, source_id, "
+    "sentences. kind 'min_employees' (value: the smallest client headcount served, digits "
+    "only) or 'unsupported_regulation' (value: a regulation the principal says it cannot "
+    "meet). Empty list when nothing is stated; defaults then apply.\n" + _CITE
+)
+
+NEED_RULES = (
+    "NEEDS, FACTS AND TIMING (required keys 'needs', 'facts', 'timing_signals', from "
+    "client sources only: uploaded documents, web profile, news):\n"
+    "  needs: one object per distinct client need, with keys id (N1, N2, ...), statement, "
+    "kind, source_id, sentences. kind is 'stated_priority' when the source presents it as a "
+    "priority, goal or requirement, otherwise 'passing_mention'. A capacity the client "
+    "requires of a partner (scale, coverage, hours, certifications) is a need too.\n"
+    "  facts: only these kinds, each with keys kind, value, date (YYYY-MM-DD or YYYY-MM, or "
+    "null), source_id, sentences: 'employees' (a stated headcount), 'regulation' (a "
+    "regulation the client must meet), 'financial_distress' (only a dated bankruptcy or "
+    "insolvency filing, a debt default, or a going-concern warning; layoffs or a lawsuit "
+    "are not distress).\n"
+    "  timing_signals: dated events that make now a good time (a project, tender, expansion "
+    "or leadership change), with keys statement, date (YYYY-MM-DD or YYYY-MM as the cited "
+    "text states it, null if it gives none), source_id, sentences.\n"
+    "Sentences flagged (priority), (need), (size), (compliance) or (timing) are the first "
+    "place to look. Empty lists are acceptable; invented items are not.\n" + _CITE
+)
+
+NEED_MATCH_RULES = (
+    "NEED MATCHING (required key 'need_matches', in this same answer; no tool call):\n"
+    "For every need in the ClientContext 'needs' list, add one object with keys need_id, "
+    "service_id, label, reason, matching it to the best service in the CompanyContext "
+    "'services' list:\n"
+    "  Direct  : the service addresses the need as stated (service_id required).\n"
+    "  Partial : the service addresses part of the need (service_id required).\n"
+    "  None    : the principal's services were checked and nothing fits (service_id null).\n"
+    "  Unknown : you cannot tell from what is given (service_id null).\n"
+    "reason is one line. Use only the ids given; a match with an unknown id is discarded and "
+    "the need stays Unknown.\n"
+)
+
 PRINCIPAL_PROFILE_RULES = (
     "TYPED PROFILE (required key 'profile'):\n"
     "  minimum_client_scale: {employees, annual_revenue_usd, locations} — the smallest "
