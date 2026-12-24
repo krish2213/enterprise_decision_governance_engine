@@ -215,3 +215,41 @@ def test_run_view_has_the_scoring_breakdown(client, repo):
 def test_run_view_scoring_is_null_before_scoring(client, repo):
     run_id = repo.create_run("Acme", "FlameX")
     assert client.get(f"/api/runs/{run_id}").get_json()["scoring"] is None
+
+
+def test_excerpt_of_a_joined_quote_highlights_its_first_part():
+    from edge.public_view import excerpt
+
+    source = "Alpha one. Beta two. Gamma three."
+    ex = excerpt(source, "Alpha one. \u2026 Gamma three.")
+    assert ex["text"][ex["start"] : ex["end"]] == "Alpha one."
+
+
+def test_each_cited_part_has_its_own_excerpt_for_the_review_screen(client, repo):
+    run_id = repo.create_run("Acme", "P")
+    source = "Alpha one. Beta two. Gamma three. Delta four."
+    repo.add_source(run_id, "client_doc:x", "client_doc", source)
+    claim = {
+        "dimension": "target_priority_demands",
+        "side": "client",
+        "statement": "s",
+        "source_id": "client_doc:x",
+        "sentences": [1, 4],
+        "quote": "Alpha one. \u2026 Delta four.",
+        "quote_parts": ["Alpha one.", "Delta four."],
+    }
+    repo.save_artifact(
+        run_id, "scoring", {"evidence": {"verified_claims": [claim], "dropped_claims": []}}
+    )
+    [c] = client.get(f"/api/runs/{run_id}").get_json()["evidence"]["verified"]
+    highlighted = [
+        p["excerpt"]["text"][p["excerpt"]["start"] : p["excerpt"]["end"]] for p in c["parts"]
+    ]
+    assert highlighted == ["Alpha one.", "Delta four."]
+    assert [p["text"] for p in c["parts"]] == ["Alpha one.", "Delta four."]
+
+
+def test_older_claims_have_one_part_from_their_quote(client, repo):
+    run_id = _finished_run(repo)
+    [c] = client.get(f"/api/runs/{run_id}").get_json()["evidence"]["verified"]
+    assert len(c["parts"]) == 1 and c["parts"][0]["excerpt"] == c["excerpt"]

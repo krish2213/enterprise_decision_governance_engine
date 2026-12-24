@@ -102,7 +102,7 @@ def test_run_names_its_upload_and_reports(tmp_path, capsys):
     assert http.sent[1]["body"]["upload_ids"] == ["u1"]
     out = capsys.readouterr().out
     assert "Gemini calls:  19" in out and "serper:  6 units" in out
-    assert "11 verified, 0 failed" in out and "container peak 380.5" in out
+    assert "11 verified, 0 failed" in out and "container peak incl. cache 380.5" in out
 
 
 def test_run_reports_refusal():
@@ -290,3 +290,22 @@ def test_report_says_when_no_claim_was_written_for_a_side():
     }
     text = "\n".join(remote_run.report(view, 1.0))
     assert "  target_priority_demands/client     none written" in text
+
+
+def test_report_shows_program_memory_and_the_tool_servers_peak():
+    view = {
+        "run_id": "r",
+        "status": "awaiting_approval",
+        "resources": {
+            "container_peak_mb": 512.0,
+            "container_anon_peak_mb": 431.2,
+            "container_anon_now_mb": 380.0,
+            "container_file_now_mb": 60.1,
+            "process_peak_mb": 375.0,
+            "tool_server_peak_mb": 98.4,
+            "limit_mb": 512,
+        },
+    }
+    text = "\n".join(remote_run.report(view, 1.0))
+    assert "program memory peak 431.2" in text and "tool server peak 98.4" in text
+    assert "children" not in text

@@ -37,6 +37,11 @@ class Claim(BaseModel):
     quote: str = Field(
         default="", description="Filled by the system from the cited sentences; leave empty"
     )
+    quote_parts: list[str] = Field(
+        default_factory=list,
+        description="Filled by the system: one exact slice per cited sentence, or per run "
+        "of adjacent cited sentences; leave empty",
+    )
 
 
 def normalise_text(text: str) -> str:
@@ -47,7 +52,7 @@ def normalise_text(text: str) -> str:
 @dataclass
 class DroppedClaim:
     claim: Claim
-    # unknown_dimension | unknown_source | unknown_sentence | sentence_span_too_long
+    # unknown_dimension | unknown_source | unknown_sentence | too_many_sentences
     # | missing_quote | quote_not_in_source
     reason: str
 
@@ -80,21 +85,31 @@ class VerificationResult:
         }
 
 
-MAX_SENTENCES = 3  # a cited span covers at most this many adjacent sentences
+MAX_SENTENCES = 3  # a claim cites at most this many sentences
+QUOTE_JOIN = " \u2026 "  # between separate parts of one quote; each part is exact
 
 
-def cited_quote(text: str, numbers: list[int]) -> tuple[str | None, str | None]:
-    """(quote, None) with the exact text from the first to the last cited sentence, or
-    (None, reason) when a number is outside the source or the span is too long."""
+def cited_quote(text: str, numbers: list[int]) -> tuple[list[str] | None, str | None]:
+    """(parts, None) with the cited sentences copied from `text`, or (None, reason).
+    Adjacent sentences give one part, an exact slice (spaces kept as in the source);
+    sentences that are not adjacent stay separate parts, so unrelated sentences are never
+    presented as one quote. The joined `quote` (QUOTE_JOIN between parts) is a summary
+    only; the parts are what the Review screen shows."""
     from edge.sentences import sentence_spans
 
     spans = sentence_spans(text)
     wanted = sorted(set(numbers))
     if not wanted or wanted[0] < 1 or wanted[-1] > len(spans):
         return None, "unknown_sentence"
-    if wanted[-1] - wanted[0] + 1 > MAX_SENTENCES:
-        return None, "sentence_span_too_long"
-    return text[spans[wanted[0] - 1][0] : spans[wanted[-1] - 1][1]], None
+    if len(wanted) > MAX_SENTENCES:
+        return None, "too_many_sentences"
+    runs: list[list[int]] = []
+    for n in wanted:
+        if runs and n == runs[-1][-1] + 1:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    return [text[spans[r[0] - 1][0] : spans[r[-1] - 1][1]] for r in runs], None
 
 
 def verify_claims(
@@ -110,11 +125,12 @@ def verify_claims(
             if c.source_id not in sources:
                 result.dropped.append(DroppedClaim(c, "unknown_source"))
                 continue
-            quote, reason = cited_quote(sources[c.source_id], c.sentences)
+            parts, reason = cited_quote(sources[c.source_id], c.sentences)
             if reason:
                 result.dropped.append(DroppedClaim(c, reason))
             else:
-                result.verified.append(c.model_copy(update={"quote": quote}))
+                update = {"quote": QUOTE_JOIN.join(parts), "quote_parts": parts}
+                result.verified.append(c.model_copy(update=update))
             continue
         quote = normalise_text(c.quote)
         if not quote:

@@ -128,9 +128,17 @@ def test_adjacent_sentences_give_one_exact_span():
     assert quote in DOC and quote.startswith("The company's") and quote.endswith("menu cycles.")
 
 
-def test_a_span_longer_than_three_sentences_is_dropped():
-    r = verify_claims([cited([1, 4])], {"doc:bk": DOC})
-    assert r.verified == [] and r.dropped[0].reason == "sentence_span_too_long"
+def test_separate_sentences_are_joined_and_each_part_is_exact():
+    """Live run 1d783f89: an agent cited [2, 8] for one fact; that is allowed now."""
+    r = verify_claims([cited([4, 1])], {"doc:bk": DOC})
+    quote = r.verified[0].quote
+    assert quote == "Burger King is a burger chain. \u2026 Revenue is $1.8B."
+    assert all(part in DOC for part in quote.split(" \u2026 "))
+
+
+def test_more_than_three_sentences_are_dropped():
+    r = verify_claims([cited([1, 2, 4, 5])], {"doc:bk": DOC})
+    assert r.verified == [] and r.dropped[0].reason == "too_many_sentences"
 
 
 def test_a_sentence_number_outside_the_source_is_dropped():
@@ -152,7 +160,25 @@ def test_unknown_dimension_is_dropped_with_a_reason():
 
 
 def test_every_verified_cited_quote_is_an_exact_slice_of_its_source():
-    claims = [cited([n]) for n in range(1, 6)] + [cited([1, 2]), cited([3, 4, 5])]
+    claims = [cited([n]) for n in range(1, 6)] + [cited([1, 2]), cited([3, 4, 5]), cited([1, 5])]
     r = verify_claims(claims, {"doc:bk": DOC})
     assert len(r.verified) == len(claims)
-    assert all(c.quote in DOC for c in r.verified)
+    assert all(part in DOC for c in r.verified for part in c.quote.split(" \u2026 "))
+
+
+def test_unrelated_sentences_are_never_joined_to_read_as_one_quote():
+    """Sentences 1 and 4 are unrelated: they stay two separate parts, each an exact
+    slice, and their joined text never appears in the source as if it were one quote."""
+    r = verify_claims([cited([1, 4])], {"doc:bk": DOC})
+    [c] = r.verified
+    assert c.quote_parts == ["Burger King is a burger chain.", "Revenue is $1.8B."]
+    assert all(part in DOC for part in c.quote_parts)
+    assert "Burger King is a burger chain. Revenue is $1.8B." not in DOC
+    assert "Burger King is a burger chain. Revenue is $1.8B." not in c.quote
+    assert c.quote == " \u2026 ".join(c.quote_parts)
+
+
+def test_adjacent_sentences_stay_one_part():
+    r = verify_claims([cited([2, 3])], {"doc:bk": DOC})
+    [c] = r.verified
+    assert len(c.quote_parts) == 1 and c.quote_parts[0] == c.quote and c.quote in DOC

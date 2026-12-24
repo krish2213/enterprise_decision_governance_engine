@@ -17,13 +17,12 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-      # CLAUDE.md hard rule 4: keep mcp below 2.0 until CrewAI's MCP adapter is
-      # confirmed compatible, and pin CrewAI to one tested release. Upgrade these by
-      # hand, with a test run, never through an automatic PR.
+      # CLAUDE.md hard rule 4: CrewAI, mcp and mcpadapt move only by hand, to the
+      # latest releases that pass the suite and a live run, never through an automatic
+      # PR. CrewAI 1.15.54 requires mcp below 2.
       - dependency-name: "mcp"
-        versions: [">=2.0.0"]
       - dependency-name: "crewai"
-      - dependency-name: "crewai-tools"
+      - dependency-name: "mcpadapt"
       # Tied to crewai's google-genai extra (~=1.65.0); moves with crewai.
       - dependency-name: "google-genai"
 

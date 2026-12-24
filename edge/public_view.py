@@ -23,8 +23,11 @@ def _quote_pattern(quote: str):
 
 def excerpt(source_text: str | None, quote: str) -> dict | None:
     """{'text', 'start', 'end'}: the quote with up to EXCERPT_CHARS of context on each
-    side, and the quote's offsets inside `text` for highlighting. None if not found."""
-    pattern = _quote_pattern(quote)
+    side, and the quote's offsets inside `text` for highlighting. None if not found.
+    A quote joined from separate sentences is located by its first part."""
+    from edge.evidence import QUOTE_JOIN
+
+    pattern = _quote_pattern((quote or "").split(QUOTE_JOIN)[0])
     if not source_text or pattern is None:
         return None
     m = pattern.search(source_text)
@@ -53,7 +56,12 @@ def evidence(repo, run_id: str) -> dict:
         out = {k: claim.get(k) for k in keys}
         if "reason" in claim:
             out["reason"] = claim["reason"]
-        out["excerpt"] = excerpt(sources.get(claim.get("source_id") or ""), claim.get("quote", ""))
+        source = sources.get(claim.get("source_id") or "")
+        out["excerpt"] = excerpt(source, claim.get("quote", ""))
+        # One entry per cited part, each with its own excerpt, so the Review screen shows
+        # separate sentences separately and never as one quote.
+        parts = claim.get("quote_parts") or ([claim["quote"]] if claim.get("quote") else [])
+        out["parts"] = [{"text": p, "excerpt": excerpt(source, p)} for p in parts]
         return out
 
     return {

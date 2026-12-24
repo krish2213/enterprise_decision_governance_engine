@@ -147,20 +147,21 @@ def report(run: dict, seconds: float) -> list[str]:
         )
     out += _claim_lines(run.get("evidence") or {})
     mem = run.get("resources") or {}
+    keys = (
+        "container_anon_peak_mb",
+        "container_anon_now_mb",
+        "container_file_now_mb",
+        "container_peak_mb",
+        "process_peak_mb",
+        "tool_server_peak_mb",
+        "limit_mb",
+    )
     out.append(
-        "memory (MB):   container peak {container_peak_mb}, now {container_current_mb}; "
-        "API process peak {process_peak_mb}, finished children peak {children_peak_mb}; "
-        "limit {limit_mb}".format(
-            **{
-                k: mem.get(k)
-                for k in (
-                    "container_peak_mb",
-                    "container_current_mb",
-                    "process_peak_mb",
-                    "children_peak_mb",
-                    "limit_mb",
-                )
-            }
+        "memory (MB):   program memory peak {container_anon_peak_mb} (now "
+        "{container_anon_now_mb}, plus file cache {container_file_now_mb}); container "
+        "peak incl. cache {container_peak_mb}; API process peak {process_peak_mb}; "
+        "tool server peak {tool_server_peak_mb}; limit {limit_mb}".format(
+            **{k: mem.get(k) for k in keys}
         )
     )
     for e in run.get("errors") or []:
