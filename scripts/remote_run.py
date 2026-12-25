@@ -262,8 +262,11 @@ def _claim_lines(evidence: dict) -> list[str]:
     kinds = evidence.get("sources_by_kind")
     if kinds is not None:
         out.append("sources:       " + (", ".join(f"{k} {n}" for k, n in kinds.items()) or "none"))
-    verified, dropped = evidence.get("verified") or [], evidence.get("dropped") or []
-    dims = sorted({c.get("dimension") or "?" for c in verified + dropped})
+    # Per-dimension lines are for runs scored with rubric v1 only; need-matrix runs list
+    # their items and dropped items under "needs" (_need_lines).
+    verified = [c for c in evidence.get("verified") or [] if c.get("dimension")]
+    dropped = [c for c in evidence.get("dropped") or [] if c.get("dimension")]
+    dims = sorted({c["dimension"] for c in verified + dropped})
     for dim in dims:
         for side in ("client", "principal"):
             v = sum(1 for c in verified if c.get("dimension") == dim and c.get("side") == side)
@@ -283,8 +286,8 @@ def _claim_lines(evidence: dict) -> list[str]:
 
 
 def _scoring_lines(scoring: dict | None) -> list[str]:
-    if not scoring:
-        return ["scoring:       not recorded"]
+    if not scoring:  # need-matrix runs have an outcome instead (decision 0012)
+        return []
     needs = ", ".join(scoring.get("required_dimensions") or [])
     rule = f"coverage {scoring.get('coverage')} (needs {scoring.get('min_coverage')} and {needs})"
     if scoring.get("score") is None and scoring.get("partial_score") is not None:

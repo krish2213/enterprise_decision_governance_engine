@@ -11,7 +11,12 @@ from edge.repository import get_repository
 from edge.search import SerperClient
 from edge.sources import register_sources
 from error_handler import log_error
-from rag.doc_retriever import retrieve_client_context, retrieve_context
+from rag.doc_retriever import (
+    CLIENT_QUERY,
+    PRINCIPAL_QUERY,
+    retrieve_client_context,
+    retrieve_context,
+)
 
 # Settings and keys come from the pipeline (edge/tool_env.py), never from .env:
 # loading .env here hid missing keys locally that were missing on Render.
@@ -66,10 +71,7 @@ def tool(fn):
 def retrieve_principal_company_context():
     """Principal company document excerpts, each with a source_id to cite."""
     try:
-        ctx = retrieve_context(
-            "services offerings operations scale financial risk compliance "
-            "strategy legal risk future strategy cost budget size"
-        )
+        ctx = retrieve_context(PRINCIPAL_QUERY)
         unique = list(dict.fromkeys(c.replace(chr(10), " ") for c in ctx))
         sources = register_sources("principal_doc", unique)
         if not sources:
@@ -87,9 +89,7 @@ def retrieve_principal_company_context():
 def retrieve_target_client_internal_docs():
     """This run's uploaded client document excerpts, each with a source_id."""
     try:
-        ctx = retrieve_client_context(
-            "customer needs, priorities, risks, business model, partnerships"
-        )
+        ctx = retrieve_client_context(CLIENT_QUERY)
         unique = list(dict.fromkeys(c.replace(chr(10), " ") for c in ctx))
         return {"sources": register_sources("client_doc", unique)}
     except Exception as e:

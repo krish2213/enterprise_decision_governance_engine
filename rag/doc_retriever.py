@@ -22,6 +22,13 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
+# The queries used for long documents (short ones are read in full, with no query).
+PRINCIPAL_QUERY = (
+    "services offerings operations scale financial risk compliance "
+    "strategy legal risk future strategy cost budget size"
+)
+CLIENT_QUERY = "customer needs, priorities, risks, business model, partnerships"
+
 MUST_SEE_FLAGS = {"priority", "need", "compliance"}
 MAX_OVERLAP = 400  # longer than the splitter's 150-character overlap
 

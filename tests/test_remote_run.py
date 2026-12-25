@@ -412,3 +412,19 @@ def test_report_prints_the_outcome_rule_checks_and_gaps():
     assert "check size: clear, figure 9000 vs minimum 100" in text
     assert "check distress: clear" in text
     assert "gap (timing): Undated: Tender" in text
+
+
+def test_outcome_runs_print_no_v1_score_or_dimension_lines():
+    """Live run 6c121557 printed "scoring: not recorded" and "?/client none written"."""
+    view = {
+        "outcome": {"outcome": "Monitor", "rule": 5, "rule_text": "r", "reason": "x"},
+        "evidence": {
+            "sources_by_kind": {"client_doc": 1},
+            "summary": {"total": 1, "verified": 1, "dropped": 0},
+            "verified": [{"item": "need", "id": "N1", "source_id": "client_doc:c"}],
+            "dropped": [{"item": "fact", "id": "F1", "reason": "unknown_sentence"}],
+        },
+    }
+    text = "\n".join(remote_run.report(view, 1.0))
+    assert "scoring:" not in text and "none written" not in text and "?/" not in text
+    assert "sources:       client_doc 1" in text and "OUTCOME:       Monitor" in text
