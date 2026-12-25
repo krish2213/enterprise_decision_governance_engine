@@ -148,6 +148,7 @@ def report(run: dict, seconds: float) -> list[str]:
         )
     out += _claim_lines(run.get("evidence") or {})
     out += _outcome_lines(run.get("outcome"))
+    out += _cross_check_lines(run.get("cross_check"))
     out += _need_lines(run.get("need_matrix"))
     out += _step_lines(run.get("steps") or [])
     mem = run.get("resources") or {}
@@ -199,6 +200,23 @@ def _outcome_lines(o: dict | None) -> list[str]:
         out.append(f"  check {name}: {c.get('status')}{extra}")
     for g in o.get("gaps") or []:
         out.append(f"  gap ({g.get('kind')}): {_short(g.get('text'))}")
+    return out
+
+
+def _cross_check_lines(cc: dict | None) -> list[str]:
+    """The Groq cross-check: status and why, then each claim it rejected."""
+    if not cc:
+        return []
+    out = [f"cross-check:   {cc.get('check_status')}: {_short(cc.get('reason'), 120)}"]
+    claims = {c.get("id"): c for c in cc.get("claims") or []}
+    for v in cc.get("verdicts") or []:
+        if not v.get("supported"):
+            claim = (claims.get(v.get("id")) or {}).get("claim")
+            out.append(
+                f"  rejected {v.get('id')}: {_short(claim, 70)} | {_short(v.get('reason'), 80)}"
+            )
+    if cc.get("unchecked"):
+        out.append(f"  unchecked:   {', '.join(cc['unchecked'])}")
     return out
 
 

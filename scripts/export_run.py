@@ -72,7 +72,9 @@ def build_summary(repo, run_id: str) -> dict | None:
         matrix = repo.get_artifact(run_id, "need_matrix") or {}
         return (
             {"run_id": run_id, "status": run.get("status")}
-            | _outcome_summary(run, outcome, matrix, review)
+            | _outcome_summary(
+                run, outcome, matrix, review, repo.get_artifact(run_id, "cross_check")
+            )
             | tail
         )
     return (
@@ -88,7 +90,9 @@ def _quote(item: dict) -> str:
     return _cut(item.get("quote") or QUOTE_JOIN.join(item.get("quote_parts") or []), QUOTE_CHARS)
 
 
-def _outcome_summary(run: dict, outcome: dict, matrix: dict, review: dict) -> dict:
+def _outcome_summary(
+    run: dict, outcome: dict, matrix: dict, review: dict, cc: dict | None = None
+) -> dict:
     """Runs decided by the six ordered rules (decision 0012)."""
     from edge.needs import evidence_summary
 
@@ -157,7 +161,9 @@ def _outcome_summary(run: dict, outcome: dict, matrix: dict, review: dict) -> di
             "disputed": outcome.get("disputed") or [],
             "review_status": run.get("review_status"),
             "outcome_before_review": review.get("outcome_before"),
-            "check_status": "Not cross-checked",
+            "check_status": (cc or {}).get("check_status") or "Not cross-checked",
+            "check_reason": _cut((cc or {}).get("reason"), QUOTE_CHARS) if cc else None,
+            "rejected_by_cross_check": (cc or {}).get("rejected_items") or [],
         },
         "gaps": [_cut(g.get("text"), QUOTE_CHARS) for g in outcome.get("gaps") or []],
         "claims": claims,

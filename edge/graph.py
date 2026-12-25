@@ -140,7 +140,7 @@ def build_lead(repo, run_id: str, org_name: str):
     positioning = report.get("positioning_note", "")
     outcome = repo.get_artifact(run_id, "outcome")
     if outcome:
-        # E3 sets the cross-check result; until then it is never reported as passed.
+        # The cross-check status from the run; never reported as passed when it did not run.
         check = pipeline.get("check_status") or "Not cross-checked"
         description = build_description(outcome, check, suitability, positioning)
         return Lead(org_name, run_id, outcome.get("outcome") or "", check, description)

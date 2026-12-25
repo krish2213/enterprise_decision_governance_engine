@@ -136,12 +136,12 @@ def test_run_refused_when_daily_budget_nearly_spent(client, repo, monkeypatch):
 
 
 def test_run_refused_when_daily_limit_below_one_run(client, monkeypatch):
-    monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "20")
+    monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "15")
     monkeypatch.delenv("EDGE_LLM_MIN_CALLS_PER_RUN", raising=False)
     r = client.post("/api/run", json={"org_name": "Acme"})
     error = r.get_json()["error"]
     assert r.status_code == 503
-    assert "EDGE_LLM_DAILY_LIMIT (20)" in error and "AI Studio" in error
+    assert "EDGE_LLM_DAILY_LIMIT (15)" in error and "AI Studio" in error
 
 
 def test_run_rejects_overlong_or_control_char_names(client):

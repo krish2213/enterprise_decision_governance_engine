@@ -475,3 +475,81 @@ def test_unreadable_documents_fail_the_run(pipeline, repo, monkeypatch):
     assert run["status"] == "failed"
     assert "The documents could not be read: OSError" in run["error_message"]
     assert FakeCrew.seen == []  # no agent ran
+
+
+class FakeGroq:
+    """Stands in for edge.groq.GroqAsk: judges every claim, rejecting `reject` ids."""
+
+    reject: set = set()
+    error: Exception | None = None
+    prompts: list = []
+
+    def __init__(self, settings, repo, run_id):
+        self.prompt_tokens = settings.max_request_tokens - settings.max_output_tokens
+
+    def __call__(self, system, user, tokens):
+        FakeGroq.prompts.append(user)
+        if FakeGroq.error:
+            raise FakeGroq.error
+        ids = [ln[6:].split(": ", 1)[0] for ln in user.splitlines() if ln.startswith("CLAIM ")]
+        return json.dumps(
+            {
+                "verdicts": [
+                    {"id": i, "supported": i not in FakeGroq.reject, "reason": "r"} for i in ids
+                ]
+            }
+        )
+
+
+@pytest.fixture
+def groq(pipeline, monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "fake-groq-key")
+    monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    monkeypatch.setattr(FakeGroq, "reject", set())
+    monkeypatch.setattr(FakeGroq, "error", None)
+    monkeypatch.setattr(FakeGroq, "prompts", [])
+    monkeypatch.setattr(pipeline, "GroqAsk", FakeGroq)
+    return FakeGroq
+
+
+def test_cross_checked_status_reaches_the_report_and_pipeline(pipeline, groq, repo, monkeypatch):
+    run_id = with_need(monkeypatch, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    cc = repo.get_artifact(run_id, "cross_check")
+    assert cc["check_status"] == "Cross-checked" and cc["unchecked"] == []
+    assert [c["id"] for c in cc["claims"]] == ["N1", "N1:match"]
+    assert repo.get_artifact(run_id, "report")["check_status"] == "Cross-checked"
+    assert repo.get_artifact(run_id, "pipeline")["check_status"] == "Cross-checked"
+    assert "Monitor" not in "".join(groq.prompts)  # Groq never sees the outcome
+    [audit] = [t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is ApproverNote]
+    assert '"cross_check": "Cross-checked"' in audit.description
+
+
+def test_a_rejected_claim_disputes_the_item_and_decides_again(pipeline, groq, repo, monkeypatch):
+    groq.reject = {"N1:match"}
+    run_id = with_need(monkeypatch, repo)
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "success"
+    o = repo.get_artifact(run_id, "outcome")
+    assert o["disputed"] == ["N1"] and (o["outcome"], o["rule"]) != ("Monitor", 5)
+    assert repo.get_artifact(run_id, "cross_check")["rejected_items"] == ["N1"]
+    assert repo.get_artifact(run_id, "report")["outcome"] == o["outcome"]
+
+
+def test_groq_failing_never_fails_the_run(pipeline, groq, repo, monkeypatch):
+    groq.error = RuntimeError("Groq answered HTTP 503")
+    run_id = with_need(monkeypatch, repo)
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "success"
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+    cc = repo.get_artifact(run_id, "cross_check")
+    assert cc["check_status"] == "Not cross-checked" and "503" in cc["reason"]
+    assert repo.get_artifact(run_id, "outcome")["outcome"] == "Monitor"  # stands
+    assert repo.get_artifact(run_id, "report")["check_status"] == "Not cross-checked"
+
+
+def test_without_a_groq_key_the_run_reads_not_cross_checked(pipeline, repo, monkeypatch):
+    run_id = with_need(monkeypatch, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    cc = repo.get_artifact(run_id, "cross_check")
+    assert cc["check_status"] == "Not cross-checked" and "GROQ_API_KEY" in cc["reason"]

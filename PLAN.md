@@ -116,19 +116,23 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - Zoho: `EDGE_Verdict` = outcome, `EDGE_Check_Status` ("Not cross-checked" until E3), `EDGE_Score` left empty; Lead Status from the outcome (Pursue: Pre-Qualified; Qualify Further and Insufficient Evidence: Not Contacted; Monitor: Contact in Future; Do Not Pursue: Not Qualified); Description lines name the outcome and check status.
   - `remote_run`, `smoke_live` and `export_run` print the outcome, rule, checks and challenges; old runs print as before.
 - **Live run 6c121557** (2026-12-25, steps 0–7 deployed; 11 Gemini calls, 0 Serper credits (cached), 89 s, program memory 325.3 of 512 MB, tool server 95.7 MB): reached `awaiting_approval` with the review completed (the Skeptic disputed the one timing signal) and 12 of 12 cited items verified. **Not accepted:** the run stored no `client_doc` source. The Synthesizer did not read the uploaded document through its tool, so its only need came from web text (labelled None, giving Do Not Pursue by rule 3). Fixed (tests with fakes): code now reads the principal's documents and the run's uploaded client documents (whole when short, retrieval when long) and puts them in the Company Analyst's and the Synthesizer's tasks, wrapped and numbered; those two agents no longer have tools, which also saves their tool-call turns. A document read error fails the run. `remote_run` no longer prints rubric v1 lines for outcome runs. The acceptance run is to be repeated.
+- **Live run 95c6e06e** (2026-12-25, acceptance run, after the fix): **Monitor, rule 5** (two Direct stated priorities, no dated timing signal in the window). 11 Gemini calls (context and matching 6, review and approver note 3, report 2; no outreach for Monitor), 0 embedding calls, 0 Serper credits (cached results), 94 s. 15 of 15 cited items verified; `client_doc` stored. 5 stated-priority needs from the uploaded document: 2 Direct, 2 Partial, 1 None. The 5,000-location need is Partial against "over 4,000" (the figure rule works). The review disputed N4 (Advocate) and N5 (Skeptic). Deal-breakers: size clear (34,248 employees), regulation not applicable, distress clear. Memory: program memory peak 375.2 of 512 MB (API 341.4, tool server 95.8); the container peak including file cache touched 512.0, which the kernel reclaims. No timing signal was listed this time; in run 6c121557 the one listed (the Walmart delivery deal) was disputed by the Skeptic.
+  - Open for E3: the arbiter accepts any challenge whose quote exists, so weak challenges dispute items. The N4 challenge argues that a cold chain supports digital delivery. The cross-check judges whether a quote supports its claim, and the approver sees every disputed item with its quote.
 
-**Accept:**
-- Tests pass on SQLite and Postgres (CI).
-- One live run on Render, recording: outcome and rule, Gemini calls, Serper credits, peak memory, claims verified.
-- `EDGE_LLM_MIN_CALLS_PER_RUN` updated from that run.
-- `docs/api-changes.md` updated.
+**Accept** (met 2026-12-25):
+- [x] Tests pass on SQLite and Postgres (CI): green on the final E2 PR (owner, 2026-12-25).
+- [x] One live run on Render (95c6e06e), recording: outcome and rule, Gemini calls, Serper credits, peak memory, claims verified.
+- [x] `EDGE_LLM_MIN_CALLS_PER_RUN` updated from that run: 25 to 16.
+- [x] `docs/api-changes.md` updated.
 
 ### Phase E3 — Cross-check and decision aids (`decision-aids`)
-- [ ] **Groq cross-check.**
-  - Before the first use: the owner confirms the free-tier limits and terms in the Groq console (B16). Use the HTTP API through an already-installed client if possible; otherwise ask for the package (rule 3).
-  - `GROQ_API_KEY`, `GROQ_MODEL` and the limits live in configuration. Calls are counted, capped and cached.
-  - One or two batched calls per run. A rejection marks the item disputed.
-  - A simulated outage leaves the outcome unchanged and visibly "Not cross-checked".
+- [x] **Groq cross-check** (2026-12-25; tests with fakes, not yet run live).
+  - Owner, 2026-12-25: model `openai/gpt-oss-120b`, free plan, 10 requests a minute, 100 a day, 8,000 tokens a minute, 200,000 a day (Groq console); `GROQ_API_KEY` set in Render. Groq's terms for a public site are still open (B16).
+  - `edge/crosscheck.py` (`cross_check`, pure) and `edge/groq.py` (the HTTP client, through `requests`; no new package). Code step after the review, before the approver note.
+  - Claims: each need (its quote states it), each Direct or Partial match (need and service quotes), the headcount behind the size check, a proven regulation or distress finding, each timing signal in the window, and each accepted review challenge. Each claim's quote is shown with one sentence either side. Groq never sees the outcome, the rule or Gemini's confidence.
+  - A rejected claim disputes its item; a rejected challenge stops disputing its item; the outcome is decided again.
+  - Requests are packed so the prompt plus 1,500 tokens for reply and reasoning stay under 5,000 tokens, and spaced to the per-minute limits; daily limits read the usage counts. Verdicts are cached by claim, evidence and model.
+  - Status: "Cross-checked" (every claim judged), "Partly cross-checked" or "Not cross-checked" (no key, Groq down or over its limits, unreadable reply), with the reason. The run never fails over it.
 - [ ] **What could change the outcome.** Code re-runs the rules with each unknown or disputed item resolved both ways, and lists the outcomes that would change.
 - [ ] **First-call questions.** The Outreach Strategist turns open gaps into questions.
 - [ ] **Override.** The approver may change the outcome with a required reason, through `approve`. It is stored beside the original, recorded in the audit log, and the final outcome is pushed to Zoho.

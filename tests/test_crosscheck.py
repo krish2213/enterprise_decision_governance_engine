@@ -1,0 +1,402 @@
+"""The Groq cross-check (decision 0012, E3). Fake `ask` and fake HTTP only: no network."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from edge.crosscheck import (
+    CHECKED,
+    NOT_CHECKED,
+    PARTLY,
+    SYSTEM,
+    build_claims,
+    cross_check,
+    estimate_tokens,
+    user_prompt,
+)
+from edge.outcome import decide
+
+CLIENT = "Intro line. We need partners serving 5,000 sites. Budget is fixed. End."
+PRINCIPAL = "We serve over 4,000 sites. We bake bread."
+NEWS = "Acme opens 50 stores | published 2026-12-19 | Example News"
+SOURCES = {"client_doc:c": CLIENT, "principal_doc:p": PRINCIPAL, "news:n": NEWS}
+
+
+def matrix():
+    return {
+        "services": [
+            {
+                "id": "S1",
+                "statement": "Serves 4,000 sites",
+                "source_id": "principal_doc:p",
+                "quote_parts": ["We serve over 4,000 sites."],
+            }
+        ],
+        "needs": [
+            {
+                "id": "N1",
+                "statement": "Partners for 5,000 sites",
+                "kind": "stated_priority",
+                "source_id": "client_doc:c",
+                "quote_parts": ["We need partners serving 5,000 sites."],
+                "match": {
+                    "label": "Direct",
+                    "reason": "fits",
+                    "service_id": "S1",
+                    "service_quote_parts": ["We serve over 4,000 sites."],
+                },
+            },
+            {
+                "id": "N2",
+                "statement": "A fixed budget",
+                "kind": "passing_mention",
+                "source_id": "client_doc:c",
+                "quote_parts": ["Budget is fixed."],
+                "match": {"label": "None", "reason": "no service", "service_id": None},
+            },
+        ],
+        "facts": [],
+        "timing": {
+            "window_months": 6,
+            "signals": [
+                {
+                    "statement": "Opens 50 stores",
+                    "date": "2026-12-19",
+                    "within_window": True,
+                    "source_id": "news:n",
+                    "quote_parts": [NEWS],
+                },
+                {"statement": "Old", "date": "2020-01-01", "within_window": False},
+            ],
+        },
+    }
+
+
+def outcome(disputed=()):
+    return decide(matrix(), {"client_doc", "news"}, set(), set(disputed))
+
+
+REVIEW = {
+    "disputed": ["N2"],
+    "accepted": [
+        {
+            "role": "advocate",
+            "item": "N2",
+            "reason": "Bread meets the budget need",
+            "source_id": "principal_doc:p",
+            "quote_parts": ["We bake bread."],
+        }
+    ],
+}
+
+
+class FakeAsk:
+    """Replies with a verdict per claim id; `reject` ids are unsupported."""
+
+    def __init__(self, reject=(), fail_on=None, reply=None):
+        self.reject, self.fail_on, self.reply = set(reject), fail_on, reply
+        self.prompts = []
+
+    def __call__(self, system, user, tokens):
+        self.prompts.append((system, user, tokens))
+        if self.fail_on is not None and len(self.prompts) - 1 in self.fail_on:
+            raise RuntimeError("503 Service Unavailable")
+        if self.reply is not None:
+            return self.reply
+        ids = [
+            line[6:].split(": ", 1)[0] for line in user.splitlines() if line.startswith("CLAIM ")
+        ]
+        return json.dumps(
+            {"verdicts": [{"id": i, "supported": i not in self.reject, "reason": "r"} for i in ids]}
+        )
+
+
+class DictCache:
+    def __init__(self):
+        self.data = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def put(self, key, verdict):
+        self.data[key] = {"supported": verdict.supported, "reason": verdict.reason}
+
+
+def run(ask, review=REVIEW, prompt_tokens=3500, cache=None, model="m"):
+    disputed = (review or {}).get("disputed") or []
+    return cross_check(
+        matrix(),
+        outcome(disputed),
+        review,
+        SOURCES,
+        model=model,
+        ask=ask,
+        prompt_tokens=prompt_tokens,
+        cache=cache,
+    )
+
+
+def test_claims_cover_needs_matches_size_timing_in_window_and_challenges():
+    claims = build_claims(matrix(), outcome(), REVIEW, SOURCES)
+    ids = [c.id for c in claims]
+    # N2 is None: its need is checked, there is no match to check. The old signal is
+    # outside the window. Size has no figure here, so it is not a claim.
+    assert ids == ["N1", "N1:match", "N2", "timing:0", "challenge:0"]
+    match = claims[1]
+    assert [e.source_id for e in match.evidence] == ["client_doc:c", "principal_doc:p"]
+    assert claims[-1].item == "N2" and claims[-1].kind == "challenge"
+
+
+def test_evidence_shows_the_quote_with_one_sentence_either_side():
+    need = build_claims(matrix(), outcome(), None, SOURCES)[0]
+    ctx = need.evidence[0].context
+    assert ctx == "Intro line. We need partners serving 5,000 sites. Budget is fixed."
+
+
+def test_the_second_model_never_sees_the_outcome_and_evidence_is_wrapped():
+    ask = FakeAsk()
+    run(ask)
+    o = outcome()
+    for system, user, _ in ask.prompts:
+        text = system + user
+        assert o["outcome"] not in text and o["rule_text"] not in text
+        assert "rule" not in user.lower()
+        assert user.count("<untrusted_data") >= 1
+        assert "<untrusted_data kind=" not in system
+
+
+def test_all_supported_is_cross_checked_and_keeps_review_disputes():
+    r = run(FakeAsk())
+    assert r.check_status == CHECKED and r.unchecked == []
+    assert r.rejected_items == [] and r.disputed == ["N2"]
+
+
+def test_a_rejected_match_disputes_its_need():
+    r = run(FakeAsk(reject={"N1:match"}))
+    assert r.rejected_items == ["N1"]
+    assert r.disputed == ["N1", "N2"]
+    # Decided again: N1 was the only Direct stated priority, so Pursue is out of reach.
+    assert decide(matrix(), {"client_doc", "news"}, set(), set(r.disputed))["rule"] == 4
+
+
+def test_a_rejected_challenge_no_longer_disputes_its_item():
+    r = run(FakeAsk(reject={"challenge:0"}))
+    assert r.dropped_challenges == ["challenge:0"] and r.disputed == []
+
+
+def test_groq_failing_leaves_the_outcome_and_says_not_cross_checked():
+    r = run(FakeAsk(fail_on={0}))
+    assert r.check_status == NOT_CHECKED
+    assert "503" in r.reason and "Traceback" not in r.reason
+    assert r.disputed == ["N2"] and len(r.unchecked) == 5
+
+
+def test_an_unreadable_reply_is_not_a_pass():
+    r = run(FakeAsk(reply="All claims look fine."))
+    assert r.check_status == NOT_CHECKED and r.verdicts == []
+
+
+def test_one_failed_batch_of_several_is_partly_cross_checked():
+    ask = FakeAsk(fail_on={1})
+    r = run(ask, prompt_tokens=estimate_tokens(SYSTEM) + 250)
+    assert len(ask.prompts) > 2
+    assert r.check_status == PARTLY and r.unchecked
+    assert r.reason.startswith(f"{len(r.verdicts)} of 5 claim(s) judged")
+
+
+def test_every_request_stays_within_the_prompt_budget():
+    budget = estimate_tokens(SYSTEM) + 400
+    ask = FakeAsk()
+    run(ask, prompt_tokens=budget)
+    assert len(ask.prompts) >= 2
+    for system, user, tokens in ask.prompts:
+        assert tokens == estimate_tokens(system + user) <= budget
+
+
+def test_verdicts_are_cached_by_claim_and_model():
+    cache = DictCache()
+    run(FakeAsk(reject={"N1:match"}), cache=cache)
+    again = FakeAsk()
+    r = run(again, cache=cache)
+    assert again.prompts == []
+    assert r.check_status == CHECKED and all(v.cached for v in r.verdicts)
+    assert r.rejected_items == ["N1"]
+    other = FakeAsk()
+    run(other, cache=cache, model="another-model")
+    assert other.prompts  # a different model is asked again
+
+
+def test_without_a_second_model_nothing_is_called():
+    r = cross_check(
+        matrix(),
+        outcome(),
+        None,
+        SOURCES,
+        model=None,
+        ask=None,
+        prompt_tokens=0,
+        unavailable="GROQ_API_KEY or GROQ_MODEL is not set.",
+    )
+    assert r.check_status == NOT_CHECKED and "GROQ_API_KEY" in r.reason
+
+
+def test_prompt_asks_for_one_verdict_per_claim():
+    claims = build_claims(matrix(), outcome(), None, SOURCES)
+    text = user_prompt(claims[:2])
+    assert "CLAIM N1:" in text and "CLAIM N1:match:" in text and '"verdicts"' in text
+
+
+# ── the Groq client ─────────────────────────────────────────────────────────
+
+
+def settings(**kw):
+    from config import GroqSettings
+
+    base = dict(
+        api_key="fake-key",
+        model="openai/gpt-oss-120b",
+        rpm=10,
+        rpd=100,
+        tpm=8000,
+        tpd=200000,
+        max_request_tokens=5000,
+        max_output_tokens=1500,
+        reasoning_effort="low",
+        timeout_seconds=60,
+    )
+    return GroqSettings(**(base | kw))
+
+
+class FakeHttp:
+    def __init__(self, status=200, content='{"verdicts": []}', tokens=900, finish="stop"):
+        self.status, self.content, self.tokens, self.finish = status, content, tokens, finish
+        self.calls = []
+
+    def post(self, url, headers, json, timeout):
+        self.calls.append(json)
+        body = {
+            "choices": [{"message": {"content": self.content}, "finish_reason": self.finish}],
+            "usage": {"total_tokens": self.tokens},
+        }
+        return SimpleNamespace(status_code=self.status, json=lambda: body, text="secret echo")
+
+
+class Clock:
+    def __init__(self):
+        self.t, self.slept = 0.0, []
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+
+def groq(repo, http, clock=None, **kw):
+    from edge.groq import GroqAsk
+
+    clock = clock or Clock()
+    return GroqAsk(
+        settings(**kw),
+        repo,
+        repo.create_run("Acme"),
+        http=http,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+    )
+
+
+def test_groq_call_sends_limits_and_records_requests_and_tokens(repo):
+    http = FakeHttp()
+    ask = groq(repo, http)
+    assert ask.prompt_tokens == 3500
+    assert ask("sys", "user", 1000) == '{"verdicts": []}'
+    sent = http.calls[0]
+    assert sent["model"] == "openai/gpt-oss-120b" and sent["max_completion_tokens"] == 1500
+    assert sent["reasoning_effort"] == "low"
+    usage = repo.usage_summary(ask.run_id)
+    assert usage["groq"]["by_node"] == {"cross_check": 1}
+    assert usage["groq_tokens"]["units"] == 900
+
+
+def test_groq_spaces_requests_to_the_token_minute_limit(repo):
+    clock = Clock()
+    ask = groq(repo, FakeHttp(), clock)
+    ask("s", "u", 3000)  # 4,500 with room for the reply
+    ask("s", "u", 3000)  # another 4,500 would pass 8,000 in the minute: wait
+    assert clock.slept and clock.slept[0] >= 60
+
+
+def test_groq_spaces_requests_to_the_request_minute_limit(repo):
+    clock = Clock()
+    ask = groq(repo, FakeHttp(), clock, rpm=2, tpm=100000, max_request_tokens=5000)
+    for _ in range(3):
+        ask("s", "u", 10)
+    assert len(clock.slept) == 1
+
+
+def test_groq_refuses_a_request_over_the_ceiling_without_calling(repo):
+    from edge.groq import GroqUnavailable
+
+    http = FakeHttp()
+    with pytest.raises(GroqUnavailable, match="GROQ_MAX_REQUEST_TOKENS"):
+        groq(repo, http)("s", "u", 3600)
+    assert http.calls == []
+
+
+def test_groq_stops_at_the_daily_request_limit(repo):
+    from edge.groq import GroqUnavailable
+
+    for _ in range(3):
+        repo.record_usage(None, "groq", "cross_check", "llm", 1, cached=False)
+    http = FakeHttp()
+    with pytest.raises(GroqUnavailable, match="daily Groq request limit"):
+        groq(repo, http, rpd=3)("s", "u", 10)
+    assert http.calls == []
+
+
+def test_groq_stops_at_the_daily_token_limit(repo):
+    from edge.groq import GroqUnavailable
+
+    repo.record_usage(None, "groq_tokens", "cross_check", "tokens", 199000, cached=False)
+    with pytest.raises(GroqUnavailable, match="daily Groq token limit"):
+        groq(repo, FakeHttp())("s", "u", 1000)
+
+
+def test_groq_errors_name_the_status_never_the_body(repo):
+    from edge.groq import GroqUnavailable
+
+    with pytest.raises(GroqUnavailable) as e:
+        groq(repo, FakeHttp(status=429))("s", "u", 10)
+    assert "429" in str(e.value) and "secret" not in str(e.value)
+
+
+def test_groq_empty_answer_names_the_finish_reason(repo):
+    from edge.groq import GroqUnavailable
+
+    with pytest.raises(GroqUnavailable, match="finish reason: length"):
+        groq(repo, FakeHttp(content="", finish="length"))("s", "u", 10)
+
+
+def test_groq_settings_come_from_configuration(monkeypatch):
+    import config
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("GROQ_MODEL", "m")
+    assert config.groq_settings() is None
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    s = config.groq_settings()
+    assert (s.rpm, s.rpd, s.tpm, s.tpd) == (10, 100, 8000, 200000)
+    assert (s.max_request_tokens, s.max_output_tokens) == (5000, 1500)
+    monkeypatch.setenv("GROQ_MAX_REQUEST_TOKENS", "9000")
+    with pytest.raises(config.ConfigError, match="GROQ_TPM_LIMIT"):
+        config.groq_settings()
+    monkeypatch.setenv("GROQ_MAX_REQUEST_TOKENS", "5000")
+    monkeypatch.setenv("GROQ_MAX_OUTPUT_TOKENS", "6000")
+    with pytest.raises(config.ConfigError, match="GROQ_MAX_OUTPUT_TOKENS"):
+        config.groq_settings()
+    monkeypatch.setenv("GROQ_MAX_OUTPUT_TOKENS", "x")
+    with pytest.raises(config.ConfigError):
+        config.groq_settings()
