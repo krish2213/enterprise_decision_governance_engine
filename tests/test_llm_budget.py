@@ -125,17 +125,17 @@ def test_min_calls_per_run_default_is_measured_plus_margin(monkeypatch):
     from edge.llm_budget import BudgetConfig, config_from_env
 
     monkeypatch.delenv("EDGE_LLM_MIN_CALLS_PER_RUN", raising=False)
-    assert BudgetConfig().min_calls_per_run == 25
-    assert config_from_env().min_calls_per_run == 25
+    assert BudgetConfig().min_calls_per_run == 16
+    assert config_from_env().min_calls_per_run == 16
 
 
 def test_start_refusal_names_a_too_low_daily_limit(repo):
     from edge.llm_budget import BudgetConfig, LlmBudget
 
-    b = LlmBudget(repo, None, config=BudgetConfig(daily_limit=20))
+    b = LlmBudget(repo, None, config=BudgetConfig(daily_limit=15))
     assert b.limit_too_low()
     msg = b.start_refusal()
-    assert "EDGE_LLM_DAILY_LIMIT (20)" in msg and "AI Studio" in msg
+    assert "EDGE_LLM_DAILY_LIMIT (15)" in msg and "AI Studio" in msg
     ok = LlmBudget(repo, None, config=BudgetConfig(daily_limit=500))
     assert not ok.limit_too_low() and ok.start_refusal() is None
 
