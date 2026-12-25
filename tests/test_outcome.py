@@ -229,3 +229,54 @@ def test_a_disputed_need_does_not_make_every_need_none():
 def test_disputed_needs_still_count_as_verified_needs():
     r = run(matrix(needs=[need("N1", "Direct")]), disputed={"N1"})
     assert r["rule"] == 4
+
+
+# ── Pursue needs the cross-check's confirmation (rubric 3, owner 2026-12-25) ────────
+
+
+def confirmed_run(confirmed, m=None):
+    return decide(
+        m or matrix(facts=[fact("employees", "12,000 employees")]),
+        source_kinds=KINDS,
+        failed_stages=set(),
+        confirmed=set(confirmed),
+    )
+
+
+def test_pursue_with_the_match_and_the_timing_confirmed():
+    r = confirmed_run({"N1", "timing:0"})
+    assert (r["outcome"], r["rule"]) == (PURSUE, 6)
+
+
+def test_unconfirmed_direct_match_falls_to_qualify_further():
+    """Live run 9ec1f60a: Pursue rested on claims the cross-check never judged."""
+    r = confirmed_run({"timing:0"})
+    assert (r["outcome"], r["rule"]) == (QUALIFY, 4)
+    assert r["reason"] == "No Direct stated-priority match is confirmed by the cross-check."
+    assert {
+        "kind": "unconfirmed",
+        "id": "N1",
+        "text": "N1: Direct match not confirmed by the cross-check.",
+    } in r["gaps"]
+
+
+def test_unconfirmed_timing_falls_to_monitor():
+    r = confirmed_run({"N1"})
+    assert (r["outcome"], r["rule"]) == (MONITOR, 5)
+    assert any(g["kind"] == "unconfirmed" and g["id"] == "timing:0" for g in r["gaps"])
+
+
+def test_cross_check_down_means_no_pursue():
+    assert confirmed_run(set())["outcome"] != PURSUE
+
+
+def test_before_the_cross_check_runs_rule_6_is_unchanged():
+    r = run(matrix(facts=[fact("employees", "12,000 employees")]))
+    assert r["outcome"] == PURSUE
+
+
+def test_confirmation_changes_no_other_outcome():
+    monitor = matrix(timing=[])
+    assert confirmed_run(set(), monitor)["rule"] == run(monitor)["rule"] == 5
+    none = matrix(needs=[need(label="None")])
+    assert confirmed_run(set(), none)["rule"] == run(none)["rule"] == 3

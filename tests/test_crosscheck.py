@@ -423,3 +423,12 @@ def test_groq_settings_come_from_configuration(monkeypatch):
     monkeypatch.setenv("GROQ_MAX_OUTPUT_TOKENS", "x")
     with pytest.raises(config.ConfigError):
         config.groq_settings()
+
+
+def test_confirmed_items_are_those_with_every_claim_supported():
+    r = run(FakeAsk(reject={"N1:match"}))
+    # N1's match was rejected; N2 (need only) and the timing signal were supported.
+    assert r.confirmed == ["N2", "timing:0"]
+    partly = run(FakeAsk(fail_ids={"timing:0"}), prompt_tokens=estimate_tokens(SYSTEM) + 250)
+    assert "timing:0" not in partly.confirmed  # unchecked is not confirmed
+    assert run(FakeAsk(fail_on=set(range(100)))).confirmed == []

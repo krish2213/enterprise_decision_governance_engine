@@ -67,6 +67,8 @@ class CrossCheckResult(BaseModel):
     rejected_items: list[str] = Field(default_factory=list)  # disputed by the cross-check
     dropped_challenges: list[str] = Field(default_factory=list)  # challenge claim ids
     disputed: list[str] = Field(default_factory=list)  # review and cross-check, final
+    # Items every claim of which was judged supported (a need: its need and match claims).
+    confirmed: list[str] = Field(default_factory=list)
 
 
 # ── claims ───────────────────────────────────────────────────────────────────
@@ -332,6 +334,14 @@ def cross_check(
             disputed=sorted(kept | set(rejected)),
             failures=failures,
             requests=sent,
+            confirmed=sorted(
+                {c.item for c in claims if c.kind != "challenge"}
+                - {
+                    c.item
+                    for c in claims
+                    if c.kind != "challenge" and not (c.id in by_id and by_id[c.id].supported)
+                }
+            ),
         )
 
     if not claims:

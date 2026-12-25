@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import re
 
-RUBRIC_VERSION = "2"  # rubric 1 = the weighted score (runs before decision 0012)
+RUBRIC_VERSION = "3"  # 1 = the weighted score; 2 = decision 0012; 3 = Pursue needs the
+# cross-check to confirm a Direct match and a timing signal (owner, 2026-12-25)
 
 PURSUE = "Pursue"
 QUALIFY = "Qualify Further"
@@ -35,7 +36,11 @@ RULES = {
         "No Direct match on a stated priority, or a deal-breaker check is unknown or disputed.",
     ),
     5: (MONITOR, "No dated timing signal within the timing window."),
-    6: (PURSUE, "A stated priority matches directly, no deal-breaker, and the timing is current."),
+    6: (
+        PURSUE,
+        "A stated priority matches directly, no deal-breaker, and the timing is current; "
+        "the match and the timing are confirmed by the cross-check.",
+    ),
 }
 
 # A check is unknown only when its sources failed or were never collected (decision 0012):
@@ -131,12 +136,18 @@ def decide(
     source_kinds: set[str],
     failed_stages: set[str],
     disputed: set[str] | None = None,
+    confirmed: set[str] | None = None,
 ) -> dict:
     """The outcome, the rule that fired and why, each deal-breaker check, and the gaps.
 
     `disputed` holds need ids ("N1"), deal-breaker names ("size", "regulation", "distress")
     and timing signals ("timing:0") that a review contradicted with a verified quote; a
-    disputed item cannot count towards Pursue or prove a deal-breaker."""
+    disputed item cannot count towards Pursue or prove a deal-breaker.
+
+    `confirmed` holds the items whose claims the cross-check judged supported. None means
+    the cross-check has not run yet (the outcome before it). Once it has run, Pursue needs
+    a confirmed Direct stated-priority match and a confirmed timing signal; otherwise the
+    run gets the outcome it would have without them (owner, 2026-12-25)."""
     m, disputed = matrix or {}, set(disputed or ())
     facts = m.get("facts") or []
     present, failed = set(source_kinds), set(failed_stages)
@@ -186,6 +197,35 @@ def decide(
     else:
         rule = 6
         reason = f"Timing: {current[0].get('statement')} ({current[0].get('date')})."
+    unconfirmed: list[dict] = []
+    if rule == 6 and confirmed is not None:
+        direct = [
+            n.get("id")
+            for n in undisputed
+            if (n.get("match") or {}).get("label") == "Direct"
+            and n.get("kind") == "stated_priority"
+        ]
+        timing = [f"timing:{i}" for i, s in enumerate(signals) if s in current]
+        if not set(direct) & confirmed:
+            rule, reason = 4, "No Direct stated-priority match is confirmed by the cross-check."
+            unconfirmed = [
+                {
+                    "kind": "unconfirmed",
+                    "id": i,
+                    "text": f"{i}: Direct match not confirmed by the cross-check.",
+                }
+                for i in direct
+            ]
+        elif not set(timing) & confirmed:
+            rule, reason = 5, "No timing signal in the window is confirmed by the cross-check."
+            unconfirmed = [
+                {
+                    "kind": "unconfirmed",
+                    "id": i,
+                    "text": f"{i}: timing signal not confirmed by the cross-check.",
+                }
+                for i in timing
+            ]
 
     outcome, rule_text = RULES[rule]
     return {
@@ -201,7 +241,8 @@ def decide(
         "deal_breakers": checks,
         "timing_in_window": len(current),
         "disputed": sorted(disputed),
-        "gaps": _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed),
+        "gaps": _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed)
+        + unconfirmed,
     }
 
 

@@ -170,7 +170,7 @@ def test_need_matrix_outcome_review_note_and_report_are_stored(pipeline, repo, m
     # One Direct stated priority, no timing signal, nothing failed: rule 5, Monitor.
     o = repo.get_artifact(run_id, "outcome")
     assert (o["outcome"], o["rule"]) == ("Monitor", 5)
-    assert o["rubric_version"] == "2"
+    assert o["rubric_version"] == "3"
     review = repo.get_artifact(run_id, "review")
     assert review["review_status"] == "completed" and review["disputed"] == []
     assert [c[0] for c in pipeline.fake_ask.calls] == ["advocate", "skeptic"]
@@ -565,3 +565,39 @@ def test_a_missing_groq_model_is_named(pipeline, repo, monkeypatch):
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     reason = repo.get_artifact(run_id, "cross_check")["reason"]
     assert reason == "GROQ_MODEL not set on the server." and "fake-groq-key" not in reason
+
+
+def with_need_and_timing(monkeypatch, repo):
+    """with_need plus a dated news signal ten days ago: Pursue if confirmed."""
+    from datetime import date, timedelta
+
+    day = (date.today() - timedelta(days=10)).isoformat()
+    run_id = with_need(monkeypatch, repo)
+    repo.add_source(run_id, "news:n", "news", f"Acme opens a new plant | published {day} | News")
+    answers = dict(FakeCrew.answers)
+    answers[ClientContext] = {
+        **NEED_ANSWERS[ClientContext],
+        "timing_signals": [
+            {"statement": "Opens a new plant", "date": day, "source_id": "news:n", "sentences": [1]}
+        ],
+    }
+    monkeypatch.setattr(FakeCrew, "answers", answers)
+    return run_id
+
+
+def test_pursue_when_the_cross_check_confirms_match_and_timing(pipeline, groq, repo, monkeypatch):
+    run_id = with_need_and_timing(monkeypatch, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Pursue", 6)
+    assert repo.get_artifact(run_id, "cross_check")["confirmed"] == ["N1", "timing:0"]
+
+
+def test_no_pursue_when_groq_is_down(pipeline, groq, repo, monkeypatch):
+    groq.error = RuntimeError("Groq answered HTTP 503")
+    run_id = with_need_and_timing(monkeypatch, repo)
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "success"
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Qualify Further", 4)
+    assert repo.get_state(run_id)["initial_outcome"]["outcome"] == "Pursue"
