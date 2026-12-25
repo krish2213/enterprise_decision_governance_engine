@@ -478,7 +478,8 @@ def test_unreadable_documents_fail_the_run(pipeline, repo, monkeypatch):
 
 
 class FakeGroq:
-    """Stands in for edge.groq.GroqAsk: judges every claim, rejecting `reject` ids."""
+    """Stands in for edge.groq.GroqAsk: judges every claim, rejecting claims whose text
+    holds a word in `reject`."""
 
     reject: set = set()
     error: Exception | None = None
@@ -491,11 +492,13 @@ class FakeGroq:
         FakeGroq.prompts.append(user)
         if FakeGroq.error:
             raise FakeGroq.error
-        ids = [ln[6:].split(": ", 1)[0] for ln in user.splitlines() if ln.startswith("CLAIM ")]
+        # Answers with the prompt's C1, C2, ... ids; `reject` holds words of claim texts.
+        rows = [ln[6:].split(": ", 1) for ln in user.splitlines() if ln.startswith("CLAIM ")]
         return json.dumps(
             {
                 "verdicts": [
-                    {"id": i, "supported": i not in FakeGroq.reject, "reason": "r"} for i in ids
+                    {"id": r, "supported": not any(w in t for w in FakeGroq.reject), "reason": "r"}
+                    for r, t in rows
                 ]
             }
         )
@@ -526,7 +529,7 @@ def test_cross_checked_status_reaches_the_report_and_pipeline(pipeline, groq, re
 
 
 def test_a_rejected_claim_disputes_the_item_and_decides_again(pipeline, groq, repo, monkeypatch):
-    groq.reject = {"N1:match"}
+    groq.reject = {"fully meets"}  # the N1 match claim
     run_id = with_need(monkeypatch, repo)
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert out["status"] == "success"

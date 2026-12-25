@@ -222,8 +222,15 @@ SYSTEM = (
 )
 
 
-def _claim_block(c: Claim) -> str:
-    lines = [f"CLAIM {c.id}: {c.claim}"]
+def ref(i: int) -> str:
+    """The id a claim has in the prompt: C1, C2, ... Internal ids such as "N3:match" or
+    "timing:0" contain colons, and live run 235bd45d showed the model answering "N3" for
+    "CLAIM N3:match: ...", so the prompt never shows them."""
+    return f"C{i + 1}"
+
+
+def _claim_block(i: int, c: Claim) -> str:
+    lines = [f"CLAIM {ref(i)}: {c.claim}"]
     for e in c.evidence:
         lines.append(f"Quote: {e.quote}")
         lines.append(wrap(e.context, "evidence_context", e.source_id))
@@ -232,10 +239,10 @@ def _claim_block(c: Claim) -> str:
 
 def user_prompt(batch: list[Claim]) -> str:
     return (
-        "\n\n".join(_claim_block(c) for c in batch)
-        + '\n\nReply with ONE JSON object: {"verdicts": [{"id": "<claim id>", '
+        "\n\n".join(_claim_block(i, c) for i, c in enumerate(batch))
+        + '\n\nReply with ONE JSON object and nothing else: {"verdicts": [{"id": "C1", '
         '"supported": true or false, "reason": "<one short sentence>"}]}, one verdict per '
-        "claim above."
+        f"claim above, ids C1 to {ref(len(batch) - 1)}."
     )
 
 
@@ -266,22 +273,42 @@ def cache_key(model: str, c: Claim) -> str:
 # ── the check ────────────────────────────────────────────────────────────────
 
 
+def _ref_index(value) -> int | None:
+    """0-based index from "C3", "c3", "3", "CLAIM C3" or 3; None if unreadable."""
+    text = str(value).strip().upper().removeprefix("CLAIM").strip().removeprefix("C").strip()
+    return int(text) - 1 if text.isdigit() and int(text) >= 1 else None
+
+
+def _supported(value) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    return {"true": True, "yes": True, "false": False, "no": False}.get(text)
+
+
 def _parse(reply: str, batch: list[Claim]) -> list[Verdict]:
     data = extract_json_block(reply if isinstance(reply, str) else "")
     rows = data.get("verdicts") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         return []
-    wanted = {c.id for c in batch}
     out: dict[str, Verdict] = {}
     for r in rows:
-        if not isinstance(r, dict) or r.get("id") not in wanted or r["id"] in out:
+        if not isinstance(r, dict):
             continue
-        if not isinstance(r.get("supported"), bool):
+        k = _ref_index(r.get("id"))
+        supported = _supported(r.get("supported"))
+        if k is None or k >= len(batch) or supported is None or batch[k].id in out:
             continue
-        out[r["id"]] = Verdict(
-            id=r["id"], supported=r["supported"], reason=str(r.get("reason") or "")[:300]
+        out[batch[k].id] = Verdict(
+            id=batch[k].id, supported=supported, reason=str(r.get("reason") or "")[:300]
         )
     return list(out.values())
+
+
+def _snippet(reply) -> str:
+    """The start of an unreadable reply, for diagnosis (the model's own words, short)."""
+    text = " ".join(str(reply or "").split())
+    return text[:160] + ("…" if len(text) > 160 else "")
 
 
 def cross_check(
@@ -376,7 +403,10 @@ def cross_check(
             got = _parse(reply, batch)
             if len(got) < len(batch):
                 missing = ", ".join(c.id for c in batch if c.id not in {v.id for v in got})
-                failures.append(f"{attempt} [{ids}]: no readable verdict for {missing}")
+                failures.append(
+                    f"{attempt} [{ids}]: no readable verdict for {missing}; "
+                    f'reply began: "{_snippet(reply)}"'
+                )
             for v in got:
                 verdicts.append(v)
                 if cache:

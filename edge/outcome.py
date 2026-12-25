@@ -259,7 +259,13 @@ def _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed
                 }
             )
     for item in sorted(disputed):
-        gaps.append({"kind": "disputed", "id": item, "text": f"{item} is disputed by the review."})
+        gaps.append(
+            {
+                "kind": "disputed",
+                "id": item,
+                "text": f"{item} is disputed (by the review or the cross-check).",
+            }
+        )
     if size["status"] == "not_found":
         gaps.append(
             {

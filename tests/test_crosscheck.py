@@ -91,27 +91,49 @@ REVIEW = {
 }
 
 
+def _claim_ids() -> dict[str, str]:
+    """Claim text -> internal id, for every claim these tests can produce."""
+    out = {}
+    for review in (None, REVIEW):
+        for c in build_claims(matrix(), outcome(), review, SOURCES):
+            out[c.claim] = c.id
+    return out
+
+
 class FakeAsk:
-    """Replies with a verdict per claim id; `reject` ids are unsupported."""
+    """Answers like the real model: with the prompt's C1, C2, ... ids. `reject` and
+    `fail_ids` name internal claim ids, which the prompt never shows."""
 
     def __init__(self, reject=(), fail_on=None, reply=None, fail_ids=()):
         self.reject, self.fail_on, self.reply = set(reject), fail_on, reply
         self.fail_ids = set(fail_ids)  # any batch holding one of these claims fails
         self.prompts = []
+        self.ids = _claim_ids()
+
+    def batch(self, user):
+        """[(prompt ref, internal id)] for the claims in one prompt."""
+        out = []
+        for line in user.splitlines():
+            if line.startswith("CLAIM "):
+                ref_, text = line[6:].split(": ", 1)
+                out.append((ref_, self.ids[text]))
+        return out
 
     def __call__(self, system, user, tokens):
         self.prompts.append((system, user, tokens))
         if self.fail_on is not None and len(self.prompts) - 1 in self.fail_on:
             raise RuntimeError("503 Service Unavailable")
-        if any(f"CLAIM {i}:" in user for i in self.fail_ids):
+        batch = self.batch(user)
+        if any(i in self.fail_ids for _, i in batch):
             raise RuntimeError("Groq's reply was cut off (finish reason: length)")
         if self.reply is not None:
             return self.reply
-        ids = [
-            line[6:].split(": ", 1)[0] for line in user.splitlines() if line.startswith("CLAIM ")
-        ]
         return json.dumps(
-            {"verdicts": [{"id": i, "supported": i not in self.reject, "reason": "r"} for i in ids]}
+            {
+                "verdicts": [
+                    {"id": r, "supported": i not in self.reject, "reason": "r"} for r, i in batch
+                ]
+            }
         )
 
 
@@ -260,7 +282,7 @@ def test_without_a_second_model_nothing_is_called():
 def test_prompt_asks_for_one_verdict_per_claim():
     claims = build_claims(matrix(), outcome(), None, SOURCES)
     text = user_prompt(claims[:2])
-    assert "CLAIM N1:" in text and "CLAIM N1:match:" in text and '"verdicts"' in text
+    assert "CLAIM C1:" in text and "CLAIM C2:" in text and '"verdicts"' in text
 
 
 # ── the Groq client ─────────────────────────────────────────────────────────
@@ -432,3 +454,29 @@ def test_confirmed_items_are_those_with_every_claim_supported():
     partly = run(FakeAsk(fail_ids={"timing:0"}), prompt_tokens=estimate_tokens(SYSTEM) + 250)
     assert "timing:0" not in partly.confirmed  # unchecked is not confirmed
     assert run(FakeAsk(fail_on=set(range(100)))).confirmed == []
+
+
+def test_prompt_ids_never_show_internal_ids():
+    """Live run 235bd45d: "CLAIM N3:match: ..." was answered as "N3" and lost."""
+    claims = build_claims(matrix(), outcome(), REVIEW, SOURCES)
+    text = user_prompt(claims)
+    assert "CLAIM C1:" in text and "CLAIM C5:" in text and "ids C1 to C5" in text
+    for c in claims:
+        assert f"CLAIM {c.id}" not in text
+
+
+@pytest.mark.parametrize("ref_", ["C2", "c2", "2", 2, "CLAIM C2", " C2 "])
+def test_reply_ids_are_read_leniently(ref_):
+    replies = [json.dumps({"verdicts": [{"id": ref_, "supported": "false", "reason": "no"}]})]
+    r = run(lambda s, u, t: replies.pop() if replies else "{}")  # first batch only
+    second = build_claims(matrix(), outcome(["N2"]), REVIEW, SOURCES)[1].id
+    assert [(v.id, v.supported) for v in r.verdicts] == [(second, False)]
+
+
+def test_unknown_reply_ids_are_ignored_and_the_reply_is_quoted():
+    reply = json.dumps(
+        {"verdicts": [{"id": "N1:match", "supported": True}, {"id": "C99", "supported": True}]}
+    )
+    r = run(lambda s, u, t: reply)
+    assert r.verdicts == [] and r.check_status == NOT_CHECKED
+    assert 'reply began: "{"verdicts": [{"id": "N1:match"' in r.failures[0]
