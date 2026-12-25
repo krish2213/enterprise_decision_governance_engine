@@ -119,8 +119,8 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
 - **Live run 95c6e06e** (2026-12-25, acceptance run, after the fix): **Monitor, rule 5** (two Direct stated priorities, no dated timing signal in the window). 11 Gemini calls (context and matching 6, review and approver note 3, report 2; no outreach for Monitor), 0 embedding calls, 0 Serper credits (cached results), 94 s. 15 of 15 cited items verified; `client_doc` stored. 5 stated-priority needs from the uploaded document: 2 Direct, 2 Partial, 1 None. The 5,000-location need is Partial against "over 4,000" (the figure rule works). The review disputed N4 (Advocate) and N5 (Skeptic). Deal-breakers: size clear (34,248 employees), regulation not applicable, distress clear. Memory: program memory peak 375.2 of 512 MB (API 341.4, tool server 95.8); the container peak including file cache touched 512.0, which the kernel reclaims. No timing signal was listed this time; in run 6c121557 the one listed (the Walmart delivery deal) was disputed by the Skeptic.
   - Open for E3: the arbiter accepts any challenge whose quote exists, so weak challenges dispute items. The N4 challenge argues that a cold chain supports digital delivery. The cross-check judges whether a quote supports its claim, and the approver sees every disputed item with its quote.
 
-**Accept** (live run met 2026-12-25; CI pending):
-- [ ] Tests pass on SQLite and Postgres (CI): 523 pass locally on SQLite; CI on this PR still to be seen.
+**Accept** (met 2026-12-25):
+- [x] Tests pass on SQLite and Postgres (CI): green on the final E2 PR (owner, 2026-12-25).
 - [x] One live run on Render (95c6e06e), recording: outcome and rule, Gemini calls, Serper credits, peak memory, claims verified.
 - [x] `EDGE_LLM_MIN_CALLS_PER_RUN` updated from that run: 25 to 16.
 - [x] `docs/api-changes.md` updated.
