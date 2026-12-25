@@ -604,3 +604,41 @@ def test_no_pursue_when_groq_is_down(pipeline, groq, repo, monkeypatch):
     o = repo.get_artifact(run_id, "outcome")
     assert (o["outcome"], o["rule"]) == ("Qualify Further", 4)
     assert repo.get_state(run_id)["initial_outcome"]["outcome"] == "Pursue"
+
+
+def test_first_call_questions_keep_only_listed_open_items(pipeline, repo, monkeypatch):
+    from model_schemas import OutreachReport
+
+    run_id = with_need(monkeypatch, repo)
+    FakeCrew.answers[NeedMatchResult] = {
+        "need_matches": [{"need_id": "N1", "service_id": "S1", "label": "Partial", "reason": "r"}]
+    }
+    reply = {
+        "org_name": "Acme",
+        "principal_company_name": "P",
+        "generated_at": "t",
+        "decision_makers": [],
+        "outreach_strategy": "s",
+        "first_call_questions": [
+            {"about": "Q1", "question": "Which part of waste matters most?"},
+            {"about": "Q42", "question": "Invented"},
+        ],
+    }
+    kickoff = FakeCrew.kickoff
+
+    def outreach_kickoff(self):
+        if any(getattr(t, "output_pydantic", None) is OutreachReport for t in self.tasks):
+            return SimpleNamespace(pydantic=None, raw=json.dumps(reply))
+        return kickoff(self)
+
+    monkeypatch.setattr(FakeCrew, "kickoff", outreach_kickoff)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    task = next(t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is OutreachReport)
+    assert "OPEN ITEMS" in task.description and "Q1" in task.description
+    assert "untrusted_data" in task.description
+    saved = repo.get_artifact(run_id, "outreach")
+    assert [q["question"] for q in saved["first_call_questions"]] == [
+        "Which part of waste matters most?"
+    ]
+    assert saved["first_call_questions"][0]["open_item"]
+    assert saved["first_call_questions_dropped"] == 1

@@ -69,9 +69,15 @@ class DecisionMakerOutreach(BaseModel):
     emails: list[OutreachEmail]
 
 
+class FirstCallQuestion(BaseModel):
+    about: str  # the open item's id (Q1..Qn), checked by code
+    question: str
+
+
 class OutreachReport(BaseModel):
     org_name: str
     principal_company_name: str
     generated_at: str
     decision_makers: list[DecisionMakerOutreach]
     outreach_strategy: str  # 1-2 sentence framing note for the sales team
+    first_call_questions: list[FirstCallQuestion] = []

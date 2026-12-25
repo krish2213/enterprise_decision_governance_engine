@@ -23,6 +23,7 @@ from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
 from edge.mcp_tools import McpToolServer
 from edge.needs import build_need_matrix, counts_text, evidence_summary, make_need_retry
 from edge.outcome import PURSUE, QUALIFY, decide
+from edge.outreach import MAX_QUESTIONS, keep_questions, open_items
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
 from edge.review import review
@@ -1150,6 +1151,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "tool_start",
                 )
 
+                items = open_items(outcome)
                 task_outreach = Task(
                     description=(
                         f"Draft a role-specific outreach sequence for {org_name}.\n\n"
@@ -1181,6 +1183,14 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         "STEP 3 — Write outreach_strategy: 1-2 sentences for the sales team "
                         "explaining the overall approach — which role to contact first and why, "
                         "and what the key commercial angle is for this specific account.\n\n"
+                        "STEP 4 — Write first_call_questions from the OPEN ITEMS below (facts "
+                        "the evidence does not settle; the first ones could change the outcome). "
+                        f"Up to {MAX_QUESTIONS} questions, at most one per item, earlier items "
+                        'first. Each is {"about": "<item id, e.g. Q1>", "question": '
+                        '"<one plain question to ask the client on a first call that would '
+                        "settle it>\"}. Ask about the client's situation, never about EDGE, "
+                        "rules or the cross-check. No open items: an empty list.\n"
+                        f"OPEN ITEMS:\n{wrap(json.dumps(items, ensure_ascii=False), 'derived_findings')}\n\n"
                         "ABSOLUTE RULES:\n"
                         "- Never open any email with 'I hope this email finds you well'.\n"
                         "- Every claim must trace to one of the four intelligence inputs above.\n"
@@ -1193,6 +1203,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     expected_output=(
                         "A single valid JSON object matching OutreachReport schema: "
                         "org_name, principal_company_name, generated_at, outreach_strategy, "
+                        "first_call_questions (list of {about, question}), "
                         "and decision_makers (list of 2 DecisionMakerOutreach objects, each with "
                         "role_title, role_rationale, and emails list of 3 OutreachEmail objects "
                         "with subject, body, email_type, email_number)."
@@ -1243,6 +1254,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         "outreach_strategy": "Outreach report could not be parsed — retry the pipeline.",
                     }
                 )
+                # Only questions about a listed open item are kept (code check).
+                kept, dropped = keep_questions(
+                    outreach_payload.get("first_call_questions") or [], items
+                )
+                outreach_payload["first_call_questions"] = kept
+                outreach_payload["first_call_questions_dropped"] = dropped
                 # Always stamp a note so the UI can surface it
                 outreach_payload["_note"] = (
                     "DRAFT — Review and personalise all emails before sending. "
