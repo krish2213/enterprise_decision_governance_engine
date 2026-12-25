@@ -549,7 +549,19 @@ def test_groq_failing_never_fails_the_run(pipeline, groq, repo, monkeypatch):
 
 
 def test_without_a_groq_key_the_run_reads_not_cross_checked(pipeline, repo, monkeypatch):
+    monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-120b")
     run_id = with_need(monkeypatch, repo)
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     cc = repo.get_artifact(run_id, "cross_check")
-    assert cc["check_status"] == "Not cross-checked" and "GROQ_API_KEY" in cc["reason"]
+    assert cc["check_status"] == "Not cross-checked"
+    assert cc["reason"] == "GROQ_API_KEY not set on the server."
+
+
+def test_a_missing_groq_model_is_named(pipeline, repo, monkeypatch):
+    """Live run e6775060: the key was set in Render, the model was not."""
+    monkeypatch.setenv("GROQ_API_KEY", "fake-groq-key")
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    run_id = with_need(monkeypatch, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    reason = repo.get_artifact(run_id, "cross_check")["reason"]
+    assert reason == "GROQ_MODEL not set on the server." and "fake-groq-key" not in reason

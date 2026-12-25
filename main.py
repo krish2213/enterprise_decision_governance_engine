@@ -417,7 +417,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         except ConfigError as e:
             unavailable = f"Groq settings are invalid: {e}"
         if settings is None and unavailable is None:
-            unavailable = "GROQ_API_KEY or GROQ_MODEL is not set."
+            missing = [n for n in ("GROQ_API_KEY", "GROQ_MODEL") if not os.getenv(n, "").strip()]
+            unavailable = f"{' and '.join(missing)} not set on the server."
         ask = GroqAsk(settings, repo, run_id) if settings else None
         try:
             return cross_check(
