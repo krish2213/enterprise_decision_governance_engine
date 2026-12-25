@@ -16,6 +16,7 @@ do not decide the outcome are listed as gaps. No weights, thresholds or similari
 
 from __future__ import annotations
 
+import copy
 import re
 
 RUBRIC_VERSION = "3"  # 1 = the weighted score; 2 = decision 0012; 3 = Pursue needs the
@@ -26,6 +27,7 @@ QUALIFY = "Qualify Further"
 MONITOR = "Monitor"
 DO_NOT_PURSUE = "Do Not Pursue"
 INSUFFICIENT = "Insufficient Evidence"
+OUTCOMES = (PURSUE, QUALIFY, MONITOR, DO_NOT_PURSUE, INSUFFICIENT)
 
 RULES = {
     1: (DO_NOT_PURSUE, "A deal-breaker is proven and not contradicted."),
@@ -138,6 +140,23 @@ def decide(
     disputed: set[str] | None = None,
     confirmed: set[str] | None = None,
 ) -> dict:
+    """The outcome (see `_decide`), plus `could_change`: the open items that, settled one
+    way or the other, would change it."""
+    result = _decide(matrix, source_kinds, failed_stages, disputed, confirmed)
+    result["could_change"] = could_change(
+        matrix, source_kinds, failed_stages, disputed, confirmed, result
+    )
+    return result
+
+
+def _decide(
+    matrix: dict,
+    source_kinds: set[str],
+    failed_stages: set[str],
+    disputed: set[str] | None = None,
+    confirmed: set[str] | None = None,
+    assume: dict[str, str] | None = None,
+) -> dict:
     """The outcome, the rule that fired and why, each deal-breaker check, and the gaps.
 
     `disputed` holds need ids ("N1"), deal-breaker names ("size", "regulation", "distress")
@@ -147,7 +166,9 @@ def decide(
     `confirmed` holds the items whose claims the cross-check judged supported. None means
     the cross-check has not run yet (the outcome before it). Once it has run, Pursue needs
     a confirmed Direct stated-priority match and a confirmed timing signal; otherwise the
-    run gets the outcome it would have without them (owner, 2026-12-25)."""
+    run gets the outcome it would have without them (owner, 2026-12-25).
+
+    `assume` sets deal-breaker check statuses by name; only `could_change` uses it."""
     m, disputed = matrix or {}, set(disputed or ())
     facts = m.get("facts") or []
     present, failed = set(source_kinds), set(failed_stages)
@@ -159,6 +180,8 @@ def decide(
     for name, check in checks.items():
         if name in disputed and check["status"] != "not_applicable":
             check["status"] = "disputed"
+    for name, status in (assume or {}).items():
+        checks[name]["status"] = status
 
     # A disputed need is still a verified need (rule 2), but its label is uncertain: it
     # cannot count towards Pursue (rule 4) and cannot make every need None (rule 3).
@@ -259,7 +282,13 @@ def _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed
                 }
             )
     for item in sorted(disputed):
-        gaps.append({"kind": "disputed", "id": item, "text": f"{item} is disputed by the review."})
+        gaps.append(
+            {
+                "kind": "disputed",
+                "id": item,
+                "text": f"{item} is disputed (by the review or the cross-check).",
+            }
+        )
     if size["status"] == "not_found":
         gaps.append(
             {
@@ -288,3 +317,138 @@ def _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed
             }
         )
     return gaps
+
+
+def _with_need(matrix: dict, need_id: str, **change) -> dict:
+    m = copy.deepcopy(matrix)
+    for n in m.get("needs") or []:
+        if n.get("id") == need_id:
+            if "label" in change:
+                n["match"] = (n.get("match") or {}) | {"label": change["label"]}
+            if "kind" in change:
+                n["kind"] = change["kind"]
+    return m
+
+
+def _with_signal(matrix: dict, index: int | None) -> dict:
+    """The matrix with one timing signal inside the window: an undated one, or (index None)
+    a new dated signal."""
+    m = copy.deepcopy(matrix)
+    timing = m.setdefault("timing", {})
+    signals = timing.setdefault("signals", [])
+    if index is None:
+        signals.append({"statement": "a new dated timing signal", "within_window": True})
+    else:
+        signals[index]["within_window"] = True
+    return m
+
+
+def could_change(
+    matrix: dict,
+    source_kinds: set[str],
+    failed_stages: set[str],
+    disputed: set[str] | None,
+    confirmed: set[str] | None,
+    base: dict,
+) -> list[dict]:
+    """What could change the outcome: each open item settled one way, one at a time, with
+    the same six rules re-applied. Only settlements that change the outcome are listed.
+
+    Open items: a disputed item cleared; an Unknown or Partial need found Direct or None;
+    a Direct passing mention found to be a stated priority; an unknown deal-breaker check
+    found clear or proven, or a missing headcount found below the minimum; an unconfirmed
+    item confirmed by the cross-check; an undated timing signal dated inside the window,
+    or, with none, a new dated signal. A settled item counts as confirmed (a person checked
+    it). Items are not combined, so two changes needed
+    together are not shown; the list explains the outcome, it does not search for one."""
+    m, disputed = matrix or {}, set(disputed or ())
+    confirmed_set = None if confirmed is None else set(confirmed)
+    tries: list[tuple[str, str, str, dict]] = []  # kind, item, condition, _decide kwargs
+
+    for item in sorted(disputed):
+        tries.append(
+            ("disputed", item, f"{item} is cleared of its dispute", {"disputed": disputed - {item}})
+        )
+    for n in m.get("needs") or []:
+        nid, label = n.get("id"), (n.get("match") or {}).get("label")
+        if nid in disputed:
+            continue
+        if label in ("Unknown", "Partial"):
+            for to in ("Direct", "None"):
+                tries.append(
+                    (
+                        "need",
+                        nid,
+                        f"{nid} ({label}) is found {to}",
+                        {"matrix": _with_need(m, nid, label=to)},
+                    )
+                )
+        elif label == "Direct" and n.get("kind") != "stated_priority":
+            tries.append(
+                (
+                    "need",
+                    nid,
+                    f"{nid} (Direct, passing mention) is confirmed as a stated priority",
+                    {"matrix": _with_need(m, nid, kind="stated_priority")},
+                )
+            )
+    for name, check in base.get("deal_breakers", {}).items():
+        if check.get("status") == "unknown":
+            for to in ("clear", "proven"):
+                tries.append(
+                    ("check", name, f"the {name} check is found {to}", {"assume": {name: to}})
+                )
+        elif name == "size" and check.get("status") == "not_found" and check.get("minimum"):
+            tries.append(
+                (
+                    "check",
+                    name,
+                    f"a quoted headcount is below the minimum of {check['minimum']}",
+                    {"assume": {name: "proven"}},
+                )
+            )
+    for gap in base.get("gaps") or []:
+        if gap.get("kind") == "unconfirmed" and confirmed_set is not None:
+            item = gap.get("id")
+            tries.append(
+                (
+                    "unconfirmed",
+                    item,
+                    f"the cross-check confirms {item}",
+                    {"confirmed": confirmed_set | {item}},
+                )
+            )
+    signals = (m.get("timing") or {}).get("signals") or []
+    undated = [i for i, s in enumerate(signals) if not s.get("within_window") and not s.get("date")]
+    for i in undated:
+        item = f"timing:{i}"
+        kw = {"matrix": _with_signal(m, i)}
+        if confirmed_set is not None:
+            kw["confirmed"] = confirmed_set | {item}
+        tries.append(("timing", item, f"{item} is dated inside the timing window", kw))
+    if base.get("rule") == 5 and not undated:
+        item = f"timing:{len(signals)}"
+        kw = {"matrix": _with_signal(m, None)}
+        if confirmed_set is not None:
+            kw["confirmed"] = confirmed_set | {item}
+        tries.append(("timing", None, "a dated timing signal inside the window is found", kw))
+
+    changes = []
+    for kind, item, condition, kw in tries:
+        args = {"matrix": m, "disputed": disputed, "confirmed": confirmed_set} | kw
+        if confirmed_set is not None and item and kind in ("disputed", "need", "timing"):
+            # settled by a person checking it, so it also counts as confirmed
+            args["confirmed"] = set(args["confirmed"]) | {item}
+        r = _decide(args.pop("matrix"), source_kinds, failed_stages, **args)
+        if r["outcome"] != base.get("outcome"):
+            changes.append(
+                {
+                    "kind": kind,
+                    "item": item,
+                    "if": condition,
+                    "outcome": r["outcome"],
+                    "rule": r["rule"],
+                    "text": f"If {condition}: {r['outcome']} (rule {r['rule']}).",
+                }
+            )
+    return changes

@@ -158,8 +158,8 @@ def groq_settings() -> GroqSettings | None:
         tpm=_whole("GROQ_TPM_LIMIT", 8000, 1),
         tpd=_whole("GROQ_DAILY_TOKEN_LIMIT", 200000, 1),
         max_request_tokens=_whole("GROQ_MAX_REQUEST_TOKENS", 5000, 1000),
-        max_output_tokens=_whole("GROQ_MAX_OUTPUT_TOKENS", 1500, 200),
-        reasoning_effort=os.getenv("GROQ_REASONING_EFFORT", "low").strip() or "low",
+        max_output_tokens=_whole("GROQ_MAX_OUTPUT_TOKENS", 2500, 200),
+        reasoning_effort=os.getenv("GROQ_REASONING_EFFORT", "medium").strip() or "medium",
         timeout_seconds=_whole("GROQ_TIMEOUT_SECONDS", 60, 1),
     )
     if s.max_request_tokens > s.tpm:

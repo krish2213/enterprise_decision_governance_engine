@@ -55,10 +55,10 @@ Render's free service sleeps after about 15 minutes without requests. Measured c
 - CORS allowlist, security headers and redacted logs stay on.
 
 ## 6. LLM and search quotas
-- **Gemini (checked in AI Studio 2026-12-21):** 500 requests per day and 15 per minute for `gemini-3.5-flash-lite` on this project. One complete run measured 19 calls (run 2d376f15), so about 25 runs a day at most; demos use 2–3. The deploy spike measured 15 (run 8293f485). The outcome design (decision 0012) adds at most a retry and keeps matching in one batched call (estimate 15–19 per run); re-measure after E2 and update this line. The quota day starts at midnight Pacific. A per-minute limiter keeps a run under 15 requests a minute.
+- **Gemini (checked in AI Studio 2026-12-21):** 500 requests per day and 15 per minute for `gemini-3.5-flash-lite` on this project. A complete run uses 11 calls (four runs on 2026-12-25, rubric 2–3); outreach or a Synthesizer retry adds one each, so `EDGE_LLM_MIN_CALLS_PER_RUN` is 16. At about 12 calls a run, 500 a day allows roughly 40 runs; `EDGE_DAILY_RUN_CAP` (5) is the real limit. Before decision 0012 a run used 15–19. The quota day starts at midnight Pacific. A per-minute limiter keeps a run under 15 requests a minute.
 - **Project tier:** the development project "EDGE v2" is on the Free tier with no billing (checked 2026-12-22). The deployment's separate project must also stay without billing.
 - **Embeddings:** `gemini-embedding-001`, 768-dimension vectors, cached in the database and counted per run under their own provider (`gemini_embed`), separate from the Flash-Lite daily budget. Free of charge on the free tier (Google pricing page, 2026-12-22); its per-minute and per-day limits for this project are not recorded yet (`docs/BLOCKERS.md` B16).
-- **Groq (cross-check, Phase E3):** reported free-tier limits are 10 requests a minute, 100 a day, 8,000 tokens a minute and 200,000 tokens a day. Unverified: confirm in the Groq console before first use and set them in configuration. EDGE uses 1–2 batched calls per run, counted, capped and cached; if Groq is unavailable the run is shown "Not cross-checked".
+- **Groq (cross-check, Phase E3):** free plan, `openai/gpt-oss-120b`: 10 requests a minute, 100 a day, 8,000 tokens a minute, 200,000 tokens a day (owner's Groq console, 2026-12-25), set in configuration. Each request stays under 5,000 tokens including the reply and reasoning. Run 9ec1f60a used 4 requests and 8,404 tokens, so about 20 runs a day fit the request limit; unjudged claims are retried once. If Groq is unavailable the run reads "Not cross-checked" and cannot be Pursue. `GROQ_API_KEY` and `GROQ_MODEL` are set in Render.
 - **Serper:** about 9 searches per run when nothing is cached, so the 2,500 one-time credits last roughly 270 uncached runs.
 
 ## 7. Storage and durability
@@ -132,3 +132,14 @@ Same inputs, after decision 0013 (`crewai-tools` removed) and the memory instrum
 - **Calls:** 13 Gemini calls and 1 embedding call before the failure.
 - **Failed:** "The review tool was never called". The Auditor answered without calling the review tool (1 call where earlier runs made 2). The review tool is a plain CrewAI tool in the API process and does not go through the MCP adapter. This is consistent with Flash-Lite's minimal thinking ending tool use early (BLOCKERS B12), but one run cannot prove the cause. Fixed: when the Auditor skips the tool, the pipeline runs the same review itself and records `run_by: pipeline` with a warning step. Phase E2 step 6 makes the review a code step outright.
 
+### Runs after decision 0012 (2026-12-25)
+Same synthetic inputs. Each figure is a single measurement.
+
+| Run | What it tested | Outcome | Gemini calls | Wall time | Program memory peak | Items verified |
+|---|---|---|---|---|---|---|
+| `6c121557` | E2 steps 0–7 | Do Not Pursue (rule 3); not accepted: the client upload was not read (fixed: documents read by code) | 11 | 89 s | 325.3 MB | 12/12 |
+| `95c6e06e` | E2 acceptance | Monitor (rule 5) | 11 | 94 s | 375.2 MB | 15/15 |
+| `e6775060` | E3 cross-check, `GROQ_MODEL` missing | Monitor (rule 5), "Not cross-checked" | 11 | 93 s | 333.0 MB | 18/18 |
+| `9ec1f60a` | E3 cross-check live | Pursue (rule 6, rubric 2); "Partly cross-checked", 11 of 19 claims judged, 2 rejected; 4 Groq requests, 8,404 tokens. Fixed after: failures reported in full, one retry, and Pursue now needs confirmed claims (rubric 3) | 11 | 224 s | 341.6 MB | 21/21 |
+
+Serper credits were 0 in all four (cached). The tool server peaked at 95.7–96.4 MB.

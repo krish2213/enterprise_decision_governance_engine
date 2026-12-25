@@ -91,27 +91,49 @@ REVIEW = {
 }
 
 
+def _claim_ids() -> dict[str, str]:
+    """Claim text -> internal id, for every claim these tests can produce."""
+    out = {}
+    for review in (None, REVIEW):
+        for c in build_claims(matrix(), outcome(), review, SOURCES):
+            out[c.claim] = c.id
+    return out
+
+
 class FakeAsk:
-    """Replies with a verdict per claim id; `reject` ids are unsupported."""
+    """Answers like the real model: with the prompt's C1, C2, ... ids. `reject` and
+    `fail_ids` name internal claim ids, which the prompt never shows."""
 
     def __init__(self, reject=(), fail_on=None, reply=None, fail_ids=()):
         self.reject, self.fail_on, self.reply = set(reject), fail_on, reply
         self.fail_ids = set(fail_ids)  # any batch holding one of these claims fails
         self.prompts = []
+        self.ids = _claim_ids()
 
-    def __call__(self, system, user, tokens):
+    def batch(self, user):
+        """[(prompt ref, internal id)] for the claims in one prompt."""
+        out = []
+        for line in user.splitlines():
+            if line.startswith("CLAIM "):
+                ref_, text = line[6:].split(": ", 1)
+                out.append((ref_, self.ids[text]))
+        return out
+
+    def __call__(self, system, user, tokens, schema=None):
         self.prompts.append((system, user, tokens))
         if self.fail_on is not None and len(self.prompts) - 1 in self.fail_on:
             raise RuntimeError("503 Service Unavailable")
-        if any(f"CLAIM {i}:" in user for i in self.fail_ids):
+        batch = self.batch(user)
+        if any(i in self.fail_ids for _, i in batch):
             raise RuntimeError("Groq's reply was cut off (finish reason: length)")
         if self.reply is not None:
             return self.reply
-        ids = [
-            line[6:].split(": ", 1)[0] for line in user.splitlines() if line.startswith("CLAIM ")
-        ]
         return json.dumps(
-            {"verdicts": [{"id": i, "supported": i not in self.reject, "reason": "r"} for i in ids]}
+            {
+                "verdicts": [
+                    {"id": r, "supported": i not in self.reject, "reason": "r"} for r, i in batch
+                ]
+            }
         )
 
 
@@ -260,7 +282,7 @@ def test_without_a_second_model_nothing_is_called():
 def test_prompt_asks_for_one_verdict_per_claim():
     claims = build_claims(matrix(), outcome(), None, SOURCES)
     text = user_prompt(claims[:2])
-    assert "CLAIM N1:" in text and "CLAIM N1:match:" in text and '"verdicts"' in text
+    assert "CLAIM C1:" in text and "CLAIM C2:" in text and '"verdicts"' in text
 
 
 # ── the Groq client ─────────────────────────────────────────────────────────
@@ -335,6 +357,23 @@ def test_groq_call_sends_limits_and_records_requests_and_tokens(repo):
     usage = repo.usage_summary(ask.run_id)
     assert usage["groq"]["by_node"] == {"cross_check": 1}
     assert usage["groq_tokens"]["units"] == 900
+
+
+def test_groq_call_sends_the_strict_reply_schema_without_reasoning_text(repo):
+    from edge.crosscheck import reply_schema
+
+    http = FakeHttp()
+    groq(repo, http)("sys", "user", 1000, reply_schema(2))
+    sent = http.calls[0]
+    assert sent["include_reasoning"] is False
+    fmt = sent["response_format"]
+    assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"] is True
+    row = fmt["json_schema"]["schema"]["properties"]["verdicts"]["items"]
+    assert row["properties"]["id"]["enum"] == ["C1", "C2"]
+    assert set(row["required"]) == {"id", "supported", "reason"}
+    assert row["additionalProperties"] is False
+    groq(repo, http)("sys", "user", 1000)
+    assert http.calls[1]["response_format"] == {"type": "json_object"}
 
 
 def test_groq_spaces_requests_to_the_token_minute_limit(repo):
@@ -412,7 +451,8 @@ def test_groq_settings_come_from_configuration(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "k")
     s = config.groq_settings()
     assert (s.rpm, s.rpd, s.tpm, s.tpd) == (10, 100, 8000, 200000)
-    assert (s.max_request_tokens, s.max_output_tokens) == (5000, 1500)
+    assert (s.max_request_tokens, s.max_output_tokens) == (5000, 2500)
+    assert s.reasoning_effort == "medium"
     monkeypatch.setenv("GROQ_MAX_REQUEST_TOKENS", "9000")
     with pytest.raises(config.ConfigError, match="GROQ_TPM_LIMIT"):
         config.groq_settings()
@@ -432,3 +472,29 @@ def test_confirmed_items_are_those_with_every_claim_supported():
     partly = run(FakeAsk(fail_ids={"timing:0"}), prompt_tokens=estimate_tokens(SYSTEM) + 250)
     assert "timing:0" not in partly.confirmed  # unchecked is not confirmed
     assert run(FakeAsk(fail_on=set(range(100)))).confirmed == []
+
+
+def test_prompt_ids_never_show_internal_ids():
+    """Live run 235bd45d: "CLAIM N3:match: ..." was answered as "N3" and lost."""
+    claims = build_claims(matrix(), outcome(), REVIEW, SOURCES)
+    text = user_prompt(claims)
+    assert "CLAIM C1:" in text and "CLAIM C5:" in text and "ids C1 to C5" in text
+    for c in claims:
+        assert f"CLAIM {c.id}" not in text
+
+
+@pytest.mark.parametrize("ref_", ["C2", "c2", "2", 2, "CLAIM C2", " C2 "])
+def test_reply_ids_are_read_leniently(ref_):
+    replies = [json.dumps({"verdicts": [{"id": ref_, "supported": "false", "reason": "no"}]})]
+    r = run(lambda s, u, t, schema=None: replies.pop() if replies else "{}")  # first batch only
+    second = build_claims(matrix(), outcome(["N2"]), REVIEW, SOURCES)[1].id
+    assert [(v.id, v.supported) for v in r.verdicts] == [(second, False)]
+
+
+def test_unknown_reply_ids_are_ignored_and_the_reply_is_quoted():
+    reply = json.dumps(
+        {"verdicts": [{"id": "N1:match", "supported": True}, {"id": "C99", "supported": True}]}
+    )
+    r = run(lambda s, u, t, schema=None: reply)
+    assert r.verdicts == [] and r.check_status == NOT_CHECKED
+    assert 'reply began: "{"verdicts": [{"id": "N1:match"' in r.failures[0]

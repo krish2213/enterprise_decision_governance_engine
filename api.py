@@ -427,6 +427,7 @@ def get_run(run_id):
     payload["need_matrix"] = repo.get_artifact(run_id, "need_matrix")
     payload["outcome"] = repo.get_artifact(run_id, "outcome")
     payload["cross_check"] = repo.get_artifact(run_id, "cross_check")
+    payload["override"] = repo.get_artifact(run_id, "override")
     return jsonify(_viewer_payload(payload))
 
 
@@ -444,12 +445,15 @@ def _decide(run_id: str, decision: str):
 
     data = request.get_json(silent=True) or {}
     actor, reason = data.get("actor", ""), data.get("reason", "")
-    if not isinstance(actor, str) or not isinstance(reason, str):
-        return jsonify({"success": False, "error": "actor and reason must be text."}), 400
+    to, why = data.get("override_outcome") or "", data.get("override_reason") or ""
+    if not all(isinstance(v, str) for v in (actor, reason, to, why)):
+        return jsonify(
+            {"success": False, "error": "actor, reason and the override must be text."}
+        ), 400
     if len(reason) > 2000:
         return jsonify({"success": False, "error": "reason must be at most 2000 characters."}), 400
     try:
-        result = _workflow().decide(run_id, decision, actor, reason)
+        result = _workflow().decide(run_id, decision, actor, reason, to or None, why)
     except RunNotFound as e:
         return jsonify({"success": False, "error": str(e)}), 404
     except DecisionConflict as e:

@@ -68,3 +68,29 @@ def test_second_decision_conflicts(setup):
 def test_unknown_run_is_404(setup):
     client, _, _ = setup
     assert client.post("/api/runs/nope/approve", json={"actor": "a"}).status_code == 404
+
+
+def test_approve_with_an_override_through_the_api(setup):
+    client, run_id, fakes = setup
+    repo = __import__("api").app.config["EDGE_REPO"]
+    repo.save_artifact(run_id, "outcome", {"outcome": "Monitor", "rule": 5})
+    r = client.post(
+        f"/api/runs/{run_id}/approve",
+        json={"actor": "owner", "override_outcome": "Pursue", "override_reason": "Tender open"},
+    )
+    assert r.status_code == 200, r.get_json()
+    body = client.get(f"/api/runs/{run_id}").get_json()
+    assert body["override"]["original"] == "Monitor" and body["override"]["outcome"] == "Pursue"
+    assert body["decision"]["verdict"] == "Pursue"
+
+
+def test_a_bad_override_is_a_400(setup):
+    client, run_id, _ = setup
+    repo = __import__("api").app.config["EDGE_REPO"]
+    repo.save_artifact(run_id, "outcome", {"outcome": "Monitor", "rule": 5})
+    r = client.post(
+        f"/api/runs/{run_id}/approve", json={"actor": "owner", "override_outcome": "Pursue"}
+    )
+    assert r.status_code == 400 and "reason" in r.get_json()["error"]
+    r = client.post(f"/api/runs/{run_id}/approve", json={"actor": "o", "override_outcome": 3})
+    assert r.status_code == 400

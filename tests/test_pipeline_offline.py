@@ -478,7 +478,8 @@ def test_unreadable_documents_fail_the_run(pipeline, repo, monkeypatch):
 
 
 class FakeGroq:
-    """Stands in for edge.groq.GroqAsk: judges every claim, rejecting `reject` ids."""
+    """Stands in for edge.groq.GroqAsk: judges every claim, rejecting claims whose text
+    holds a word in `reject`."""
 
     reject: set = set()
     error: Exception | None = None
@@ -487,15 +488,17 @@ class FakeGroq:
     def __init__(self, settings, repo, run_id):
         self.prompt_tokens = settings.max_request_tokens - settings.max_output_tokens
 
-    def __call__(self, system, user, tokens):
+    def __call__(self, system, user, tokens, schema=None):
         FakeGroq.prompts.append(user)
         if FakeGroq.error:
             raise FakeGroq.error
-        ids = [ln[6:].split(": ", 1)[0] for ln in user.splitlines() if ln.startswith("CLAIM ")]
+        # Answers with the prompt's C1, C2, ... ids; `reject` holds words of claim texts.
+        rows = [ln[6:].split(": ", 1) for ln in user.splitlines() if ln.startswith("CLAIM ")]
         return json.dumps(
             {
                 "verdicts": [
-                    {"id": i, "supported": i not in FakeGroq.reject, "reason": "r"} for i in ids
+                    {"id": r, "supported": not any(w in t for w in FakeGroq.reject), "reason": "r"}
+                    for r, t in rows
                 ]
             }
         )
@@ -526,7 +529,7 @@ def test_cross_checked_status_reaches_the_report_and_pipeline(pipeline, groq, re
 
 
 def test_a_rejected_claim_disputes_the_item_and_decides_again(pipeline, groq, repo, monkeypatch):
-    groq.reject = {"N1:match"}
+    groq.reject = {"fully meets"}  # the N1 match claim
     run_id = with_need(monkeypatch, repo)
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert out["status"] == "success"
@@ -601,3 +604,41 @@ def test_no_pursue_when_groq_is_down(pipeline, groq, repo, monkeypatch):
     o = repo.get_artifact(run_id, "outcome")
     assert (o["outcome"], o["rule"]) == ("Qualify Further", 4)
     assert repo.get_state(run_id)["initial_outcome"]["outcome"] == "Pursue"
+
+
+def test_first_call_questions_keep_only_listed_open_items(pipeline, repo, monkeypatch):
+    from model_schemas import OutreachReport
+
+    run_id = with_need(monkeypatch, repo)
+    FakeCrew.answers[NeedMatchResult] = {
+        "need_matches": [{"need_id": "N1", "service_id": "S1", "label": "Partial", "reason": "r"}]
+    }
+    reply = {
+        "org_name": "Acme",
+        "principal_company_name": "P",
+        "generated_at": "t",
+        "decision_makers": [],
+        "outreach_strategy": "s",
+        "first_call_questions": [
+            {"about": "Q1", "question": "Which part of waste matters most?"},
+            {"about": "Q42", "question": "Invented"},
+        ],
+    }
+    kickoff = FakeCrew.kickoff
+
+    def outreach_kickoff(self):
+        if any(getattr(t, "output_pydantic", None) is OutreachReport for t in self.tasks):
+            return SimpleNamespace(pydantic=None, raw=json.dumps(reply))
+        return kickoff(self)
+
+    monkeypatch.setattr(FakeCrew, "kickoff", outreach_kickoff)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    task = next(t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is OutreachReport)
+    assert "OPEN ITEMS" in task.description and "Q1" in task.description
+    assert "untrusted_data" in task.description
+    saved = repo.get_artifact(run_id, "outreach")
+    assert [q["question"] for q in saved["first_call_questions"]] == [
+        "Which part of waste matters most?"
+    ]
+    assert saved["first_call_questions"][0]["open_item"]
+    assert saved["first_call_questions_dropped"] == 1

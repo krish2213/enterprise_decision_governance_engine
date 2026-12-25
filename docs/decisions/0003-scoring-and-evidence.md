@@ -1,5 +1,7 @@
 # 0003 — Scoring: typed rules, embeddings only for demand fit, verified evidence
 
+> **Superseded by [0012](0012-qualification-outcome.md) (2026-12-23, built 2026-12-24/25).** The weighted score, its dimensions and the bounded rescoring described here are removed; this note is kept as history. Runs made under it are labelled "scored with rubric v1".
+
 **Decision.**
 - `target_priority_demands` (weight 0.4) is the only embedding-based dimension: cosine similarity between the principal's problem domain + services and the client's stated demands.
 - Size, financial stability, regulatory constraints, risk and long-term potential use typed fields (`edge/profiles.py`, Pydantic, numbers and enums) and explicit rules (`edge/rules.py`). Tables (e.g. financial `strong=1.0, stable=0.75, stressed=0.35, distressed=0.0`) are untuned defaults.

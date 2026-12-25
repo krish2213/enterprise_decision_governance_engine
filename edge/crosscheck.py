@@ -31,7 +31,8 @@ NOT_CHECKED = "Not cross-checked"
 CONTEXT_CHARS = 900  # the quote and its neighbouring sentences, per piece of evidence
 CHARS_PER_TOKEN = 3  # a cautious estimate (English text runs nearer 4)
 
-Ask = Callable[[str, str, int], str]  # (system, user, estimated prompt tokens) -> reply
+# (system, user, estimated prompt tokens, JSON schema of the reply) -> reply text
+Ask = Callable[[str, str, int, dict], str]
 
 
 class Evidence(BaseModel):
@@ -46,6 +47,44 @@ class Claim(BaseModel):
     kind: Literal["need", "match", "deal_breaker", "timing", "challenge"]
     claim: str
     evidence: list[Evidence]
+
+
+class ReplyRow(BaseModel):
+    """One verdict as the model writes it (prompt ids C1, C2, ...)."""
+
+    id: str
+    supported: bool
+    reason: str = ""
+
+
+class Reply(BaseModel):
+    verdicts: list[ReplyRow]
+
+
+def reply_schema(n: int) -> dict:
+    """Strict JSON schema for a batch of n claims: Groq's structured outputs then only
+    produce valid JSON whose ids are exactly C1..Cn (strict mode needs every field
+    required and no extra properties)."""
+    return {
+        "type": "object",
+        "properties": {
+            "verdicts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "enum": [ref(i) for i in range(n)]},
+                        "supported": {"type": "boolean"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["id", "supported", "reason"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["verdicts"],
+        "additionalProperties": False,
+    }
 
 
 class Verdict(BaseModel):
@@ -222,8 +261,15 @@ SYSTEM = (
 )
 
 
-def _claim_block(c: Claim) -> str:
-    lines = [f"CLAIM {c.id}: {c.claim}"]
+def ref(i: int) -> str:
+    """The id a claim has in the prompt: C1, C2, ... Internal ids such as "N3:match" or
+    "timing:0" contain colons, and live run 235bd45d showed the model answering "N3" for
+    "CLAIM N3:match: ...", so the prompt never shows them."""
+    return f"C{i + 1}"
+
+
+def _claim_block(i: int, c: Claim) -> str:
+    lines = [f"CLAIM {ref(i)}: {c.claim}"]
     for e in c.evidence:
         lines.append(f"Quote: {e.quote}")
         lines.append(wrap(e.context, "evidence_context", e.source_id))
@@ -232,10 +278,10 @@ def _claim_block(c: Claim) -> str:
 
 def user_prompt(batch: list[Claim]) -> str:
     return (
-        "\n\n".join(_claim_block(c) for c in batch)
-        + '\n\nReply with ONE JSON object: {"verdicts": [{"id": "<claim id>", '
+        "\n\n".join(_claim_block(i, c) for i, c in enumerate(batch))
+        + '\n\nReply with ONE JSON object and nothing else: {"verdicts": [{"id": "C1", '
         '"supported": true or false, "reason": "<one short sentence>"}]}, one verdict per '
-        "claim above."
+        f"claim above, ids C1 to {ref(len(batch) - 1)}."
     )
 
 
@@ -266,22 +312,49 @@ def cache_key(model: str, c: Claim) -> str:
 # ── the check ────────────────────────────────────────────────────────────────
 
 
+def _ref_index(value) -> int | None:
+    """0-based index from "C3", "c3", "3", "CLAIM C3" or 3; None if unreadable."""
+    text = str(value).strip().upper().removeprefix("CLAIM").strip().removeprefix("C").strip()
+    return int(text) - 1 if text.isdigit() and int(text) >= 1 else None
+
+
+def _supported(value) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    return {"true": True, "yes": True, "false": False, "no": False}.get(text)
+
+
 def _parse(reply: str, batch: list[Claim]) -> list[Verdict]:
-    data = extract_json_block(reply if isinstance(reply, str) else "")
-    rows = data.get("verdicts") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
-        return []
-    wanted = {c.id for c in batch}
+    """Verdicts from a reply. Strict structured output makes it exact; a reply that
+    still misses the schema is read leniently: ids "C3", "3" or "CLAIM C3",
+    and true/false also as text."""
+    rows: list = []
+    try:
+        rows = [r.model_dump() for r in Reply.model_validate_json(reply).verdicts]
+    except Exception:  # not exact JSON of the schema: fall back to the lenient reading
+        data = extract_json_block(reply if isinstance(reply, str) else "")
+        rows = data.get("verdicts") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return []
     out: dict[str, Verdict] = {}
     for r in rows:
-        if not isinstance(r, dict) or r.get("id") not in wanted or r["id"] in out:
+        if not isinstance(r, dict):
             continue
-        if not isinstance(r.get("supported"), bool):
+        k = _ref_index(r.get("id"))
+        supported = _supported(r.get("supported"))
+        if k is None or k >= len(batch) or supported is None or batch[k].id in out:
             continue
-        out[r["id"]] = Verdict(
-            id=r["id"], supported=r["supported"], reason=str(r.get("reason") or "")[:300]
+        out[batch[k].id] = Verdict(
+            id=batch[k].id, supported=supported, reason=str(r.get("reason") or "")[:300]
         )
     return list(out.values())
+
+
+def _snippet(reply) -> str:
+    """The start of an unreadable reply, for diagnosis (the model's own words, short)."""
+    text = " ".join(str(reply or "").split())
+    return text[:160] + ("…" if len(text) > 160 else "")
 
 
 def cross_check(
@@ -369,14 +442,17 @@ def cross_check(
             ids = ", ".join(c.id for c in batch)
             sent += 1
             try:
-                reply = ask(SYSTEM, user, estimate_tokens(SYSTEM + user))
+                reply = ask(SYSTEM, user, estimate_tokens(SYSTEM + user), reply_schema(len(batch)))
             except Exception as e:  # this batch's claims stay unchecked; the cause is kept
                 failures.append(f"{attempt} [{ids}]: {public_message(f'{type(e).__name__}: {e}')}")
                 continue
             got = _parse(reply, batch)
             if len(got) < len(batch):
                 missing = ", ".join(c.id for c in batch if c.id not in {v.id for v in got})
-                failures.append(f"{attempt} [{ids}]: no readable verdict for {missing}")
+                failures.append(
+                    f"{attempt} [{ids}]: no readable verdict for {missing}; "
+                    f'reply began: "{_snippet(reply)}"'
+                )
             for v in got:
                 verdicts.append(v)
                 if cache:

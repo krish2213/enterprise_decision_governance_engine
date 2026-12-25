@@ -1,7 +1,9 @@
 # API changes (backend v2 vs the current frontend)
 
-The frontend was not edited in this session. Existing calls keep working; the
-changes below are additive unless marked **changed**.
+A change log, oldest first: a later row supersedes an earlier one. Since decision
+0012 (rubric 2, then 3) new runs carry an outcome, not a score; the rows about score
+fields apply only to runs scored with rubric v1. Changes are additive unless marked
+**changed**.
 
 | Endpoint | Change |
 |---|---|
@@ -53,3 +55,7 @@ changes below are additive unless marked **changed**.
 | Setting (E2 step 6) | **Removed:** `EDGE_REVIEW_MAX_CHANGE`. |
 | `GET /api/runs/<run_id>` (E3 cross-check) | **Changed, public.** Adds `cross_check`: `check_status` (`Cross-checked`, `Partly cross-checked`, `Not cross-checked`), `reason`, `model`, `claims` (`id`, `item`, `kind`: need/match/deal_breaker/timing/challenge, `claim`, `evidence` with `source_id`, `quote`, `context`), `verdicts` (`id`, `supported`, `reason`, `cached`), `unchecked`, `rejected_items`, `dropped_challenges`, `disputed`. `null` for earlier runs. `pipeline_output.check_status` is now the real status, plus `check_reason`; the report and the Zoho `EDGE_Check_Status` field carry it. Usage gains providers `groq` (requests, node `cross_check`) and `groq_tokens`. |
 | Outcome rubric 3 (E3, 2026-12-25) | **Changed.** `outcome.rubric_version` is "3" for new runs: after the cross-check, Pursue needs a confirmed Direct match and a confirmed timing signal; otherwise rule 4 or 5 with gaps of kind `unconfirmed` (`id`, `text`). `cross_check` adds `confirmed` (items whose claims were all judged supported), `failures` (each failed batch with its claim ids and cause) and `requests`. The run list's and the evidence block's `rubric_version` now come from the run's outcome. |
+| `outcome.could_change` (E3) | **New, public.** A list on every new outcome: each open item settled one way (a dispute cleared, an Unknown or Partial need found Direct or None, a Direct passing mention found a stated priority, an unknown deal-breaker check found clear or proven, a missing headcount found below the minimum, an unconfirmed item confirmed, an undated timing signal dated in the window, or a new dated signal), one at a time, with the same rules re-applied. Only settlements that change the outcome are listed: `kind`, `item`, `if`, `outcome`, `rule`, `text`. Empty when nothing open would change it. |
+| Outreach (E3) | **Changed.** The `outreach` artifact (`GET /api/outreach/<org>`) adds `first_call_questions`: up to 5 of `{about, open_item, question}`, one per open item (what could change the outcome first, then the gaps), and `first_call_questions_dropped` (questions the code removed because they named no listed item). |
+| `POST /api/runs/<run_id>/approve` (E3 override) | **Changed.** Optional `override_outcome` (one of the five outcomes, different from the run's) and `override_reason` (required with it, up to 2000 characters). Reject cannot override; runs scored with rubric v1 cannot be overridden. Stored as the `override` artifact (`original`, `outcome`, `reason`, `actor`, `check_status`); the run's `outcome` is kept unchanged; the decision's `verdict` is the final outcome. `GET /api/runs/<run_id>` adds `override` (or `null`). The `approved` audit entry's `detail` adds `check_status` and, with an override, `override` (`original`, `outcome`, `reason`). The Zoho lead takes the final outcome; its Description starts with the approver's outcome and reason. 400 for a bad override. |
+| Zoho Description (E3) | **Changed.** Adds `Could change:` with up to three items, or `nothing open`. |

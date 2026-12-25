@@ -46,8 +46,8 @@ class RunAborted(RuntimeError):
 class BudgetConfig:
     daily_limit: int = 20
     safety_margin: int = 2
-    # 19 measured for a complete run (2d376f15, 2026-12-21) plus a margin of 6 (about
-    # 30%) for retries and extra tool-call turns.
+    # About 13 for a full run (11 measured in four live runs, 2026-12-25, plus outreach
+    # and a Synthesizer retry) plus a margin of 3.
     min_calls_per_run: int = 16
     max_retries: int = 3
     base_delay: float = 2.0

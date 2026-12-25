@@ -63,7 +63,7 @@ A check is **unknown** only when its sources failed or were never collected. Sea
 - **Arbiter:** a challenge is accepted when it names a challengeable item and cites existing sentences of a run source (at most 3; code copies the quote). The arbiter does not judge whether the quote supports the challenge; that is the E3 cross-check's job, and the approver sees every accepted quote.
 - **Disputed needs:** a disputed need still counts as a verified need for rule 2, cannot count towards Pursue (rule 4), and cannot make every need None (rule 3), so a challenge alone never turns a lead into Do Not Pursue.
 - **Failure:** an LLM error or an unparseable reply fails the review and the run; the outcome is then shown as not reviewed, never as "no change".
-- **CRM:** Lead Status follows the outcome (Pursue: Pre-Qualified; Qualify Further and Insufficient Evidence: Not Contacted; Monitor: Contact in Future; Do Not Pursue: Not Qualified). `EDGE_Check_Status` reads "Not cross-checked" until E3.
+- **CRM:** Lead Status follows the outcome (Pursue: Pre-Qualified; Qualify Further and Insufficient Evidence: Not Contacted; Monitor: Contact in Future; Do Not Pursue: Not Qualified). `EDGE_Check_Status` carries the cross-check status (E3); before E3 every run read "Not cross-checked".
 
 *Implementation notes (E3 cross-check, 2026-12-25), `edge/crosscheck.py`, `edge/groq.py`:*
 - **What is checked:** every claim that can move the outcome: each need, each Direct or Partial match, the headcount behind the size check, proven regulation and distress findings, timing signals in the window, and each accepted review challenge.

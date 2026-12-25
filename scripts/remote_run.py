@@ -29,6 +29,7 @@ import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -200,6 +201,8 @@ def _outcome_lines(o: dict | None) -> list[str]:
         out.append(f"  check {name}: {c.get('status')}{extra}")
     for g in o.get("gaps") or []:
         out.append(f"  gap ({g.get('kind')}): {_short(g.get('text'))}")
+    for c in o.get("could_change") or []:
+        out.append(f"  could change: {_short(c.get('text'), 110)}")
     return out
 
 
@@ -348,12 +351,34 @@ def _wait_for_memory(http, run_id, view, sleep, tries=6):
     return view
 
 
+def _question_lines(http, view: dict) -> list[str]:
+    """First-call questions from the run's outreach (drafted only for Pursue and
+    Qualify Further); the outreach endpoint serves the org's latest run."""
+    if (view.get("outcome") or {}).get("outcome") not in ("Pursue", "Qualify Further"):
+        return []
+    org = urllib.parse.quote(view.get("org_name") or "", safe="")
+    try:
+        status, body = http.request("GET", f"/api/outreach/{org}")
+    except OSError as e:
+        return [f"first-call questions: not fetched ({type(e).__name__})"]
+    if status != 200:
+        return [f"first-call questions: HTTP {status} {body.get('error')}"]
+    qs = body.get("first_call_questions") or []
+    out = [
+        f"first-call questions: {len(qs)} (dropped {body.get('first_call_questions_dropped', 0)})"
+    ]
+    for q in qs:
+        out.append(f"  {q.get('about')}: {_short(q.get('question'), 110)}")
+        out.append(f"      on: {_short(q.get('open_item'), 100)}")
+    return out
+
+
 def show(http, run_id: str) -> int:
     status, view = http.request("GET", f"/api/runs/{run_id}")
     if status != 200:
         print(f"HTTP {status} {view.get('error')}")
         return 1
-    print("\n".join(report(view, float("nan"))))
+    print("\n".join(report(view, float("nan")) + _question_lines(http, view)))
     return 0
 
 
@@ -391,7 +416,7 @@ def run(http, org, principal_name, client_doc, clock=time.monotonic, sleep=time.
         if view.get("status") in DONE:
             seconds = clock() - start
             view = _wait_for_memory(http, run_id, view, sleep)
-            print("\n".join(report(view, seconds)))
+            print("\n".join(report(view, seconds) + _question_lines(http, view)))
             return 0 if view["status"] != "failed" else 1
 
 
