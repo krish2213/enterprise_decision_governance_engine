@@ -119,7 +119,7 @@ class FakeAsk:
                 out.append((ref_, self.ids[text]))
         return out
 
-    def __call__(self, system, user, tokens):
+    def __call__(self, system, user, tokens, schema=None):
         self.prompts.append((system, user, tokens))
         if self.fail_on is not None and len(self.prompts) - 1 in self.fail_on:
             raise RuntimeError("503 Service Unavailable")
@@ -359,6 +359,23 @@ def test_groq_call_sends_limits_and_records_requests_and_tokens(repo):
     assert usage["groq_tokens"]["units"] == 900
 
 
+def test_groq_call_sends_the_strict_reply_schema_without_reasoning_text(repo):
+    from edge.crosscheck import reply_schema
+
+    http = FakeHttp()
+    groq(repo, http)("sys", "user", 1000, reply_schema(2))
+    sent = http.calls[0]
+    assert sent["include_reasoning"] is False
+    fmt = sent["response_format"]
+    assert fmt["type"] == "json_schema" and fmt["json_schema"]["strict"] is True
+    row = fmt["json_schema"]["schema"]["properties"]["verdicts"]["items"]
+    assert row["properties"]["id"]["enum"] == ["C1", "C2"]
+    assert set(row["required"]) == {"id", "supported", "reason"}
+    assert row["additionalProperties"] is False
+    groq(repo, http)("sys", "user", 1000)
+    assert http.calls[1]["response_format"] == {"type": "json_object"}
+
+
 def test_groq_spaces_requests_to_the_token_minute_limit(repo):
     clock = Clock()
     ask = groq(repo, FakeHttp(), clock)
@@ -434,7 +451,8 @@ def test_groq_settings_come_from_configuration(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "k")
     s = config.groq_settings()
     assert (s.rpm, s.rpd, s.tpm, s.tpd) == (10, 100, 8000, 200000)
-    assert (s.max_request_tokens, s.max_output_tokens) == (5000, 1500)
+    assert (s.max_request_tokens, s.max_output_tokens) == (5000, 2500)
+    assert s.reasoning_effort == "medium"
     monkeypatch.setenv("GROQ_MAX_REQUEST_TOKENS", "9000")
     with pytest.raises(config.ConfigError, match="GROQ_TPM_LIMIT"):
         config.groq_settings()
@@ -468,7 +486,7 @@ def test_prompt_ids_never_show_internal_ids():
 @pytest.mark.parametrize("ref_", ["C2", "c2", "2", 2, "CLAIM C2", " C2 "])
 def test_reply_ids_are_read_leniently(ref_):
     replies = [json.dumps({"verdicts": [{"id": ref_, "supported": "false", "reason": "no"}]})]
-    r = run(lambda s, u, t: replies.pop() if replies else "{}")  # first batch only
+    r = run(lambda s, u, t, schema=None: replies.pop() if replies else "{}")  # first batch only
     second = build_claims(matrix(), outcome(["N2"]), REVIEW, SOURCES)[1].id
     assert [(v.id, v.supported) for v in r.verdicts] == [(second, False)]
 
@@ -477,6 +495,6 @@ def test_unknown_reply_ids_are_ignored_and_the_reply_is_quoted():
     reply = json.dumps(
         {"verdicts": [{"id": "N1:match", "supported": True}, {"id": "C99", "supported": True}]}
     )
-    r = run(lambda s, u, t: reply)
+    r = run(lambda s, u, t, schema=None: reply)
     assert r.verdicts == [] and r.check_status == NOT_CHECKED
     assert 'reply began: "{"verdicts": [{"id": "N1:match"' in r.failures[0]

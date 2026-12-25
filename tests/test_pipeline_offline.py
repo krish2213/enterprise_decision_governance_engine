@@ -488,7 +488,7 @@ class FakeGroq:
     def __init__(self, settings, repo, run_id):
         self.prompt_tokens = settings.max_request_tokens - settings.max_output_tokens
 
-    def __call__(self, system, user, tokens):
+    def __call__(self, system, user, tokens, schema=None):
         FakeGroq.prompts.append(user)
         if FakeGroq.error:
             raise FakeGroq.error

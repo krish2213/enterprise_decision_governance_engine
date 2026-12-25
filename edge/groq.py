@@ -63,6 +63,18 @@ class GroqAsk:
         self._recent: collections.deque[tuple[float, int]] = collections.deque()
         self._lock = threading.Lock()
 
+    def _format(self, schema: dict | None) -> dict:
+        """Strict structured output (Groq docs, checked by the owner 2026-12-25: supported
+        for openai/gpt-oss-120b); plain JSON mode only when no schema is given."""
+        if schema is not None:
+            return {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "verdicts", "strict": True, "schema": schema},
+                }
+            }
+        return {"response_format": {"type": "json_object"}}
+
     @property
     def prompt_tokens(self) -> int:
         """Room for the prompt in one request: the rest is kept for reply and reasoning."""
@@ -90,7 +102,9 @@ class GroqAsk:
                     return
                 self._sleep(60 - (now - self._recent[0][0]) + 0.5)
 
-    def __call__(self, system: str, user: str, prompt_tokens: int) -> str:
+    def __call__(
+        self, system: str, user: str, prompt_tokens: int, schema: dict | None = None
+    ) -> str:
         budget = prompt_tokens + self.s.max_output_tokens
         if budget > self.s.max_request_tokens:
             raise GroqUnavailable("request would exceed GROQ_MAX_REQUEST_TOKENS")
@@ -113,7 +127,9 @@ class GroqAsk:
                     ],
                     "max_completion_tokens": self.s.max_output_tokens,
                     "reasoning_effort": self.s.reasoning_effort,
+                    "include_reasoning": False,  # only the answer comes back
                     "temperature": 0,
+                    **self._format(schema),
                 },
                 timeout=self.s.timeout_seconds,
             )

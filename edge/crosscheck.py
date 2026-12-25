@@ -31,7 +31,8 @@ NOT_CHECKED = "Not cross-checked"
 CONTEXT_CHARS = 900  # the quote and its neighbouring sentences, per piece of evidence
 CHARS_PER_TOKEN = 3  # a cautious estimate (English text runs nearer 4)
 
-Ask = Callable[[str, str, int], str]  # (system, user, estimated prompt tokens) -> reply
+# (system, user, estimated prompt tokens, JSON schema of the reply) -> reply text
+Ask = Callable[[str, str, int, dict], str]
 
 
 class Evidence(BaseModel):
@@ -46,6 +47,44 @@ class Claim(BaseModel):
     kind: Literal["need", "match", "deal_breaker", "timing", "challenge"]
     claim: str
     evidence: list[Evidence]
+
+
+class ReplyRow(BaseModel):
+    """One verdict as the model writes it (prompt ids C1, C2, ...)."""
+
+    id: str
+    supported: bool
+    reason: str = ""
+
+
+class Reply(BaseModel):
+    verdicts: list[ReplyRow]
+
+
+def reply_schema(n: int) -> dict:
+    """Strict JSON schema for a batch of n claims: Groq's structured outputs then only
+    produce valid JSON whose ids are exactly C1..Cn (strict mode needs every field
+    required and no extra properties)."""
+    return {
+        "type": "object",
+        "properties": {
+            "verdicts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "enum": [ref(i) for i in range(n)]},
+                        "supported": {"type": "boolean"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["id", "supported", "reason"],
+                    "additionalProperties": False,
+                },
+            }
+        },
+        "required": ["verdicts"],
+        "additionalProperties": False,
+    }
 
 
 class Verdict(BaseModel):
@@ -287,10 +326,17 @@ def _supported(value) -> bool | None:
 
 
 def _parse(reply: str, batch: list[Claim]) -> list[Verdict]:
-    data = extract_json_block(reply if isinstance(reply, str) else "")
-    rows = data.get("verdicts") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
-        return []
+    """Verdicts from a reply. Strict structured output makes it exact; a reply that
+    still misses the schema is read leniently: ids "C3", "3" or "CLAIM C3",
+    and true/false also as text."""
+    rows: list = []
+    try:
+        rows = [r.model_dump() for r in Reply.model_validate_json(reply).verdicts]
+    except Exception:  # not exact JSON of the schema: fall back to the lenient reading
+        data = extract_json_block(reply if isinstance(reply, str) else "")
+        rows = data.get("verdicts") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            return []
     out: dict[str, Verdict] = {}
     for r in rows:
         if not isinstance(r, dict):
@@ -396,7 +442,7 @@ def cross_check(
             ids = ", ".join(c.id for c in batch)
             sent += 1
             try:
-                reply = ask(SYSTEM, user, estimate_tokens(SYSTEM + user))
+                reply = ask(SYSTEM, user, estimate_tokens(SYSTEM + user), reply_schema(len(batch)))
             except Exception as e:  # this batch's claims stay unchecked; the cause is kept
                 failures.append(f"{attempt} [{ids}]: {public_message(f'{type(e).__name__}: {e}')}")
                 continue
