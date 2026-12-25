@@ -27,6 +27,7 @@ QUALIFY = "Qualify Further"
 MONITOR = "Monitor"
 DO_NOT_PURSUE = "Do Not Pursue"
 INSUFFICIENT = "Insufficient Evidence"
+OUTCOMES = (PURSUE, QUALIFY, MONITOR, DO_NOT_PURSUE, INSUFFICIENT)
 
 RULES = {
     1: (DO_NOT_PURSUE, "A deal-breaker is proven and not contradicted."),

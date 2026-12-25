@@ -88,15 +88,26 @@ def lead_status(outcome: str) -> str:
 
 
 def build_description(
-    outcome: dict, check_status: str, suitability: str = "", positioning: str = ""
+    outcome: dict,
+    check_status: str,
+    suitability: str = "",
+    positioning: str = "",
+    override: dict | None = None,
 ) -> str:
     """The lead's Description for an outcome run (decision 0012): the outcome and the rule
     that produced it, the need counts, disputed items, the cross-check status and up to
-    three open items that would change the outcome."""
+    three open items that would change the outcome. An approver's override leads, with the
+    rules' outcome and the reason beside it."""
     c = outcome.get("counts") or {}
     disputed = outcome.get("disputed") or []
     could = [x.get("text") for x in outcome.get("could_change") or []][:3]
-    return (
+    head = ""
+    if override:
+        head = (
+            f"Approver's outcome: {override.get('outcome')} (overrides the rules' outcome "
+            f"below). Reason: {override.get('reason')}\n"
+        )
+    return head + (
         f"EDGE outcome: {outcome.get('outcome')} (rule {outcome.get('rule')}: "
         f"{outcome.get('rule_text')})\n"
         f"Why: {outcome.get('reason')}\n"

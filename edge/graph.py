@@ -27,6 +27,7 @@ AWAITING = "awaiting_approval"
 APPROVED = "approved"  # approved; waiting for the Zoho login or a retry
 DECISIONS = ("approve", "reject")
 MAX_ACTOR_LEN = 100
+MAX_REASON_LEN = 2000
 
 
 class DecisionRefused(ValueError):
@@ -142,8 +143,10 @@ def build_lead(repo, run_id: str, org_name: str):
     if outcome:
         # The cross-check status from the run; never reported as passed when it did not run.
         check = pipeline.get("check_status") or "Not cross-checked"
-        description = build_description(outcome, check, suitability, positioning)
-        return Lead(org_name, run_id, outcome.get("outcome") or "", check, description)
+        override = repo.get_artifact(run_id, "override")
+        description = build_description(outcome, check, suitability, positioning, override)
+        final = (override or {}).get("outcome") or outcome.get("outcome") or ""
+        return Lead(org_name, run_id, final, check, description)
     score, verdict = _score_and_verdict(repo, run_id)
     dims = (pipeline.get("scores") or {}).get("reviewed_dimensions", [])
     description = build_v1_description(score, verdict or "", dims, suitability, positioning)
@@ -348,10 +351,23 @@ class Workflow:
             "crm": final.get("crm") or {},
         }
 
-    def decide(self, run_id: str, decision: str, actor: str, reason: str = "") -> dict:
+    def decide(
+        self,
+        run_id: str,
+        decision: str,
+        actor: str,
+        reason: str = "",
+        override_outcome: str | None = None,
+        override_reason: str = "",
+    ) -> dict:
+        """Record the run's one decision and resume it. An approval may override the
+        outcome (decision 0012): a different outcome and a required reason, stored beside
+        the original; the final outcome is what the CRM receives."""
         decision = (decision or "").strip().lower()
         actor = (actor or "").strip()
         reason = (reason or "").strip()
+        override_outcome = (override_outcome or "").strip() or None
+        override_reason = (override_reason or "").strip()
         if decision not in DECISIONS:
             raise DecisionRefused("Decision must be 'approve' or 'reject'.")
         if not actor or len(actor) > MAX_ACTOR_LEN:
@@ -370,13 +386,18 @@ class Workflow:
             )
 
         score, verdict = _score_and_verdict(self.repo, run_id)
-        if not self.repo.record_decision(run_id, decision, actor, reason, score, verdict):
+        override = self._override(run_id, decision, verdict, override_outcome, override_reason)
+        check = (self.repo.get_artifact(run_id, "pipeline") or {}).get("check_status")
+        final = override["outcome"] if override else verdict
+        if not self.repo.record_decision(run_id, decision, actor, reason, score, final):
             raise DecisionConflict("This run is not awaiting approval: it was already decided.")
+        detail = {"reason": reason, "score": score, "verdict": final, "check_status": check}
+        if override:
+            override |= {"actor": actor, "check_status": check}
+            self.repo.save_artifact(run_id, "override", override)
+            detail["override"] = {k: override[k] for k in ("original", "outcome", "reason")}
         self.repo.add_audit(
-            run_id,
-            "approved" if decision == "approve" else "rejected",
-            actor,
-            {"reason": reason, "score": score, "verdict": verdict},
+            run_id, "approved" if decision == "approve" else "rejected", actor, detail
         )
         payload = {"decision": decision, "actor": actor, "reason": reason}
         final = self.graph.invoke(Command(resume=payload), self._config(run_id))
@@ -389,6 +410,26 @@ class Workflow:
             "status": (self.repo.get_run(run_id) or {}).get("status"),
             "crm": crm,
         }
+
+    def _override(self, run_id, decision, verdict, to, reason) -> dict | None:
+        """The checked override, or None when the approver keeps the outcome."""
+        from edge.outcome import OUTCOMES
+
+        if to is None:
+            if reason:
+                raise DecisionRefused("An override reason needs an override outcome.")
+            return None
+        if decision != "approve":
+            raise DecisionRefused("Only an approval can override the outcome.")
+        if self.repo.get_artifact(run_id, "outcome") is None:
+            raise DecisionRefused("Runs scored with rubric v1 have no outcome to override.")
+        if to not in OUTCOMES:
+            raise DecisionRefused(f"The override must be one of: {', '.join(OUTCOMES)}.")
+        if to == verdict:
+            raise DecisionRefused("The override is the same as the outcome.")
+        if not reason or len(reason) > MAX_REASON_LEN:
+            raise DecisionRefused(f"An override needs a reason (1 to {MAX_REASON_LEN} characters).")
+        return {"original": verdict, "outcome": to, "reason": reason}
 
 
 _workflows: dict[str, Workflow] = {}

@@ -247,3 +247,87 @@ def test_an_outcome_run_records_the_outcome_and_no_score(repo, db_url):
     assert lead.outcome == "Pursue" and lead.score is None
     assert lead.check_status == "Not cross-checked"
     assert "EDGE outcome: Pursue (rule 6" in lead.description
+
+
+# ── override (decision 0012, E3) ─────────────────────────────────────────────
+
+
+def _outcome_run(repo, db_url, f, outcome="Qualify Further"):
+    run_id = repo.create_run("Acme")
+    w = _workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "P")
+    repo.save_artifact(
+        run_id, "outcome", {"outcome": outcome, "rule": 4, "rule_text": "r", "reason": "why"}
+    )
+    pipeline = repo.get_artifact(run_id, "pipeline")
+    repo.save_artifact(run_id, "pipeline", pipeline | {"check_status": "Cross-checked"})
+    return w, run_id
+
+
+def test_approve_with_an_override_stores_both_outcomes_and_pushes_the_new_one(repo, db_url):
+    f = Fakes(repo)
+    w, run_id = _outcome_run(repo, db_url, f)
+    w.decide(run_id, "approve", "owner", "ok", "Pursue", "Budget confirmed on a call")
+    o = repo.get_artifact(run_id, "override")
+    assert o == {
+        "original": "Qualify Further",
+        "outcome": "Pursue",
+        "reason": "Budget confirmed on a call",
+        "actor": "owner",
+        "check_status": "Cross-checked",
+    }
+    assert repo.get_artifact(run_id, "outcome")["outcome"] == "Qualify Further"  # kept
+    assert repo.get_decision(run_id)["verdict"] == "Pursue"
+    approved = repo.list_audit(run_id)[0]
+    assert approved["detail"]["check_status"] == "Cross-checked"
+    assert approved["detail"]["override"] == {
+        "original": "Qualify Further",
+        "outcome": "Pursue",
+        "reason": "Budget confirmed on a call",
+    }
+    lead = graph.build_lead(repo, run_id, "Acme")
+    assert lead.outcome == "Pursue"
+    assert lead.description.startswith("Approver's outcome: Pursue")
+    assert "Budget confirmed on a call" in lead.description
+    assert "EDGE outcome: Qualify Further (rule 4" in lead.description
+
+
+def test_approve_without_override_records_the_check_status(repo, db_url):
+    f = Fakes(repo)
+    w, run_id = _outcome_run(repo, db_url, f)
+    w.decide(run_id, "approve", "owner")
+    assert repo.get_artifact(run_id, "override") is None
+    assert repo.get_decision(run_id)["verdict"] == "Qualify Further"
+    assert repo.list_audit(run_id)[0]["detail"]["check_status"] == "Cross-checked"
+    assert graph.build_lead(repo, run_id, "Acme").outcome == "Qualify Further"
+
+
+@pytest.mark.parametrize(
+    "decision,to,why,message",
+    [
+        ("approve", "Pursue", "", "needs a reason"),
+        ("approve", "Great", "r", "must be one of"),
+        ("approve", "Qualify Further", "r", "same as the outcome"),
+        ("reject", "Pursue", "r", "Only an approval"),
+        ("approve", None, "r", "needs an override outcome"),
+        ("approve", "Pursue", "x" * 2001, "needs a reason"),
+    ],
+)
+def test_bad_overrides_are_refused_and_leave_the_run_waiting(
+    repo, db_url, decision, to, why, message
+):
+    f = Fakes(repo)
+    w, run_id = _outcome_run(repo, db_url, f)
+    with pytest.raises(graph.DecisionRefused, match=message):
+        w.decide(run_id, decision, "owner", "reason", to, why)
+    assert repo.get_decision(run_id) is None and repo.list_audit(run_id) == []
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+
+
+def test_rubric_v1_runs_cannot_be_overridden(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    w = _workflow(repo, db_url, f)
+    w.start(run_id, "Acme", "P")
+    with pytest.raises(graph.DecisionRefused, match="rubric v1"):
+        w.decide(run_id, "approve", "owner", "", "Pursue", "r")
