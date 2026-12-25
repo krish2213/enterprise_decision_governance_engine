@@ -1044,6 +1044,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                             k: v.get("status") for k, v in outcome["deal_breakers"].items()
                         },
                         "gaps": [g["text"] for g in outcome["gaps"]],
+                        "could_change": [c["text"] for c in outcome.get("could_change") or []],
                         "disputed": [
                             f"{c['item']} ({c['role']}): {c['reason']}"
                             for c in result_review.get("accepted") or []
@@ -1067,7 +1068,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "on, which findings are disputed or missing, and what that means for the "
                     "decision.\n"
                     "verify_first: up to 3 short facts the approver should confirm before "
-                    "approving, taken from the gaps and disputes.\n"
+                    "approving, taken from the gaps, disputes and could_change (the items "
+                    "that would change the outcome come first).\n"
                     "Output ONLY a JSON object with keys 'note' and 'verify_first'. No backticks."
                 ),
                 expected_output="A JSON object matching ApproverNote: note, verify_first.",

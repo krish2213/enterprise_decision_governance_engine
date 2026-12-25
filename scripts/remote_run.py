@@ -200,6 +200,8 @@ def _outcome_lines(o: dict | None) -> list[str]:
         out.append(f"  check {name}: {c.get('status')}{extra}")
     for g in o.get("gaps") or []:
         out.append(f"  gap ({g.get('kind')}): {_short(g.get('text'))}")
+    for c in o.get("could_change") or []:
+        out.append(f"  could change: {_short(c.get('text'), 110)}")
     return out
 
 

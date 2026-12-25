@@ -166,6 +166,7 @@ def _outcome_summary(
             "rejected_by_cross_check": (cc or {}).get("rejected_items") or [],
         },
         "gaps": [_cut(g.get("text"), QUOTE_CHARS) for g in outcome.get("gaps") or []],
+        "could_change": [c.get("text") for c in outcome.get("could_change") or []],
         "claims": claims,
         "citation_pass_rate": (
             round(evidence["verified"] / evidence["total"], 3) if evidence["total"] else None

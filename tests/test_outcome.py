@@ -280,3 +280,91 @@ def test_confirmation_changes_no_other_outcome():
     assert confirmed_run(set(), monitor)["rule"] == run(monitor)["rule"] == 5
     none = matrix(needs=[need(label="None")])
     assert confirmed_run(set(), none)["rule"] == run(none)["rule"] == 3
+
+
+# ── what could change the outcome ────────────────────────────────────────────
+
+SIZED = [fact("employees", "12,000 employees")]
+
+
+def changes(r):
+    return {(c["kind"], c["item"]): (c["outcome"], c["rule"]) for c in r["could_change"]}
+
+
+def test_nothing_open_means_nothing_could_change():
+    assert run(matrix(facts=SIZED))["could_change"] == []
+
+
+def test_clearing_a_disputed_match_would_make_pursue():
+    r = run(matrix(facts=SIZED), disputed={"N1"})
+    assert r["outcome"] == QUALIFY
+    assert changes(r) == {("disputed", "N1"): (PURSUE, 6)}
+    c = r["could_change"][0]
+    assert c["text"] == "If N1 is cleared of its dispute: Pursue (rule 6)."
+
+
+def test_an_unknown_need_is_settled_both_ways():
+    r = run(matrix(needs=[need("N1", "Unknown")], facts=SIZED))
+    assert r["outcome"] == QUALIFY
+    assert [(c["if"], c["outcome"]) for c in r["could_change"]] == [
+        ("N1 (Unknown) is found Direct", PURSUE),
+        ("N1 (Unknown) is found None", DO_NOT_PURSUE),
+    ]
+
+
+def test_a_direct_passing_mention_confirmed_as_a_priority():
+    r = run(matrix(needs=[need("N1", "Direct", kind="passing_mention")], facts=SIZED))
+    assert changes(r) == {("need", "N1"): (PURSUE, 6)}
+
+
+def test_an_unknown_check_is_settled_both_ways():
+    r = run(matrix(), kinds={"news", "principal_doc"}, failed={"search"})
+    assert [(c["if"], c["outcome"]) for c in r["could_change"]] == [
+        ("the size check is found clear", PURSUE),
+        ("the size check is found proven", DO_NOT_PURSUE),
+    ]
+
+
+def test_a_missing_headcount_could_prove_the_size_deal_breaker():
+    r = run(matrix())
+    assert r["outcome"] == PURSUE
+    assert [c["text"] for c in r["could_change"]] == [
+        "If a quoted headcount is below the minimum of 100: Do Not Pursue (rule 1)."
+    ]
+
+
+def test_an_undated_signal_dated_in_window_would_make_pursue():
+    signals = [{"statement": "Undated", "date": None, "within_window": False}]
+    r = run(matrix(timing=signals, facts=SIZED))
+    assert r["outcome"] == MONITOR
+    assert changes(r) == {("timing", "timing:0"): (PURSUE, 6)}
+
+
+def test_with_no_signal_a_new_dated_one_would_make_pursue():
+    r = run(matrix(timing=[], facts=SIZED))
+    assert [c["text"] for c in r["could_change"]] == [
+        "If a dated timing signal inside the window is found: Pursue (rule 6)."
+    ]
+
+
+def test_confirming_an_unconfirmed_item_after_the_cross_check():
+    r = confirmed_run({"timing:0"})
+    assert r["outcome"] == QUALIFY
+    assert changes(r) == {("unconfirmed", "N1"): (PURSUE, 6)}
+
+
+def test_a_settled_item_counts_as_confirmed_after_the_cross_check():
+    m = matrix(needs=[need("N1", "Unknown")], facts=SIZED)
+    r = confirmed_run({"timing:0"}, m)
+    assert ("N1 (Unknown) is found Direct", PURSUE) in [
+        (c["if"], c["outcome"]) for c in r["could_change"]
+    ]
+
+
+def test_could_change_leaves_the_matrix_untouched():
+    import copy
+
+    m = matrix(needs=[need("N1", "Unknown")], timing=[])
+    before = copy.deepcopy(m)
+    run(m)
+    assert m == before

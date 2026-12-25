@@ -91,9 +91,11 @@ def build_description(
     outcome: dict, check_status: str, suitability: str = "", positioning: str = ""
 ) -> str:
     """The lead's Description for an outcome run (decision 0012): the outcome and the rule
-    that produced it, the need counts, disputed items and the cross-check status."""
+    that produced it, the need counts, disputed items, the cross-check status and up to
+    three open items that would change the outcome."""
     c = outcome.get("counts") or {}
     disputed = outcome.get("disputed") or []
+    could = [x.get("text") for x in outcome.get("could_change") or []][:3]
     return (
         f"EDGE outcome: {outcome.get('outcome')} (rule {outcome.get('rule')}: "
         f"{outcome.get('rule_text')})\n"
@@ -101,7 +103,8 @@ def build_description(
         f"Needs: {c.get('direct', 0)} direct, {c.get('partial', 0)} partial, "
         f"{c.get('none', 0)} none, {c.get('unknown', 0)} unknown\n"
         f"Disputed (review or cross-check): {', '.join(disputed) if disputed else 'none'}\n"
-        f"Check status: {check_status}\n\n"
+        f"Check status: {check_status}\n"
+        f"Could change: {' '.join(could) if could else 'nothing open'}\n\n"
         f"Suitability: {suitability or 'not available'}\n\n"
         f"Positioning: {positioning or 'not available'}"
     )
