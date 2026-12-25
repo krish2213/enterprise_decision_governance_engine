@@ -426,6 +426,7 @@ def get_run(run_id):
     # Interim shape (E2 step 4); step 7 settles the API fields with the outcome.
     payload["need_matrix"] = repo.get_artifact(run_id, "need_matrix")
     payload["outcome"] = repo.get_artifact(run_id, "outcome")
+    payload["cross_check"] = repo.get_artifact(run_id, "cross_check")
     return jsonify(_viewer_payload(payload))
 
 

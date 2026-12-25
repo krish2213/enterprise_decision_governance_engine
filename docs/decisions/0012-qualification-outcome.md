@@ -65,6 +65,12 @@ A check is **unknown** only when its sources failed or were never collected. Sea
 - **Failure:** an LLM error or an unparseable reply fails the review and the run; the outcome is then shown as not reviewed, never as "no change".
 - **CRM:** Lead Status follows the outcome (Pursue: Pre-Qualified; Qualify Further and Insufficient Evidence: Not Contacted; Monitor: Contact in Future; Do Not Pursue: Not Qualified). `EDGE_Check_Status` reads "Not cross-checked" until E3.
 
+*Implementation notes (E3 cross-check, 2026-12-25), `edge/crosscheck.py`, `edge/groq.py`:*
+- **What is checked:** every claim that can move the outcome: each need, each Direct or Partial match, the headcount behind the size check, proven regulation and distress findings, timing signals in the window, and each accepted review challenge.
+- **Challenges are checked too:** live run 95c6e06e showed weak challenges disputing items, because the arbiter only proves the quote exists. A challenge the cross-check rejects no longer disputes its item. This is the cross-check judging support, as above, applied to the review's own claims.
+- **Partial results:** if some batches fail, the judged claims stand and the run reads "Partly cross-checked", naming how many were judged.
+- **Limits:** from configuration (owner's Groq console, 2026-12-25). Each request stays under 5,000 tokens including the reply and the reasoning; requests are spaced to 10 a minute and 8,000 tokens a minute.
+
 **Review.**
 - Advocate and Skeptic challenge need labels and deal-breaker findings; they no longer move scores. The deterministic arbiter marks an item **disputed** when a challenge cites a verified opposing quote. A disputed item cannot count towards Pursue or prove a deal-breaker.
 - The bounded rescoring (max 0.10 per dimension) is retired with the score.

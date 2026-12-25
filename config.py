@@ -1,6 +1,7 @@
 """Environment-driven settings. Every variable is described in docs/configuration.md."""
 
 import os
+from dataclasses import dataclass
 
 
 class ConfigError(RuntimeError):
@@ -117,3 +118,52 @@ def unsupported_regulations() -> list[str]:
     apply. Regulations quoted in the principal's documents win."""
     raw = os.getenv("EDGE_UNSUPPORTED_REGULATIONS", "")
     return [r.strip() for r in raw.split(",") if r.strip()]
+
+
+def _whole(name: str, default: int, minimum: int = 0) -> int:
+    raw = os.getenv(name, str(default)).strip() or str(default)
+    if not raw.isdigit() or int(raw) < minimum:
+        raise ConfigError(f"{name} must be a whole number, {minimum} or more.")
+    return int(raw)
+
+
+@dataclass(frozen=True)
+class GroqSettings:
+    """The Groq cross-check (decision 0012). Limits come from the owner's Groq console
+    (free plan, checked 2026-12-25 for openai/gpt-oss-120b) and live here, not in code."""
+
+    api_key: str
+    model: str
+    rpm: int
+    rpd: int
+    tpm: int
+    tpd: int
+    max_request_tokens: int
+    max_output_tokens: int
+    reasoning_effort: str
+    timeout_seconds: int
+
+
+def groq_settings() -> GroqSettings | None:
+    """None when GROQ_API_KEY or GROQ_MODEL is not set: the run is then shown as
+    "Not cross-checked", never as passed."""
+    key, model = os.getenv("GROQ_API_KEY", "").strip(), os.getenv("GROQ_MODEL", "").strip()
+    if not key or not model:
+        return None
+    s = GroqSettings(
+        api_key=key,
+        model=model,
+        rpm=_whole("GROQ_RPM_LIMIT", 10, 1),
+        rpd=_whole("GROQ_DAILY_REQUEST_LIMIT", 100, 1),
+        tpm=_whole("GROQ_TPM_LIMIT", 8000, 1),
+        tpd=_whole("GROQ_DAILY_TOKEN_LIMIT", 200000, 1),
+        max_request_tokens=_whole("GROQ_MAX_REQUEST_TOKENS", 5000, 1000),
+        max_output_tokens=_whole("GROQ_MAX_OUTPUT_TOKENS", 1500, 200),
+        reasoning_effort=os.getenv("GROQ_REASONING_EFFORT", "low").strip() or "low",
+        timeout_seconds=_whole("GROQ_TIMEOUT_SECONDS", 60, 1),
+    )
+    if s.max_request_tokens > s.tpm:
+        raise ConfigError("GROQ_MAX_REQUEST_TOKENS must not exceed GROQ_TPM_LIMIT.")
+    if s.max_output_tokens >= s.max_request_tokens:
+        raise ConfigError("GROQ_MAX_OUTPUT_TOKENS must be below GROQ_MAX_REQUEST_TOKENS.")
+    return s

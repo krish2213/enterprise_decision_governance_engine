@@ -105,7 +105,12 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - **Vercel:** behaviour of the `/api/*` external rewrite while Render is waking (the UI retries either way); Hobby terms for a personal portfolio demo.
 - **Zoho (India, Free edition):** scopes needed for `Leads/upsert` versus insert; whether Free edition allows the `EDGE_*` custom fields; the `api_domain` and `accounts-server` values returned for an India account. Checked on the first real push.
 - **LangGraph + CrewAI — DONE with fakes (Phase C):** the whole crew runs in one `analyse` node; checkpointed approval interrupt tested on SQLite (locally) and Postgres (CI). Still open: the first live run through the graph (Phase E1).
-- **Groq (Phase E3):** free-tier limits (reported: 10 RPM, 100 RPD, 8,000 TPM, 200,000 TPD) and terms for a public site; confirm in the Groq console before first use. Package or plain HTTP decided then (rule 3).
+- **Groq (Phase E3):** limits confirmed by the owner in the Groq console on 2026-12-25 (free plan, `openai/gpt-oss-120b`: 10 RPM, 100 RPD, 8,000 TPM, 200,000 TPD); plain HTTP through `requests`, no new package. Still open: Groq's terms for a public site. Request details: B17.
 - **Gemini free-tier terms for EU, UK and Swiss users:** an outside review says the terms may require a paid plan to serve users there. Unverified; owner to read Google's Gemini API terms. Until then the demo audience is outside those regions or the risk is accepted by the owner.
 - **Zoho `EDGE_Check_Status`:** new single-line custom field (decision 0012), alongside the existing `EDGE_*` fields; same Free-edition question.
 - **Package pins:** backend done (`langgraph 1.3.5`, checkpointers sqlite 3.2.0 / postgres 3.3.0, `psycopg[binary] 3.3.10`, `waitress 3.0.2`). Frontend packages are pinned in Phase F.
+
+## B17 — Groq request details to confirm on the first live cross-check (added 2026-12-25)
+- Written from memory of Groq's OpenAI-compatible API, not checked online: the endpoint `https://api.groq.com/openai/v1/chat/completions`, `max_completion_tokens` covering reasoning tokens for `openai/gpt-oss-120b`, the `reasoning_effort` parameter (`low`), and `usage.total_tokens` in the response.
+- Check in the first live run: `cross-check:` reads "Cross-checked" in `remote_run`, and the usage shows `groq` requests and `groq_tokens`. If a batch comes back empty with finish reason `length`, raise `GROQ_MAX_OUTPUT_TOKENS` (keeping it below `GROQ_MAX_REQUEST_TOKENS`) or lower the reasoning effort.
+- Groq's terms for a public site: still open (B16).

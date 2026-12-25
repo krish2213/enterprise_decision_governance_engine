@@ -9,12 +9,16 @@ from dotenv import load_dotenv
 from mcp import StdioServerParameters
 
 from config import (
+    ConfigError,
     check_required,
     gemini_api_key,
     gemini_model,
+    groq_settings,
     review_debate_enabled,
 )
+from edge.crosscheck import CHECKED, NOT_CHECKED, cross_check
 from edge.db import database_url
+from edge.groq import GroqAsk, VerdictCache
 from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
 from edge.mcp_tools import McpToolServer
 from edge.needs import build_need_matrix, counts_text, evidence_summary, make_need_retry
@@ -213,7 +217,10 @@ def _build_pipeline_output(
             f"{counts.get('none', 0)} none, {counts.get('unknown', 0)} unknown",
             "type": "info",
         },
-        {"label": "Not cross-checked", "type": "warning"},
+        {
+            "label": state.get("check_status") or NOT_CHECKED,
+            "type": "success" if state.get("check_status") == CHECKED else "warning",
+        },
         {"label": "Awaiting approval", "type": "warning"},
         {
             "label": "Outreach Drafted" if outreach_saved else "Outreach Skipped",
@@ -237,8 +244,9 @@ def _build_pipeline_output(
             "summary": state.get("review_summary"),
             "disputed": outcome.get("disputed", []),
         },
-        # E3 adds the Groq cross-check; until then every run says so (never "passed").
-        "check_status": "Not cross-checked",
+        # The Groq cross-check's status; never "passed" when it did not run (decision 0012).
+        "check_status": state.get("check_status") or NOT_CHECKED,
+        "check_reason": state.get("check_reason"),
         "approver_note": state.get("approver_note"),
         "lead": {"name": org_name, "outcome": name, "crm_lead_id": None},
         "report_summary": {
@@ -401,6 +409,37 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             failed_stages={e["stage"] for e in repo.list_errors(run_id)},
             disputed=disputed,
         )
+
+    def _cross_check(matrix: dict, result_review: dict) -> dict:
+        settings, unavailable = None, None
+        try:
+            settings = groq_settings()
+        except ConfigError as e:
+            unavailable = f"Groq settings are invalid: {e}"
+        if settings is None and unavailable is None:
+            unavailable = "GROQ_API_KEY or GROQ_MODEL is not set."
+        ask = GroqAsk(settings, repo, run_id) if settings else None
+        try:
+            return cross_check(
+                matrix,
+                _state["outcome"],
+                result_review,
+                repo.list_sources(run_id),
+                model=settings.model if settings else None,
+                ask=ask,
+                prompt_tokens=ask.prompt_tokens if ask else 0,
+                cache=VerdictCache(repo),
+                unavailable=unavailable,
+            ).model_dump()
+        except Exception as ex:  # a bug here must still read as not cross-checked
+            log_error("cross_check", "pipeline", ex, _err_ctx)
+            return {
+                "check_status": NOT_CHECKED,
+                "reason": f"The cross-check raised an error: {type(ex).__name__}.",
+                "rejected_items": [],
+                "dropped_challenges": [],
+                "disputed": list(result_review.get("disputed") or []),
+            }
 
     def _store_outcome(result: dict) -> None:
         repo.save_artifact(run_id, "outcome", result)
@@ -963,6 +1002,25 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             _emit("auditor", "review", result_review["summary"], "milestone")
             _log_stage("Review — Complete")
 
+            # ── Cross-check (code step, Groq): a second model judges each quoted claim
+            # without seeing the outcome. Rejected claims become disputed; rejected review
+            # challenges stop disputing their item. Never fails the run: if it cannot run,
+            # the outcome stands and reads "Not cross-checked" (decision 0012).
+            _log_stage("Cross-check — Started")
+            result_cc = _cross_check(matrix, result_review)
+            repo.save_artifact(run_id, "cross_check", result_cc)
+            _state["check_status"] = result_cc["check_status"]
+            _state["check_reason"] = result_cc["reason"]
+            if set(result_cc["disputed"]) != set(_state["outcome"].get("disputed") or []):
+                _store_outcome(_decide(matrix, set(result_cc["disputed"])))
+            _emit(
+                "auditor",
+                "cross_check",
+                f"{result_cc['check_status']}: {result_cc['reason']}",
+                "milestone" if result_cc["check_status"] == CHECKED else "warning",
+            )
+            _log_stage("Cross-check — Complete")
+
             # ── Stage 2 — the Auditor's approver note and the Reporter's short report.
             # Both explain the code-decided outcome; neither can change it.
             _current_stage = "stage2_running"
@@ -982,7 +1040,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                             f"{c['item']} ({c['role']}): {c['reason']}"
                             for c in result_review.get("accepted") or []
                         ],
-                        "cross_check": "Not cross-checked",
+                        "cross_check": _state["check_status"],
+                        "rejected_by_cross_check": result_cc["rejected_items"],
                     },
                     ensure_ascii=False,
                     indent=1,
@@ -1059,7 +1118,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "rule": outcome["rule"],
                 "rule_text": outcome["rule_text"],
                 "need_counts": outcome["counts"],
-                "check_status": "Not cross-checked",
+                "check_status": _state["check_status"],
                 "approver_note": note,
                 "rubric_version": outcome["rubric_version"],
             }

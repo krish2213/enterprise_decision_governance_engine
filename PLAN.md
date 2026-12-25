@@ -126,11 +126,13 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
 - [x] `docs/api-changes.md` updated.
 
 ### Phase E3 — Cross-check and decision aids (`decision-aids`)
-- [ ] **Groq cross-check.**
-  - Before the first use: the owner confirms the free-tier limits and terms in the Groq console (B16). Use the HTTP API through an already-installed client if possible; otherwise ask for the package (rule 3).
-  - `GROQ_API_KEY`, `GROQ_MODEL` and the limits live in configuration. Calls are counted, capped and cached.
-  - One or two batched calls per run. A rejection marks the item disputed.
-  - A simulated outage leaves the outcome unchanged and visibly "Not cross-checked".
+- [x] **Groq cross-check** (2026-12-25; tests with fakes, not yet run live).
+  - Owner, 2026-12-25: model `openai/gpt-oss-120b`, free plan, 10 requests a minute, 100 a day, 8,000 tokens a minute, 200,000 a day (Groq console); `GROQ_API_KEY` set in Render. Groq's terms for a public site are still open (B16).
+  - `edge/crosscheck.py` (`cross_check`, pure) and `edge/groq.py` (the HTTP client, through `requests`; no new package). Code step after the review, before the approver note.
+  - Claims: each need (its quote states it), each Direct or Partial match (need and service quotes), the headcount behind the size check, a proven regulation or distress finding, each timing signal in the window, and each accepted review challenge. Each claim's quote is shown with one sentence either side. Groq never sees the outcome, the rule or Gemini's confidence.
+  - A rejected claim disputes its item; a rejected challenge stops disputing its item; the outcome is decided again.
+  - Requests are packed so the prompt plus 1,500 tokens for reply and reasoning stay under 5,000 tokens, and spaced to the per-minute limits; daily limits read the usage counts. Verdicts are cached by claim, evidence and model.
+  - Status: "Cross-checked" (every claim judged), "Partly cross-checked" or "Not cross-checked" (no key, Groq down or over its limits, unreadable reply), with the reason. The run never fails over it.
 - [ ] **What could change the outcome.** Code re-runs the rules with each unknown or disputed item resolved both ways, and lists the outcomes that would change.
 - [ ] **First-call questions.** The Outreach Strategist turns open gaps into questions.
 - [ ] **Override.** The approver may change the outcome with a required reason, through `approve`. It is stored beside the original, recorded in the audit log, and the final outcome is pushed to Zoho.
