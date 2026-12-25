@@ -26,6 +26,13 @@ def make_source_id(kind: str, text: str) -> str:
     return f"{kind}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]}"
 
 
+def document_block(kind: str, texts: list[str], run_id: str, repo) -> str:
+    """Documents read by code for an agent's task: each text once, stored as a run source
+    and shown as delimited, numbered sentences. Empty when there is no document."""
+    unique = list(dict.fromkeys(str(t).replace("\n", " ") for t in texts or []))
+    return "\n\n".join(s["content"] for s in register_sources(kind, unique, run_id, repo))
+
+
 def register_sources(
     kind: str, texts: list[str], run_id: str | None = None, repo=None
 ) -> list[dict]:

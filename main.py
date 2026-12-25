@@ -23,6 +23,7 @@ from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
 from edge.review import review
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
+from edge.sources import document_block
 from edge.tool_env import tool_server_env
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
@@ -40,6 +41,12 @@ from model_schemas import (
     ExecutiveReport,
     NeedMatchResult,
     OutreachReport,
+)
+from rag.doc_retriever import (
+    CLIENT_QUERY,
+    PRINCIPAL_QUERY,
+    retrieve_client_context,
+    retrieve_context,
 )
 
 try:
@@ -343,8 +350,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         repo.save_artifact(run_id, "company_context", _contexts["company"])
         _emit(
             "company_analyst",
-            "retrieve_principal_company_context",
-            "CompanyContext built — fields, typed profile and cited claims",
+            "company_context",
+            "CompanyContext built — fields, services and limits with cited sentences",
             "milestone",
         )
         _log_stage("Company Context Extraction — Complete")
@@ -367,7 +374,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         repo.save_artifact(run_id, "client_context", _contexts["client"])
         _emit(
             "client_synthesizer",
-            "retrieve_target_client_internal_docs",
+            "client_context",
             "ClientContext synthesised — internal signals + web profile + risk data merged",
             "milestone",
         )
@@ -463,6 +470,31 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         with McpToolServer(server_params, connect_timeout=120) as mcp_tools:
             tool_limit = tool_timeout_seconds()
             tools = limit_tool_time(mcp_tools, tool_limit, _on_tool_timeout)
+            # The principal's and the client's documents are read by code and put in the
+            # tasks, so they never depend on a model calling a tool (live run 6c121557: the
+            # Synthesizer never read the uploaded client document).
+            try:
+                principal_docs = document_block(
+                    "principal_doc", retrieve_context(PRINCIPAL_QUERY, repo=repo), run_id, repo
+                )
+                client_docs = document_block(
+                    "client_doc",
+                    retrieve_client_context(CLIENT_QUERY, run_id=run_id, repo=repo),
+                    run_id,
+                    repo,
+                )
+            except Exception as ex:
+                log_error("documents", "pipeline", ex, _err_ctx)
+                raise StageCriticalError(
+                    f"The documents could not be read: {type(ex).__name__}."
+                ) from ex
+            _emit(
+                "company_analyst",
+                "documents",
+                f"Documents read by code: principal {'yes' if principal_docs else 'none indexed'}, "
+                f"client {'yes' if client_docs else 'none uploaded'}",
+                "milestone",
+            )
             company_agent = Agent(
                 role="Principal Company Analyst",
                 goal=(
@@ -493,7 +525,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     + "\n\n"
                     + UNTRUSTED_NOTICE
                 ),
-                tools=tools,
+                tools=[],
                 verbose=True,
                 allow_delegation=False,
                 step_callback=sc,
@@ -548,7 +580,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "web-sourced profile data, and live news signals — and your job is to synthesise "
                     "them into a single definitive picture of the target client.\n\n"
                     "Signal priority rules you always follow:\n"
-                    "1. Internal document signals (from retrieve_target_client_internal_docs) are "
+                    "1. Internal document signals (the client documents in your task) are "
                     "ground truth — they represent first-party evidence about the client's actual "
                     "stated priorities, not inferred ones. If internal docs say X, that overrides "
                     "what the website says.\n"
@@ -569,7 +601,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "backticks, no prose." + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 llm=llm(budget),
-                tools=tools,
+                tools=[],
                 verbose=True,
                 allow_delegation=False,
                 step_callback=sc,
@@ -734,7 +766,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 description=(
                     "Retrieve the principal company's intelligence profile and map it to the "
                     "CompanyContext schema.\n\n"
-                    "STEP 1 — Call 'retrieve_principal_company_context' exactly once.\n\n"
+                    "STEP 1 — Read the principal's documents below (read by code; call no tool):\n"
+                    f"{principal_docs or 'No principal document is indexed.'}\n\n"
                     "STEP 2 — Map the retrieved content to each field with precision:\n"
                     "  principal_problem_domain     : The specific enterprise pain this company "
                     "addresses. Be narrow and specific: name the concrete problem, not a broad "
@@ -801,7 +834,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     f"Synthesise all available signals into a definitive ClientContext for {org_name}.\n\n"
                     "You have three evidence sources:\n"
                     "A) Raw web + news data from the previous collector task (in context).\n"
-                    f"B) Internal documents — call 'retrieve_target_client_internal_docs' exactly once.\n\n"
+                    "B) Internal documents uploaded for this run (read by code; call no tool):\n"
+                    f"{client_docs or 'No client document was uploaded for this run.'}\n\n"
                     "SYNTHESIS RULES — apply in this exact priority order:\n"
                     "1. Internal document signals OVERRIDE all other sources where they conflict. "
                     "These represent what the client has explicitly stated or documented.\n"
@@ -866,12 +900,6 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             _log_stage("Pipeline Initialisation")
             _set_agent("company_analyst")
             _log_stage("Company Context Extraction — Started")
-            _emit(
-                "company_analyst",
-                "retrieve_principal_company_context",
-                "Connecting to MCP server — principal company intelligence retrieval pending",
-                "tool_start",
-            )
 
             budget.check("stage1")
             stage1 = Crew(

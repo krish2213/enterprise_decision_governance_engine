@@ -417,3 +417,61 @@ def test_synthesizer_is_asked_once_more_when_no_need_verifies(pipeline, repo, mo
     empty = SimpleNamespace(pydantic=None, raw="{}")
     assert t.guardrail(empty)[0] is False  # reads this run's stored sources
     assert t.guardrail(empty) == (True, empty)
+
+
+def _chunk(scope_text: str, name: str) -> dict:
+    return {
+        "chunk_id": f"{name}-0",
+        "filename": name,
+        "chunk_index": 0,
+        "text": scope_text,
+        "embedding": [1.0, 0.0],
+    }
+
+
+def test_documents_are_read_by_code_and_given_to_the_tasks(pipeline, repo, monkeypatch):
+    """Live run 6c121557: the Synthesizer never called the client-document tool, so the
+    upload never reached it. Code now reads both documents into the tasks."""
+    from rag.doc_loader import PRINCIPAL_SCOPE
+
+    run_id = repo.create_run("Acme")
+    repo.save_chunks(PRINCIPAL_SCOPE, [_chunk("We forecast demand. We are small.", "p.txt")])
+    repo.save_chunks(run_id, [_chunk("Our priority is cutting waste.", "c.txt")])
+    agents = []
+    monkeypatch.setattr(
+        pipeline, "Agent", lambda **kw: agents.append(FakeAgent(**kw)) or agents[-1]
+    )
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    kinds = {sid.split(":")[0] for sid in repo.list_sources(run_id)}
+    assert {"principal_doc", "client_doc"} <= kinds
+    [company] = [t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is CompanyContext]
+    [synth] = [t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is ClientContext]
+    assert "[1] We forecast demand." in company.description
+    assert "[1] (priority) Our priority is cutting waste." in synth.description
+    assert '<untrusted_data kind="client_doc"' in synth.description
+    by_role = {a.role: a for a in agents}
+    assert by_role["Principal Company Analyst"].tools == []
+    assert by_role["Client Context Synthesizer"].tools == []
+
+
+def test_no_upload_is_said_plainly_to_the_synthesizer(pipeline, repo, monkeypatch):
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    [synth] = [t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is ClientContext]
+    assert "No client document was uploaded for this run." in synth.description
+
+
+def test_unreadable_documents_fail_the_run(pipeline, repo, monkeypatch):
+    import error_handler
+
+    def broken(*a, **kw):
+        raise OSError("disk")
+
+    monkeypatch.setattr(error_handler, "_repository", lambda: repo)
+    monkeypatch.setattr(pipeline, "retrieve_client_context", broken)
+    run_id = repo.create_run("Acme")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    run = repo.get_run(run_id)
+    assert run["status"] == "failed"
+    assert "The documents could not be read: OSError" in run["error_message"]
+    assert FakeCrew.seen == []  # no agent ran
