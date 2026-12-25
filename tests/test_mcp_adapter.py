@@ -17,7 +17,6 @@ TOOLS = {
     "retrieve_target_client_internal_docs",
     "fetch_target_client_latest_news",
     "fetch_target_client_info",
-    "calculate_relevance_score",
 }
 
 

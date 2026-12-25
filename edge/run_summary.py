@@ -6,10 +6,10 @@ from __future__ import annotations
 # Advocate/Skeptic roles; anything else is reported as "other".
 STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
-        "context and scoring",
+        "context and matching",
         ("company_analyst", "client_collector", "client_synthesizer", "scorer"),
     ),
-    ("review", ("auditor", "advocate", "skeptic")),
+    ("review and approver note", ("advocate", "skeptic", "auditor")),
     ("report", ("reporter",)),
     ("outreach", ("outreach_strategist",)),
 )

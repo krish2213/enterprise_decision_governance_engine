@@ -131,8 +131,9 @@ class RunSource(Base):
 
 
 class RunProfile(Base):
-    """Typed profile (after validation) used by the rule-based dimensions of one run,
-    one row per side, so a past score can be reproduced and audited exactly."""
+    """Typed profile used by the rule-based dimensions of a rubric-v1 run (before decision
+    0012), one row per side. Written no more; the table is kept for those runs' records
+    (migrations are never destructive)."""
 
     __tablename__ = "run_profiles"
     __table_args__ = (UniqueConstraint("run_id", "side", name="uq_run_profile_side"),)

@@ -77,7 +77,7 @@ def gemini_embed_model() -> str:
 
 def review_debate_enabled() -> bool:
     """EDGE_REVIEW_DEBATE: on (default) runs the Advocate/Skeptic review; off skips it
-    (no LLM calls, no adjustment) for an ablation."""
+    (no LLM calls, nothing disputed) for an ablation."""
     value = os.getenv("EDGE_REVIEW_DEBATE", "on").strip().lower() or "on"
     if value not in ("on", "off"):
         raise ConfigError("EDGE_REVIEW_DEBATE must be 'on' or 'off'.")
@@ -117,15 +117,3 @@ def unsupported_regulations() -> list[str]:
     apply. Regulations quoted in the principal's documents win."""
     raw = os.getenv("EDGE_UNSUPPORTED_REGULATIONS", "")
     return [r.strip() for r in raw.split(",") if r.strip()]
-
-
-def review_max_change() -> float:
-    """EDGE_REVIEW_MAX_CHANGE: most the review may move one dimension score (0-1)."""
-    raw = os.getenv("EDGE_REVIEW_MAX_CHANGE", "0.10").strip() or "0.10"
-    try:
-        value = float(raw)
-    except ValueError:
-        value = -1.0
-    if not 0.0 <= value <= 1.0:
-        raise ConfigError("EDGE_REVIEW_MAX_CHANGE must be a number from 0 to 1.")
-    return value

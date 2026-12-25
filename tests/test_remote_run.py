@@ -391,3 +391,24 @@ def test_report_prints_the_need_matrix_with_dropped_reasons():
     assert "fact:          employees: 1,000 staff [web_x:b]" in text
     assert "min employees 100 (default)" in text
     assert "dropped service S2: wrong_side" in text
+
+
+def test_report_prints_the_outcome_rule_checks_and_gaps():
+    o = {
+        "outcome": "Monitor",
+        "rule": 5,
+        "rule_text": "No dated timing signal within the timing window.",
+        "reason": "No dated timing signal in the last 6 months.",
+        "deal_breakers": {
+            "size": {"status": "clear", "figure": 9000, "minimum": 100},
+            "distress": {"status": "clear"},
+        },
+        "gaps": [{"kind": "timing", "text": "Undated: Tender"}],
+    }
+    text = "\n".join(remote_run.report({"outcome": o}, 1.0))
+    assert (
+        "OUTCOME:       Monitor (rule 5: No dated timing signal within the timing window.)" in text
+    )
+    assert "check size: clear, figure 9000 vs minimum 100" in text
+    assert "check distress: clear" in text
+    assert "gap (timing): Undated: Tender" in text

@@ -2,10 +2,11 @@
 
     python scripts/export_run.py <run_id>
 
-Prints at most 150 lines: final score and status, each dimension (value, status,
-method), each claim (dimension, source_id, verified yes/no, quote cut to 120
-characters), review findings (accepted or rejected, with the reason), LLM calls per
-stage, and short errors. Never prints keys, tracebacks or long document text. It only
+Prints at most 150 lines: the outcome and the rule that fired (decision 0012), the
+deal-breaker checks and need counts, each cited item (kind, id, source_id, verified
+yes/no, quote cut to 120 characters), review challenges (accepted or rejected, with the
+reason), LLM calls per stage, and short errors. Runs made before decision 0012 print
+their score and dimensions instead, labelled "scored with rubric v1". Never prints keys, tracebacks or long document text. It only
 reads the database (no migrations, no writes) and makes no network calls.
 
 Exit code 0 = printed, 2 = run not found or bad arguments.
@@ -37,8 +38,138 @@ def build_summary(repo, run_id: str) -> dict | None:
     run = repo.get_run(run_id)
     if not run:
         return None
-    scoring = repo.get_artifact(run_id, "scoring") or {}
     review = repo.get_artifact(run_id, "review") or {}
+    outcome = repo.get_artifact(run_id, "outcome")
+    errors = repo.list_errors(run_id)
+    usage = repo.usage_summary(run_id)
+    gemini = usage.get("gemini", {})
+    tail = {
+        "llm_calls": {
+            "gemini_total": gemini.get("calls", 0),
+            "cache_hits": gemini.get("cache_hits", 0),
+            "per_stage": calls_per_stage(gemini.get("by_node", {})),
+        },
+        "other_usage": {
+            p: {"units": u.get("units", 0), "calls": u.get("calls", 0)}
+            for p, u in usage.items()
+            if p != "gemini"
+        },
+        "errors": [
+            {
+                "stage": e.get("stage"),
+                "agent": e.get("agent"),
+                "resolved": e.get("resolved"),
+                "message": _cut(public_message(e.get("error_message")), ERROR_CHARS),
+            }
+            for e in errors[-MAX_ERRORS:]
+        ],
+        "errors_total": len(errors),
+        "error_message": _cut(public_message(run["error_message"]), ERROR_CHARS)
+        if run.get("error_message")
+        else None,
+    }
+    if outcome is not None:
+        matrix = repo.get_artifact(run_id, "need_matrix") or {}
+        return (
+            {"run_id": run_id, "status": run.get("status")}
+            | _outcome_summary(run, outcome, matrix, review)
+            | tail
+        )
+    return (
+        {"run_id": run_id, "status": run.get("status"), "rubric": "scored with rubric v1"}
+        | (_v1_summary(run, repo.get_artifact(run_id, "scoring") or {}, review))
+        | tail
+    )
+
+
+def _quote(item: dict) -> str:
+    from edge.evidence import QUOTE_JOIN
+
+    return _cut(item.get("quote") or QUOTE_JOIN.join(item.get("quote_parts") or []), QUOTE_CHARS)
+
+
+def _outcome_summary(run: dict, outcome: dict, matrix: dict, review: dict) -> dict:
+    """Runs decided by the six ordered rules (decision 0012)."""
+    from edge.needs import evidence_summary
+
+    signals = (matrix.get("timing") or {}).get("signals") or []
+    cited = [
+        (kind, item)
+        for kind, key in (
+            ("service", "services"),
+            ("need", "needs"),
+            ("fact", "facts"),
+            ("limit", "limits"),
+        )
+        for item in matrix.get(key) or []
+    ] + [("timing", {**s, "id": f"timing:{i}"}) for i, s in enumerate(signals)]
+    claims = [
+        {
+            "kind": kind,
+            "id": item.get("id") or item.get("kind"),
+            "source_id": item.get("source_id"),
+            "verified": "yes",
+            **({"label": (item.get("match") or {}).get("label")} if kind == "need" else {}),
+            "quote": _quote(item),
+        }
+        for kind, item in cited
+    ] + [
+        {
+            "kind": d.get("item"),
+            "id": d.get("id"),
+            "source_id": d.get("source_id"),
+            "verified": "no",
+            "reason": d.get("reason"),
+        }
+        for d in matrix.get("dropped") or []
+    ]
+    evidence = evidence_summary(matrix)
+    findings = [
+        {
+            "role": c.get("role"),
+            "item": c.get("item"),
+            "result": "accepted",
+            "reason": _cut(c.get("reason"), QUOTE_CHARS),
+            "source_id": c.get("source_id"),
+            "quote": _quote(c),
+        }
+        for c in review.get("accepted") or []
+    ] + [
+        {
+            "role": r.get("role"),
+            "item": r.get("item"),
+            "result": "rejected",
+            "reason": _cut(r.get("reason"), QUOTE_CHARS),
+        }
+        for r in review.get("rejected") or []
+    ]
+    return {
+        "rubric": f"rubric v{outcome.get('rubric_version')}",
+        "final": {
+            "outcome": outcome.get("outcome"),
+            "rule": outcome.get("rule"),
+            "reason": _cut(outcome.get("reason"), QUOTE_CHARS),
+            "need_counts": outcome.get("counts"),
+            "deal_breakers": {
+                k: v.get("status") for k, v in (outcome.get("deal_breakers") or {}).items()
+            },
+            "timing_in_window": outcome.get("timing_in_window"),
+            "disputed": outcome.get("disputed") or [],
+            "review_status": run.get("review_status"),
+            "outcome_before_review": review.get("outcome_before"),
+            "check_status": "Not cross-checked",
+        },
+        "gaps": [_cut(g.get("text"), QUOTE_CHARS) for g in outcome.get("gaps") or []],
+        "claims": claims,
+        "citation_pass_rate": (
+            round(evidence["verified"] / evidence["total"], 3) if evidence["total"] else None
+        ),
+        "review_findings": findings,
+    }
+
+
+def _v1_summary(run: dict, scoring: dict, review: dict) -> dict:
+    """Runs scored before decision 0012 (rubric v1), kept readable as they were."""
     evidence = scoring.get("evidence") or {}
 
     dimensions = {
@@ -92,13 +223,7 @@ def build_summary(repo, run_id: str) -> dict | None:
         }
         for r in review.get("rejected") or []
     ]
-    errors = repo.list_errors(run_id)
-    usage = repo.usage_summary(run_id)
-    gemini = usage.get("gemini", {})
-
     return {
-        "run_id": run_id,
-        "status": run.get("status"),
         "final": {
             "classification": review.get("classification"),
             "reviewed_score": review.get("reviewed_score"),
@@ -113,29 +238,6 @@ def build_summary(repo, run_id: str) -> dict | None:
             round(evidence["verified"] / evidence["total"], 3) if evidence.get("total") else None
         ),
         "review_findings": findings,
-        "llm_calls": {
-            "gemini_total": gemini.get("calls", 0),
-            "cache_hits": gemini.get("cache_hits", 0),
-            "per_stage": calls_per_stage(gemini.get("by_node", {})),
-        },
-        "other_usage": {
-            p: {"units": u.get("units", 0), "calls": u.get("calls", 0)}
-            for p, u in usage.items()
-            if p != "gemini"
-        },
-        "errors": [
-            {
-                "stage": e.get("stage"),
-                "agent": e.get("agent"),
-                "resolved": e.get("resolved"),
-                "message": _cut(public_message(e.get("error_message")), ERROR_CHARS),
-            }
-            for e in errors[-MAX_ERRORS:]
-        ],
-        "errors_total": len(errors),
-        "error_message": _cut(public_message(run["error_message"]), ERROR_CHARS)
-        if run.get("error_message")
-        else None,
     }
 
 

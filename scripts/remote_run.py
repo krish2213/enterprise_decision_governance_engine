@@ -129,14 +129,15 @@ def report(run: dict, seconds: float) -> list[str]:
         p = usage[provider]
         out.append(f"{provider}:  {p.get('units', 0)} units in {p.get('calls', 0)} calls")
     review = run.get("review") or {}
-    if review:
+    if review.get("base_score") is not None:
         out.append(
             f"score:         base {review.get('base_score')} -> reviewed "
             f"{review.get('reviewed_score')} ({review.get('classification')})"
         )
     if review.get("review_status"):
         out.append(
-            f"review:        {review.get('review_status')}: {review.get('adjustment_reason') or ''}"
+            f"review:        {review.get('review_status')}: "
+            f"{review.get('summary') or review.get('adjustment_reason') or ''}"
         )
     out += _scoring_lines(run.get("scoring"))
     summary = (run.get("evidence") or {}).get("summary") or {}
@@ -146,6 +147,7 @@ def report(run: dict, seconds: float) -> list[str]:
             f"failed verification (of {summary.get('total')})"
         )
     out += _claim_lines(run.get("evidence") or {})
+    out += _outcome_lines(run.get("outcome"))
     out += _need_lines(run.get("need_matrix"))
     out += _step_lines(run.get("steps") or [])
     mem = run.get("resources") or {}
@@ -182,6 +184,22 @@ SHOWN_STEP_TOOLS = ("need_matrix", "need_retry")
 def _short(text, limit: int = 90) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _outcome_lines(o: dict | None) -> list[str]:
+    """The decision 0012 outcome: the rule that fired, each deal-breaker check, the gaps."""
+    if not o:
+        return []
+    out = [
+        f"OUTCOME:       {o.get('outcome')} (rule {o.get('rule')}: {o.get('rule_text')})",
+        f"  why:         {o.get('reason')}",
+    ]
+    for name, c in (o.get("deal_breakers") or {}).items():
+        extra = f", figure {c['figure']} vs minimum {c.get('minimum')}" if c.get("figure") else ""
+        out.append(f"  check {name}: {c.get('status')}{extra}")
+    for g in o.get("gaps") or []:
+        out.append(f"  gap ({g.get('kind')}): {_short(g.get('text'))}")
+    return out
 
 
 def _need_lines(m: dict | None) -> list[str]:

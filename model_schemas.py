@@ -1,10 +1,6 @@
-from typing import Any, Dict, Optional
-
 from pydantic import BaseModel, Field
 
-from edge.evidence import Claim
 from edge.needs import ClientFact, ClientNeed, NeedMatch, PrincipalLimit, Service, TimingSignal
-from edge.profiles import ClientProfile, PrincipalProfile
 
 
 class CompanyContext(BaseModel):
@@ -16,9 +12,6 @@ class CompanyContext(BaseModel):
     regulatory_exposure: str
     risk_tolerance_profile: str
     long_term_positioning: str
-    # Typed fields for rule-based dimensions, and the evidence behind them.
-    profile: PrincipalProfile = Field(default_factory=PrincipalProfile)
-    claims: list[Claim] = Field(default_factory=list)
     # Decision 0012: services the needs are matched to, and quoted deal-breaker settings.
     services: list[Service] = Field(default_factory=list)
     limits: list[PrincipalLimit] = Field(default_factory=list)
@@ -31,55 +24,36 @@ class ClientContext(BaseModel):
     target_regulatory_constraints: str
     target_risk_profile: str
     target_long_term_potential: str
-    profile: ClientProfile = Field(default_factory=ClientProfile)
-    claims: list[Claim] = Field(default_factory=list)
     # Decision 0012: cited needs, deal-breaker facts and dated timing signals.
     needs: list[ClientNeed] = Field(default_factory=list)
     facts: list[ClientFact] = Field(default_factory=list)
     timing_signals: list[TimingSignal] = Field(default_factory=list)
 
 
-class CompatibilityResult(BaseModel):
-    # score is None when no dimension had usable evidence.
-    score: Optional[float] = None
-    proceed: bool
-    reasoning_breakdown: Dict[str, Any]
-    decision_note: str
-    status: str = "scored"  # "scored" | "insufficient_evidence" | "failed"
-    coverage: Optional[float] = None
-    insufficient_dimensions: list[str] = Field(default_factory=list)
-    failed_dimensions: list[str] = Field(default_factory=list)
-    evidence: Optional[Dict[str, Any]] = None
-    # The Scorer's batched need-to-service labels (decision 0012); code verifies them.
+class NeedMatchResult(BaseModel):
+    """The Scorer's answer: every need labelled against the principal's services in one
+    batched call. Code verifies each label (edge.needs) and decides the outcome."""
+
     need_matches: list[NeedMatch] = Field(default_factory=list)
 
 
-class FinalCompatibilityReport(BaseModel):
+class ApproverNote(BaseModel):
+    """The Auditor's note for the human approver. It explains the code-decided outcome;
+    it never sets or changes it."""
+
+    note: str = Field(description="3 to 5 sentences: what the outcome rests on and its weak points")
+    verify_first: list[str] = Field(
+        default_factory=list, description="Up to 3 facts the approver should confirm first"
+    )
+
+
+class ExecutiveReport(BaseModel):
+    """The Reporter's short executive report. The outcome is attached by code."""
+
     principal_company_summary: str
     target_client_summary: str
-    # None when the run is insufficient_evidence (no score, no review).
-    initial_score: Optional[float] = None
-    reviewed_score: Optional[float] = None
-    reviewed_classification: str
-    reviewed_dimensions: list[str]
     suitability_statement: str
     positioning_note: str
-    reasoning_breakdown: Dict[str, Any]
-    final_verdict: str
-    confidence_level: str
-    confidence_reasoning: str
-    primary_reason: str
-
-
-class AgentResponse(BaseModel):
-    base_score: Optional[float] = None
-    reviewed_score: Optional[float] = None
-    # "proceed" | "do_not_proceed" | "insufficient_evidence" | "review_failed"
-    classification: str
-    adjustment_reason: str
-    reviewed_dimensions: list[str] = Field(default_factory=list)
-    review_status: str = "completed"  # completed | disabled | skipped | failed
-    review_error: Optional[str] = None
 
 
 class OutreachEmail(BaseModel):

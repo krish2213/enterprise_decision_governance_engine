@@ -152,10 +152,10 @@ def build_partial_report(org_name: str, cache: dict, error: Exception, stage: st
         "org_name": org_name,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "partial_data": {
-            "initial_score": cache.get("initial_score", None),
-            "reviewed_score": cache.get("reviewed_score", None),
-            "reviewed_classification": cache.get("reviewed_classification", None),
-            "reviewed_dimensions": cache.get("reviewed_dimensions", []),
+            # What was decided before the run stopped (decision 0012); None if nothing was.
+            "outcome": (cache.get("outcome") or {}).get("outcome"),
+            "rule": (cache.get("outcome") or {}).get("rule"),
+            "need_counts": (cache.get("outcome") or {}).get("counts"),
         },
         "message": (
             f"Pipeline terminated at '{stage}' due to API rate limit. "

@@ -1,6 +1,7 @@
 """scripts/smoke_live.py is run by hand only. These tests never start a run."""
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
@@ -97,23 +98,24 @@ def test_completed_runner_is_left_alone(smoke, repo):
 
 
 REVIEW = {
-    "base_score": 0.709,
-    "reviewed_score": 0.759,
-    "classification": "proceed",
     "review_status": "completed",
     "debate": "on",
+    "outcome_before": "Pursue",
+    "outcome_after": "Qualify Further",
     "accepted": [
         {
-            "role": "advocate",
-            "dimension": "target_priority_demands",
-            "direction": "increase",
-            "source_ids": ["client_doc:a", "principal_doc:b"],
+            "role": "skeptic",
+            "item": "N5",
+            "reason": "4,000 locations is fewer than the 5,000 required.",
+            "source_id": "principal_doc:b",
         }
     ],
-    "rejected": [
-        {"role": "skeptic", "dimension": "target_size_fit", "reason": "no_verified_citation"}
-    ],
-    "adjustments": [{"dimension": "target_priority_demands", "before": 0.4809, "after": 0.5809}],
+    "rejected": [{"role": "advocate", "item": "size", "reason": "not_challengeable"}],
+}
+OUTCOME = {
+    "outcome": "Qualify Further",
+    "rule": 4,
+    "reason": "No stated priority has a Direct match.",
 }
 USAGE = {
     "gemini": {
@@ -134,26 +136,23 @@ USAGE = {
 }
 
 
-def test_report_shows_scores_findings_and_calls_per_stage(smoke):
-    run = {"run_id": "r", "status": "completed", "current_stage": "complete"}
+def test_report_shows_outcome_challenges_and_calls_per_stage(smoke):
+    run = {"run_id": "r", "status": "awaiting_approval", "current_stage": "awaiting_approval"}
     evidence = {"total": 11, "verified": 11, "dropped": 0}
-    text = "\n".join(smoke.format_report(run, USAGE, evidence, REVIEW))
-    assert "final:             proceed, score 0.759" in text
-    assert "base 0.709 -> reviewed 0.759" in text
-    assert "1 finding(s) accepted, 1 rejected" in text
-    assert "+ advocate increase target_priority_demands: 0.48 -> 0.58" in text
-    assert "cites client_doc:a, principal_doc:b" in text
-    assert "- skeptic target_size_fit: rejected, no_verified_citation" in text
+    text = "\n".join(smoke.format_report(run, USAGE, evidence, REVIEW, OUTCOME))
+    assert "final:             Qualify Further (rule 4: No stated priority" in text
+    assert "1 challenge(s) accepted, 1 rejected; outcome Pursue -> Qualify Further" in text
+    assert "+ skeptic disputes N5 (cites principal_doc:b): 4,000 locations" in text
+    assert "- advocate size: rejected, not_challengeable" in text
     assert "citation pass rate 100%" in text
-    assert (
-        "context and scoring: 13" in text and "review: 4 (auditor 2, advocate 1, skeptic 1)" in text
-    )
-    assert "report: 1" in text and "outreach: 1" in text
+    assert not re.search(r"\bscore\b", text)
+    assert "context and matching: 13" in text
+    assert "review and approver note: 4 (advocate 1, skeptic 1, auditor 2)" in text
 
 
 def test_report_without_review_says_so(smoke):
     text = "\n".join(smoke.format_report({"run_id": "x", "status": "failed"}, {}, None, None))
-    assert "no review result recorded" in text and "score n/a" in text
+    assert "no review result recorded" in text and "final:             no outcome" in text
 
 
 def test_budget_lines_show_quota_day_reset_in_local_time_and_limits(smoke, repo):

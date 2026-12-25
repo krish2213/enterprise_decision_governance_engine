@@ -48,6 +48,7 @@ class Cited(BaseModel):
     quote_parts: list[str] = Field(
         default_factory=list, description="Filled by the system; leave empty"
     )
+    cited_as: str | None = Field(default=None, description="Filled by the system; leave empty")
 
 
 class Service(Cited):
@@ -91,6 +92,18 @@ def _raw_id(raw, key: str) -> str | None:
     return raw.get(key) if isinstance(raw, dict) else None
 
 
+def _resolve_kind(obj, sources: dict[str, str]):
+    """An item citing only a source kind ("web_company_size_and_scale", without the part
+    after the colon) is pointed at that kind's source when the run has exactly one; the
+    id as written is kept in `cited_as`. With none or several it stays unknown_source."""
+    if obj.source_id in sources or ":" in obj.source_id:
+        return obj
+    same_kind = [sid for sid in sources if sid.split(":", 1)[0] == obj.source_id]
+    if len(same_kind) != 1:
+        return obj
+    return obj.model_copy(update={"source_id": same_kind[0], "cited_as": obj.source_id})
+
+
 def _verify(model, raws, sources: dict[str, str], side: str, item: str, id_key: str):
     """(verified models, dropped entries). Ids must be unique; the first one wins."""
     verified, dropped, seen = [], [], set()
@@ -101,6 +114,7 @@ def _verify(model, raws, sources: dict[str, str], side: str, item: str, id_key: 
             dropped.append({"item": item, "id": _raw_id(raw, id_key), "reason": "invalid_item"})
             continue
         ident = getattr(obj, id_key)
+        obj = _resolve_kind(obj, sources)
         reason = None
         if obj.source_id not in sources:
             reason = "unknown_source"
@@ -316,8 +330,26 @@ def build_need_matrix(
             "in_window": sum(s["within_window"] for s in signals),
         },
         "facts": [f.model_dump() for f in facts],
+        "limits": [lim.model_dump() for lim in limits],
         "deal_breaker_settings": _settings(limits, min_employees, unsupported_regulations, dropped),
         "dropped": dropped,
+        "note": VERIFY_NOTE,
+    }
+
+
+def evidence_summary(m: dict) -> dict:
+    """How many cited items verified and how many failed (the citation pass rate the
+    README reports). Counts every item kind the agents cite."""
+    verified = sum(len(m.get(k) or []) for k in ("services", "needs", "facts", "limits")) + len(
+        (m.get("timing") or {}).get("signals") or []
+    )
+    dropped = len(m.get("dropped") or [])
+    total = verified + dropped
+    return {
+        "total": total,
+        "verified": verified,
+        "dropped": dropped,
+        "failure_rate": None if total == 0 else round(dropped / total, 4),
         "note": VERIFY_NOTE,
     }
 

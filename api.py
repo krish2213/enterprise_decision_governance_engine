@@ -425,6 +425,7 @@ def get_run(run_id):
     # Decision 0012 need matrix as stored: verified quotes only, never whole sources.
     # Interim shape (E2 step 4); step 7 settles the API fields with the outcome.
     payload["need_matrix"] = repo.get_artifact(run_id, "need_matrix")
+    payload["outcome"] = repo.get_artifact(run_id, "outcome")
     return jsonify(_viewer_payload(payload))
 
 

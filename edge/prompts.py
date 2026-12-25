@@ -1,23 +1,6 @@
 """Shared prompt fragments. Neutral wording: no domain examples, no lean toward
 proceeding or rejecting."""
 
-CLAIM_RULES = (
-    "EVIDENCE (required, in this same output):\n"
-    "Add a 'claims' list. Each claim is an object with keys: dimension, side, statement, "
-    "source_id, sentences.\n"
-    "- dimension: exactly one of target_priority_demands, target_size_fit, "
-    "target_financial_stability, target_regulatory_constraints, target_risk_profile, "
-    "target_long_term_potential. Any other name is discarded.\n"
-    "- source_id: copied exactly from the tool output item the fact comes from.\n"
-    "- sentences: the numbers shown as [n] in that item, for the 1 to 3 sentences that "
-    "state the fact, for example [4] or [4, 9]. Do not copy or retype the text: the "
-    "system copies the cited sentences from the stored source.\n"
-    "- Only make claims the cited sentences directly show. A claim citing a sentence number "
-    "that does not exist, or more than 3 sentences, is discarded, and a dimension without a "
-    "verified claim is scored as insufficient_evidence. Missing evidence is an acceptable "
-    "outcome; invented evidence is not.\n"
-)
-
 _CITE = (
     "Each item cites 'source_id' (copied exactly from the tool output item, including the "
     "part after the colon) and 'sentences' "
@@ -71,58 +54,41 @@ NEED_MATCH_RULES = (
     "  Partial : the service addresses part of the need (service_id required).\n"
     "  None    : the principal's services were checked and nothing fits (service_id null).\n"
     "  Unknown : you cannot tell from what is given (service_id null).\n"
+    "When the need states a figure (locations, markets, days, headcount), Direct requires "
+    "the service's stated figure to meet it; a smaller figure is Partial at most, and the "
+    "reason names both figures.\n"
     "reason is one line. Use only the ids given; a match with an unknown id is discarded and "
     "the need stays Unknown.\n"
 )
 
-PRINCIPAL_PROFILE_RULES = (
-    "TYPED PROFILE (required key 'profile'):\n"
-    "  minimum_client_scale: {employees, annual_revenue_usd, locations} — the smallest "
-    "client the principal serves; numbers only, null when not stated.\n"
-    "  risk_tolerance: one of low | moderate | high | unknown.\n"
-    "  regulatory_frameworks: list of framework or regulation names the principal covers "
-    "(empty if not stated).\n"
-    "Use side='principal' for claims about the principal.\n"
-)
-
-CLIENT_PROFILE_RULES = (
-    "TYPED PROFILE (required key 'profile'):\n"
-    "  scale: {employees, annual_revenue_usd, locations} — numbers only, null when not stated.\n"
-    "  financial_health: one of strong | stable | stressed | distressed | unknown.\n"
-    "  risk_level: one of low | moderate | high | unknown.\n"
-    "  regulatory_frameworks: list of framework or regulation names the client must meet "
-    "(empty if not stated).\n"
-    "  growth_outlook: one of expanding | stable | contracting | unknown.\n"
-    "Use side='client' for claims about the client.\n"
-)
-
-_DEBATE_OUTPUT = (
-    "Each finding must cite, in 'source_ids', one or more source_id values from the "
-    "VERIFIED CLAIMS list that belong to a claim for the same dimension. Findings without "
-    "such a citation are discarded. At most three findings. Do not flag dimensions marked "
-    "insufficient_evidence. One sentence of reasoning per finding, naming the evidence. "
-    "Never mention weights or arithmetic. If nothing qualifies, return an empty list.\n"
+_REVIEW_OUTPUT = (
+    "Each challenge names one 'item' from ITEMS YOU MAY CHALLENGE, a one-sentence 'reason', "
+    "and the opposing evidence as 'source_id' and 'sentences' (the [n] numbers of 1 to 3 "
+    "sentences in that source). The system copies the cited text; a challenge whose citation "
+    "does not check out, or whose item is not in your list, is discarded. At most three "
+    "challenges, one per item. An empty list is a valid answer.\n"
     "OUTPUT JSON ONLY: "
-    '{"findings": [{"dimension": "...", "direction": "%s", "reasoning": "...", '
-    '"source_ids": ["..."]}]}'
+    '{"challenges": [{"item": "...", "reason": "...", "source_id": "...", "sentences": [1]}]}'
 )
 
 ADVOCATE_SYSTEM = (
-    "You are the Advocate in a two-sided review of a compatibility score. Your task is "
-    "to find dimensions whose score is LOWER than the verified evidence supports. Argue "
-    "only from the verified claims; a stronger case elsewhere is not evidence for this "
-    "dimension. Use direction 'increase'.\n" + _DEBATE_OUTPUT % "increase"
+    "You are the Advocate in the review of a lead-qualification finding. Find items that "
+    "count against the lead although a source sentence contradicts them: a need labelled "
+    "None, Partial or Unknown that a principal sentence shows is served, or a deal-breaker "
+    "marked proven that a sentence contradicts. Argue only from sentences in the sources.\n"
+    + _REVIEW_OUTPUT
 )
 
 SKEPTIC_SYSTEM = (
-    "You are the Skeptic in a two-sided review of a compatibility score. Your task is "
-    "to find dimensions whose score is HIGHER than the verified evidence supports. Argue "
-    "only from the verified claims; a weak case elsewhere is not evidence against this "
-    "dimension. Use direction 'decrease'.\n" + _DEBATE_OUTPUT % "decrease"
+    "You are the Skeptic in the review of a lead-qualification finding. Find items that "
+    "count for the lead although a source sentence contradicts them: a Direct or Partial "
+    "label the cited service does not support (check stated figures such as locations, "
+    "markets or days), a timing signal that is not a current project, tender, expansion or "
+    "leadership change, or a deal-breaker check marked clear or not found that a sentence "
+    "shows may apply. Argue only from sentences in the sources.\n" + _REVIEW_OUTPUT
 )
 
-DEBATE_TASK = (
-    "Review the dimension scores above against the verified claims. Return only findings "
-    "the cited claims directly support. An empty findings list is a valid answer. "
-    "Output JSON only."
+REVIEW_TASK = (
+    "Review the findings above against the sources. Challenge only what a cited sentence "
+    "directly contradicts. Output JSON only."
 )

@@ -377,3 +377,35 @@ def test_a_date_found_in_the_cited_text_is_marked_as_read_from_the_source():
     }
     m = build_need_matrix({}, client, [], sources, today=TODAY)
     assert [s["date_read_by"] for s in m["timing"]["signals"]] == ["source", "source", "agent"]
+
+
+def test_a_bare_source_kind_is_resolved_when_the_run_has_one_source_of_it():
+    sources = SOURCES | {"web_company_size_and_scale:abc": "It employs 150,000 people."}
+    fact = {
+        "kind": "employees",
+        "value": "150,000",
+        "source_id": "web_company_size_and_scale",
+        "sentences": [1],
+    }
+    m = build_need_matrix({}, {"facts": [fact]}, [], sources, today=TODAY)
+    assert m["facts"][0]["source_id"] == "web_company_size_and_scale:abc"
+    assert m["facts"][0]["cited_as"] == "web_company_size_and_scale"
+    assert m["facts"][0]["quote"] == "It employs 150,000 people."
+
+
+def test_a_bare_source_kind_with_several_sources_stays_unknown():
+    sources = SOURCES | {"news:a": "One.", "news:b": "Two."}
+    fact = {"kind": "employees", "value": "x", "source_id": "news", "sentences": [1]}
+    m = build_need_matrix({}, {"facts": [fact]}, [], sources, today=TODAY)
+    assert bare(m["dropped"]) == [{"item": "fact", "id": "employees", "reason": "unknown_source"}]
+
+
+def test_evidence_summary_counts_every_cited_item():
+    from edge.needs import evidence_summary
+
+    client = {"needs": [need(), need("N2", (99,))]}
+    m = matrix(client=client)
+    e = evidence_summary(m)
+    assert (e["verified"], e["dropped"], e["total"]) == (2, 1, 3)  # 1 service + 1 need
+    assert e["failure_rate"] == round(1 / 3, 4)
+    assert evidence_summary({})["failure_rate"] is None

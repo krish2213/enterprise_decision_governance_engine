@@ -1,5 +1,5 @@
 """Prompt text checks: no demo-domain examples, no upward-leaning wording, and the
-evidence/typed-profile rules are present where contexts are produced."""
+citation rules are present where cited items are produced (decision 0012)."""
 
 import pathlib
 import re
@@ -31,26 +31,25 @@ def test_no_banned_phrases_in_prompts():
             assert not re.search(pattern, text, flags=re.I), f"{pattern!r} found in {name}"
 
 
-def test_context_tasks_request_claims_and_profiles():
+def test_context_tasks_request_cited_items():
     main = _text("main.py")
-    assert main.count("+ CLAIM_RULES") == 2
-    assert "+ PRINCIPAL_PROFILE_RULES" in main and "+ CLIENT_PROFILE_RULES" in main
+    assert "+ SERVICE_RULES" in main and "+ NEED_RULES" in main and "+ NEED_MATCH_RULES" in main
 
 
-def test_claim_rules_require_source_id_and_sentence_numbers():
-    from edge.prompts import CLAIM_RULES
+def test_citation_rules_require_source_id_and_sentence_numbers():
+    from edge.prompts import NEED_RULES, SERVICE_RULES
 
-    assert "source_id" in CLAIM_RULES and "sentences" in CLAIM_RULES
-    assert "Do not copy or retype the text" in CLAIM_RULES
-    assert "Any other name is discarded" in CLAIM_RULES
-    assert "insufficient_evidence" in CLAIM_RULES
+    for rules in (NEED_RULES, SERVICE_RULES):
+        assert "source_id" in rules and "sentences" in rules
+        assert "Do not copy the text" in rules
 
 
-def test_debate_roles_are_one_sided_each_and_require_verified_citations():
-    from edge.prompts import ADVOCATE_SYSTEM, DEBATE_TASK, SKEPTIC_SYSTEM
+def test_review_roles_challenge_from_cited_sentences():
+    from edge.prompts import ADVOCATE_SYSTEM, REVIEW_TASK, SKEPTIC_SYSTEM
 
-    assert "'increase'" in ADVOCATE_SYSTEM and "'decrease'" not in ADVOCATE_SYSTEM
-    assert "'decrease'" in SKEPTIC_SYSTEM and "'increase'" not in SKEPTIC_SYSTEM
+    assert "count against the lead" in ADVOCATE_SYSTEM
+    assert "count for the lead" in SKEPTIC_SYSTEM
     for text in (ADVOCATE_SYSTEM, SKEPTIC_SYSTEM):
-        assert "VERIFIED CLAIMS" in text and "source_ids" in text and "empty list" in text
-    assert "empty findings list is a valid answer" in DEBATE_TASK
+        assert "ITEMS YOU MAY CHALLENGE" in text and "sentences" in text
+        assert "empty list is a valid answer" in text
+    assert "Output JSON only" in REVIEW_TASK
