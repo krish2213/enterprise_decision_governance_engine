@@ -449,3 +449,30 @@ def test_cross_check_lines_show_every_failure_and_each_rejection():
     assert "  failure:     first try [timing:0]: cut off" in text
     assert "  failure:     retry [timing:0]: cut off" in text
     assert "  requests:    5 (retries included)" in text
+
+
+def test_show_prints_first_call_questions(capsys):
+    view = {
+        "run_id": "r9",
+        "org_name": "Acme Foods",
+        "status": "awaiting_approval",
+        "outcome": {"outcome": "Qualify Further", "rule": 4},
+    }
+    outreach = {
+        "first_call_questions": [
+            {"about": "Q1", "question": "Is a tender planned?", "open_item": "No timing"}
+        ],
+        "first_call_questions_dropped": 1,
+    }
+    http = FakeHttp([(200, view), (200, outreach)])
+    assert remote_run.show(http, "r9") == 0
+    assert http.sent[1]["path"] == "/api/outreach/Acme%20Foods"
+    out = capsys.readouterr().out
+    assert "first-call questions: 1 (dropped 1)" in out and "Q1: Is a tender planned?" in out
+
+
+def test_no_questions_fetched_without_outreach(capsys):
+    view = {"run_id": "r9", "status": "awaiting_approval", "outcome": {"outcome": "Monitor"}}
+    http = FakeHttp([(200, view)])
+    assert remote_run.show(http, "r9") == 0
+    assert len(http.sent) == 1
