@@ -48,7 +48,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 
 ## B8 — Gemini quota numbers and CrewAI call path
 - Gemini free-tier limits are per project and not published exactly. Default applied: `EDGE_LLM_DAILY_LIMIT=20` (lowest figure in CLAUDE.md). Owner: check the real limits for the chosen Flash-Lite model in AI Studio, set the env value, and record the date. Also confirm when the daily quota resets (resolved: see B11).
-- Calls per run: resolved on `scoring-hardening`. Complete run 2d376f15 (2026-12-21) used 19 Gemini calls (scorer 4 of them, before the scoring tool took only the run id). `EDGE_LLM_MIN_CALLS_PER_RUN` defaults to 25 = 19 plus a margin of 6. Measured on one run only; re-measure after the next complete run.
+- Calls per run: resolved on `scoring-hardening`. Complete run 2d376f15 (2026-12-21) used 19 Gemini calls (scorer 4 of them, before the scoring tool took only the run id). That set `EDGE_LLM_MIN_CALLS_PER_RUN` to 25 at the time. **Updated 2026-12-25:** after decision 0012 a complete run uses 11 calls (four live runs), so the default is now 16 (about 13 with outreach and a retry, plus 3).
 - The LLM wrapper replaces the `call` method on CrewAI's LLM instance. Checked 2026-12-21: AI Studio showed 18 requests per day for the project and EDGE recorded 18 (runs f9c82e3b and 640a0f19), so all agent calls were counted. AI Studio showed RPD 500 for gemini-3.5-flash-lite on this project; set `EDGE_LLM_DAILY_LIMIT` from that page.
 
 ## B9 — Gemini dependencies dropped from requirements (found 2026-12-11, fixed 2026-12-21)

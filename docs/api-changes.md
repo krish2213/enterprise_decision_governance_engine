@@ -1,7 +1,9 @@
 # API changes (backend v2 vs the current frontend)
 
-The frontend was not edited in this session. Existing calls keep working; the
-changes below are additive unless marked **changed**.
+A change log, oldest first: a later row supersedes an earlier one. Since decision
+0012 (rubric 2, then 3) new runs carry an outcome, not a score; the rows about score
+fields apply only to runs scored with rubric v1. Changes are additive unless marked
+**changed**.
 
 | Endpoint | Change |
 |---|---|

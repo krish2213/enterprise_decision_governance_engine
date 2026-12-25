@@ -29,7 +29,7 @@ CRM_MODES = ("off", "zoho")
 # always in the Description as well (decision 0012).
 FIELD_SCORE = "EDGE_Score"  # decimal 0..1; rubric-v1 runs only, empty for outcome runs
 FIELD_VERDICT = "EDGE_Verdict"  # single line: the outcome
-FIELD_CHECK_STATUS = "EDGE_Check_Status"  # Cross-checked | Not cross-checked | Disputed
+FIELD_CHECK_STATUS = "EDGE_Check_Status"  # Cross-checked | Partly cross-checked | Not cross-checked
 FIELD_RUN_ID = "EDGE_Run_ID"  # single line
 
 # India data centre only in this release. One place to change for another region.
@@ -100,7 +100,7 @@ def build_description(
         f"Why: {outcome.get('reason')}\n"
         f"Needs: {c.get('direct', 0)} direct, {c.get('partial', 0)} partial, "
         f"{c.get('none', 0)} none, {c.get('unknown', 0)} unknown\n"
-        f"Disputed by the review: {', '.join(disputed) if disputed else 'none'}\n"
+        f"Disputed (review or cross-check): {', '.join(disputed) if disputed else 'none'}\n"
         f"Check status: {check_status}\n\n"
         f"Suitability: {suitability or 'not available'}\n\n"
         f"Positioning: {positioning or 'not available'}"

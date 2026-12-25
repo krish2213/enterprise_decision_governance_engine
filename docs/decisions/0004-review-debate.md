@@ -1,5 +1,7 @@
 # 0004 — Review step: Advocate, Skeptic and a deterministic arbiter (Phase 5a)
 
+> **Superseded by [0012](0012-qualification-outcome.md) (2026-12-23, built 2026-12-24/25).** The weighted score, its dimensions and the bounded rescoring described here are removed; this note is kept as history. Runs made under it are labelled "scored with rubric v1".
+
 **Decision.**
 - The review is one function, `edge.review.review(company, client, score, verified_claims) -> ReviewResult`. Its only side effects are two LLM calls made through an injected `ask(role, system, user)`. With the same replies it always returns the same result.
 - **Advocate** (may only argue `increase`) and **Skeptic** (may only argue `decrease`) are LLM roles with fixed system prompts, one call each, on the same Gemini model and budget as the agents (`edge.llm_budget.budgeted_ask`): counted per node (`advocate`, `skeptic`) and per run, cached, retried with backoff, stopped when the daily budget is nearly spent. They are not CrewAI agents, so the 7 CrewAI roles are unchanged.
