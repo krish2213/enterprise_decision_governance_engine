@@ -13,25 +13,16 @@ from config import (
     gemini_api_key,
     gemini_model,
     review_debate_enabled,
-    review_max_change,
 )
 from edge.db import database_url
 from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
 from edge.mcp_tools import McpToolServer
-from edge.needs import build_need_matrix, counts_text, make_need_retry
-from edge.outcome import decide
-from edge.prompts import (
-    CLAIM_RULES,
-    CLIENT_PROFILE_RULES,
-    NEED_MATCH_RULES,
-    NEED_RULES,
-    PRINCIPAL_PROFILE_RULES,
-    SERVICE_RULES,
-)
+from edge.needs import build_need_matrix, counts_text, evidence_summary, make_need_retry
+from edge.outcome import PURSUE, QUALIFY, decide
+from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
-from edge.review_tool import CompatibilityDebateEngine
+from edge.review import review
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
-from edge.scoring import reconcile, score_contexts, typed_profiles
 from edge.tool_env import tool_server_env
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
@@ -43,11 +34,11 @@ from error_handler import (
     resolve_errors,
 )
 from model_schemas import (
-    AgentResponse,
+    ApproverNote,
     ClientContext,
     CompanyContext,
-    CompatibilityResult,
-    FinalCompatibilityReport,
+    ExecutiveReport,
+    NeedMatchResult,
     OutreachReport,
 )
 
@@ -87,8 +78,10 @@ _TOOL_LABELS = {
     "retrieve_target_client_internal_docs": "Client internal signals retrieval",
     "fetch_target_client_info": "Client profile acquisition — web intelligence",
     "fetch_target_client_latest_news": "Client signal scan — execution & risk channels",
-    "calculate_relevance_score": "Lead compatibility scoring — 6-dimension evaluation",
-    "CompatibilityDebateEngine": "Governance review — Advocate, Skeptic and arbiter",
+    "need_matrix": "Need matrix — every cited item verified",
+    "outcome": "Qualification outcome — six ordered rules",
+    "review": "Review — Advocate, Skeptic and arbiter",
+    "approver_note": "Approver note",
     "reasoning": "Agent reasoning cycle",
     "outreach_generation": "Personalised outreach sequence drafting",
 }
@@ -191,105 +184,64 @@ _now_utc = now_utc
 
 # Review outcomes that let the run continue. "failed" (or anything unknown) stops it.
 REVIEW_OK_STATUSES = ("completed", "disabled", "skipped")
+# Outreach is drafted only where talking to the client is the next step.
+OUTREACH_OUTCOMES = (PURSUE, QUALIFY)
 
 
 def _build_pipeline_output(
-    org_name: str, report, state: dict, outreach_result: dict = None
+    org_name: str, report: dict, state: dict, outreach_result: dict = None
 ) -> dict:
-    """The run's summary at the approval step. The CRM section says the push waits
-    for a human decision; edge/graph.py updates it after approve or reject."""
-    score = state["reviewed_score"]
-    classification = state["reviewed_classification"]
+    """The run's summary at the approval step. The outcome is decided by code (decision
+    0012); the CRM section says the push waits for a human decision, and edge/graph.py
+    updates it after approve or reject."""
+    outcome = state.get("outcome") or {}
+    name = outcome.get("outcome")
     outreach_saved = outreach_result is not None and bool(outreach_result)
-
-    if score is None or classification == "insufficient_evidence":
-        rating_label, next_action = (
-            "Insufficient evidence",
-            "Not enough evidence to rate this lead — gather more data before deciding",
-        )
-    elif score >= 0.6:
-        rating_label, next_action = (
-            "High",
-            "High priority lead — schedule follow-up within 48 hours",
-        )
-    elif score >= 0.3:
-        rating_label, next_action = (
-            "Medium",
-            "Medium priority lead — add to nurture pipeline for review",
-        )
-    else:
-        rating_label, next_action = (
-            "Low",
-            "Low priority lead — archive or monitor for future relevance",
-        )
-
+    counts = outcome.get("counts") or {}
     badges = [
+        {"label": name or "No outcome", "type": "outcome"},
+        {"label": f"Rule {outcome.get('rule')}", "type": "info"},
         {
-            "label": "Proceed" if classification == "proceed" else "Do Not Proceed",
-            "type": "success" if classification == "proceed" else "danger",
-        },
-        {
-            "label": f"Score: {score:.2f}" if score is not None else "Score: insufficient evidence",
+            "label": f"{counts.get('direct', 0)} direct, {counts.get('partial', 0)} partial, "
+            f"{counts.get('none', 0)} none, {counts.get('unknown', 0)} unknown",
             "type": "info",
         },
-        {
-            "label": f"Rating: {rating_label}",
-            "type": "success"
-            if rating_label == "High"
-            else "warning"
-            if rating_label == "Medium"
-            else "neutral",
-        },
+        {"label": "Not cross-checked", "type": "warning"},
         {"label": "Awaiting approval", "type": "warning"},
         {
             "label": "Outreach Drafted" if outreach_saved else "Outreach Skipped",
             "type": "success" if outreach_saved else "neutral",
         },
     ]
-    for dim in state.get("reviewed_dimensions", []):
-        badges.append({"label": dim.replace("_", " ").title(), "type": "reviewed_dimension"})
-
-    timeline = list(state.get("timeline", []))
-
+    if outcome.get("disputed"):
+        badges.append({"label": f"{len(outcome['disputed'])} disputed", "type": "warning"})
     return {
         "status": "success",
         "org_name": org_name,
         "generated_at": _now_utc(),
         "ui_message": "Lead evaluated. Approve or reject it before any CRM push.",
-        "classification": classification,
-        # Decision 0012 outcome, decided by code (edge/outcome.py). The weighted score
-        # below still runs until the review (E2 step 6) and the CRM (step 7) move to it.
-        "outcome": state.get("outcome"),
-        "lead": {
-            "name": org_name,
-            "score": score,
-            "rating": rating_label,
-            "classification": "Pre-Qualified" if classification == "proceed" else "Not Qualified",
-            "crm_lead_id": None,
+        "rubric_version": outcome.get("rubric_version"),
+        "outcome": outcome,
+        "initial_outcome": state.get("initial_outcome"),
+        "need_counts": counts,
+        "evidence": state.get("evidence"),
+        "review": {
+            "status": state.get("review_status"),
+            "summary": state.get("review_summary"),
+            "disputed": outcome.get("disputed", []),
         },
-        "scores": {
-            "initial_score": state["initial_score"],
-            "reviewed_score": score,
-            "delta": (
-                None
-                if score is None or state["initial_score"] is None
-                else round(score - state["initial_score"], 3)
-            ),
-            "reviewed_dimensions": state.get("reviewed_dimensions", []),
-            "reasoning_breakdown": state.get("reasoning_breakdown", {}),
-            # Written by the arbiter in Python (edge.review), not by an agent.
-            "adjustment_note": state.get("adjustment_reason", ""),
-            "scoring_status": state.get("scoring_status"),
-            "evidence": state.get("evidence"),
-            "scorer_override": state.get("scorer_override"),
-            "review_status": state.get("review_status"),
-            "review_debate": state.get("review_debate"),
-        },
+        # E3 adds the Groq cross-check; until then every run says so (never "passed").
+        "check_status": "Not cross-checked",
+        "approver_note": state.get("approver_note"),
+        "lead": {"name": org_name, "outcome": name, "crm_lead_id": None},
         "report_summary": {
-            "principal_company_summary": report.principal_company_summary,
-            "target_client_summary": report.target_client_summary,
-            "suitability_statement": report.suitability_statement,
-            "positioning_note": report.positioning_note,
+            k: (report or {}).get(k)
+            for k in (
+                "principal_company_summary",
+                "target_client_summary",
+                "suitability_statement",
+                "positioning_note",
+            )
         },
         "badges": badges,
         "crm": {
@@ -298,8 +250,8 @@ def _build_pipeline_output(
             "error": None,
             "ui_message": "Waiting for a human decision. The lead is pushed only after approval.",
         },
-        "timeline": timeline,
-        "next_action": next_action,
+        "timeline": list(state.get("timeline", [])),
+        "next_action": (outcome.get("rule_text") or "") + " A human approves or rejects next.",
         "files": {
             "report": f"report_{org_name}.json",
             "state": f"state_{org_name}.json",
@@ -310,18 +262,12 @@ def _build_pipeline_output(
             "toollog": f"toollog_{org_name}.jsonl",
             "outreach": f"outreach_{org_name}.json" if outreach_saved else None,
         },
-        "verdict": {
-            "final_verdict": report.final_verdict,
-            "confidence_level": report.confidence_level,
-            "confidence_reasoning": report.confidence_reasoning,
-            "primary_reason": report.primary_reason,
-        },
         "outreach": {
             "drafted": outreach_saved,
             "skipped": not outreach_saved,
             "skip_reason": None
             if outreach_saved
-            else "Lead classified as do_not_proceed — outreach not appropriate",
+            else f"Outcome is {name}: outreach is drafted only for {' or '.join(OUTREACH_OUTCOMES)}",
             "preview": {
                 "decision_makers": [
                     {
@@ -381,6 +327,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
     _contexts: dict = {}
 
     def _output_dict(output, stage: str) -> dict:
+        if output is None:  # the task produced nothing; the caller fails the stage
+            return {}
         try:
             if getattr(output, "pydantic", None):
                 return output.pydantic.model_dump(mode="json")
@@ -425,7 +373,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         )
         _log_stage("Client Context Synthesis — Complete")
         _set_agent("scorer")
-        _log_stage("Compatibility Scoring — Started")
+        _log_stage("Need Matching — Started")
 
     def _on_need_retry():
         _state["need_retry"] = True
@@ -436,30 +384,18 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             "warning",
         )
 
-    def _store_need_matrix(agent_data: dict):
-        # Code verifies every cited need, service, fact, limit and timing signal, and the
-        # Scorer's labels; the outcome rules (step 5) read this artifact, never agent text.
-        matrix = build_need_matrix(
-            _contexts.get("company", {}),
-            _contexts.get("client", {}),
-            agent_data.get("need_matches") or [],
-            repo.list_sources(run_id),
-        )
-        repo.save_artifact(run_id, "need_matrix", matrix)
-        _state["need_counts"] = matrix["counts"]
-        _emit("scorer", "need_matrix", f"Need matrix: {counts_text(matrix)}", "milestone")
-        _store_outcome(matrix)
-
-    def _store_outcome(matrix: dict, disputed: set[str] | None = None):
+    def _decide(matrix: dict, disputed: set[str] | None = None) -> dict:
         # The six ordered rules (decision 0012), from the verified matrix only. A check
         # is unknown only when its sources failed or were never collected, so the run's
         # collected source kinds and failed fetch stages are passed in.
-        result = decide(
+        return decide(
             matrix,
             source_kinds={sid.split(":", 1)[0] for sid in repo.list_sources(run_id)},
             failed_stages={e["stage"] for e in repo.list_errors(run_id)},
             disputed=disputed,
         )
+
+    def _store_outcome(result: dict) -> None:
         repo.save_artifact(run_id, "outcome", result)
         _state["outcome"] = result
         _emit(
@@ -470,101 +406,28 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             "milestone",
         )
 
-    def _store_profiles():
-        # The validated typed profiles the rules scored, so the score can be reproduced.
-        try:
-            principal, client = typed_profiles(_contexts.get("company"), _contexts.get("client"))
-        except Exception as ex:  # invalid profile: scoring failed too; keep the error visible
-            log_error("profile_store", "scorer", ex, _err_ctx)
-            return
-        repo.save_profiles(
-            run_id,
-            {
-                "principal": principal.model_dump(mode="json"),
-                "client": client.model_dump(mode="json"),
-            },
-        )
-
-    def _on_compatibility_done(output):
+    def _on_match_done(output):
         nonlocal _current_stage
-        _current_stage = "compatibility_done"
+        _current_stage = "matching_done"
         try:
-            agent_data = _output_dict(output, "scorer_output_parse")
-            # Python recompute from the stored contexts and sources; it always wins.
-            recomputed = score_contexts(
+            # Code verifies every cited need, service, fact, limit and timing signal and
+            # the Scorer's labels, then decides the outcome; agents never set it.
+            matrix = build_need_matrix(
                 _contexts.get("company", {}),
                 _contexts.get("client", {}),
+                _output_dict(output, "scorer_output_parse").get("need_matches") or [],
                 repo.list_sources(run_id),
             )
-            data, mismatch = reconcile(agent_data, recomputed)
-            _store_profiles()
-            _store_need_matrix(agent_data)
-            if mismatch:
-                _state["scorer_override"] = mismatch
-                logger.warning(
-                    "scorer output overridden by recompute: %s",
-                    mismatch,
-                    extra={"run_id": run_id, "event": "scorer_override"},
-                )
-                _emit(
-                    "scorer",
-                    "calculate_relevance_score",
-                    f"Scorer output overridden by Python recompute ({', '.join(mismatch['fields'])}): "
-                    f"agent={mismatch['agent_score']} recomputed={mismatch['recomputed_score']}",
-                    "override",
-                )
-            # The review starts from code-held inputs, never from what an agent passes.
-            review_tool.score = data
-            review_tool.company_context = _contexts.get("company", {})
-            review_tool.client_context = _contexts.get("client", {})
-            repo.save_artifact(run_id, "scoring", data)
-            ev = data.get("evidence") or {}
-            _state["evidence"] = {
-                k: ev.get(k) for k in ("total", "verified", "dropped", "failure_rate")
-            }
-            _state["initial_score"] = data.get("score")
-            _state["reasoning_breakdown"] = data.get("reasoning_breakdown", {})
-            _state["scoring_status"] = data.get("status", "scored")
-            score_txt = (
-                f"{_state['initial_score']:.3f}"
-                if _state["initial_score"] is not None
-                else "no score (insufficient evidence)"
-            )
-            _emit(
-                "scorer",
-                "calculate_relevance_score",
-                f"Compatibility score computed — {score_txt}; status: {_state['scoring_status']}",
-                "milestone",
-            )
-            _log_stage("Compatibility Scoring — Complete")
-            _set_agent("auditor")
-            _log_stage("Governance Audit — Started")
-        except Exception as ex:
-            log_error("compatibility_callback", "scorer", ex, _err_ctx)
-
-    def _on_audit_done(output):
-        nonlocal _current_stage
-        _current_stage = "audit_done"
-        try:
-            data = (
-                output.pydantic.model_dump()
-                if (hasattr(output, "pydantic") and output.pydantic)
-                else json.loads(getattr(output, "raw", str(output)))
-            )
-            # The authoritative review result is read from the tool after the crew
-            # finishes; this callback only records what the auditor agent returned.
-            _emit(
-                "auditor",
-                "CompatibilityDebateEngine",
-                f"Auditor returned: classification={data.get('classification')}, "
-                f"review_status={data.get('review_status', 'unknown')}",
-                "milestone",
-            )
-            _log_stage("Governance Audit — Complete")
-            _set_agent("reporter")
-            _log_stage("Report Generation — Started")
-        except Exception as ex:
-            log_error("audit_callback", "auditor", ex, _err_ctx)
+            repo.save_artifact(run_id, "need_matrix", matrix)
+            _state["need_matrix"] = matrix
+            _state["evidence"] = evidence_summary(matrix)
+            _emit("scorer", "need_matrix", f"Need matrix: {counts_text(matrix)}", "milestone")
+            result = _decide(matrix)
+            _state["initial_outcome"] = result
+            _store_outcome(result)
+            _log_stage("Need Matching — Complete")
+        except Exception as ex:  # the run fails after stage 1 (no outcome), never silently
+            log_error("need_matching", "scorer", ex, _err_ctx)
 
     def _on_outreach_done(output):
         nonlocal _current_stage
@@ -588,12 +451,11 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         server_params = StdioServerParameters(
             command=sys.executable, args=[os.path.join(BASE_DIR, "mcp_server.py")], env=mcp_env
         )
-        review_tool = CompatibilityDebateEngine()
-        review_tool.debate = review_debate_enabled()
-        review_tool.max_change = review_max_change()
-        if review_tool.debate:
-            # Advocate and Skeptic calls go through the same budget as the agents.
-            review_tool.ask = budgeted_ask(_gemini_llm(), budget)
+        # The review runs as a code step after stage 1 (decision 0012), not as an agent
+        # tool, so it never depends on a model choosing to call it (live run 819f9348).
+        # Advocate and Skeptic calls go through the same budget as the agents.
+        review_debate = review_debate_enabled()
+        review_ask = budgeted_ask(_gemini_llm(), budget) if review_debate else None
         print(
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
@@ -601,7 +463,6 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         with McpToolServer(server_params, connect_timeout=120) as mcp_tools:
             tool_limit = tool_timeout_seconds()
             tools = limit_tool_time(mcp_tools, tool_limit, _on_tool_timeout)
-            limit_tool_time([review_tool], tool_limit, _on_tool_timeout)
             company_agent = Agent(
                 role="Principal Company Analyst",
                 goal=(
@@ -703,10 +564,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "is plausible for the principal's minimum engagement thresholds. "
                     "'target_long_term_potential' should reflect strategic growth trajectory, "
                     "not just current size.\n\n"
-                    "Output exactly ONE valid JSON object with exactly these 6 keys. "
-                    "No duplicate structures, no extra keys, no backticks, no prose."
-                    + "\n\n"
-                    + UNTRUSTED_NOTICE
+                    "Output exactly ONE valid JSON object with the 6 text keys plus 'needs', "
+                    "'facts' and 'timing_signals'. No duplicate structures, no extra keys, no "
+                    "backticks, no prose." + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 llm=llm(budget),
                 tools=tools,
@@ -718,29 +578,19 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             compatibility_scorer = Agent(
                 role="Lead Scoring Model",
                 goal=(
-                    "Compute a rigorous, defensible compatibility score between the principal "
-                    "company and the target client, backed by per-dimension evidence."
+                    "Label every client need against the principal's services — Direct, "
+                    "Partial, None or Unknown — with a one-line reason, in one answer."
                 ),
                 backstory=(
-                    "You are a quantitative B2B lead qualification specialist. You operate as the "
-                    "scoring engine in this pipeline — your job is precision and reliability, not "
-                    "interpretation. The compatibility score you produce will directly determine "
-                    "whether this lead is pursued, nurtured, or archived.\n\n"
-                    "The calculate_relevance_score tool scores 6 dimensions: demand-to-service "
-                    "fit (embedding similarity), and size, financial stability, regulatory "
-                    "constraints, risk and long-term potential (rules over typed fields). It "
-                    "verifies the cited quotes; dimensions without verified evidence are "
-                    "insufficient_evidence. The pipeline recomputes the score independently and "
-                    "overrides any output that differs from the tool's.\n\n"
-                    "Your discipline: call the tool once, with only the run_id; it reads the "
-                    "stored contexts itself. The tool produces deterministic outputs — do not round, "
-                    "interpret, or editorialize the scores. Return the raw CompatibilityResult "
-                    "exactly as the tool produced it. A score ≥ 0.6 suggests proceed; below 0.6 "
-                    "suggests do not proceed — but the auditor will review this threshold. "
-                    "Do not call any other tool. Do not modify scores." + "\n\n" + UNTRUSTED_NOTICE
+                    "You are a B2B lead qualification specialist. You match what the client "
+                    "needs to what the principal actually offers, need by need, and you are "
+                    "strict about stated figures: a service that covers fewer locations, markets "
+                    "or days than a need states is not a Direct match. You do not score and you "
+                    "do not decide whether to pursue the lead: code verifies your labels and "
+                    "applies fixed rules. You use no tools." + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 llm=llm(budget),
-                tools=tools,
+                tools=[],
                 verbose=True,
                 allow_delegation=False,
                 step_callback=sc,
@@ -749,25 +599,20 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             auditor_agent = Agent(
                 role="Senior Compatibility Auditor",
                 goal=(
-                    "Review the compatibility score against the evidence and return the bounded, "
-                    "audited result produced by the review tool."
+                    "Write the note a human approver reads before deciding: what the outcome "
+                    "rests on, where it is weak, and what to confirm first."
                 ),
                 llm=llm(budget),
                 backstory=(
-                    "You are a senior B2B deal governance officer with deep experience in "
-                    "enterprise sales qualification. Your role exists because quantitative scoring "
-                    "models can misread evidence in either direction: a dimension can be scored "
-                    "too high or too low for what the cited evidence shows.\n\n"
-                    "You use the CompatibilityDebateEngine: an Advocate and a Skeptic argue, "
-                    "from verified claims only, whether any dimension is scored too low or too "
-                    "high, and a deterministic arbiter applies a bounded change per dimension. "
-                    "The tool reads the run's score, claims and contexts itself; call it once "
-                    "with no arguments.\n\n"
-                    "Return the tool output exactly as received — no markdown, no extra text, "
-                    "no reinterpretation. The pipeline takes the reviewed result from the tool "
-                    "itself, not from your answer." + "\n\n" + UNTRUSTED_NOTICE
+                    "You are a senior B2B deal governance officer. The outcome was decided by "
+                    "fixed rules over verified evidence and reviewed by an Advocate and a "
+                    "Skeptic; you never change it. Your note tells the approver, in plain "
+                    "language, which findings carry the outcome, which are disputed or missing, "
+                    "and which facts to confirm before approving. You use no tools."
+                    + "\n\n"
+                    + UNTRUSTED_NOTICE
                 ),
-                tools=[review_tool],
+                tools=[],
                 verbose=True,
                 allow_delegation=False,
                 step_callback=sc,
@@ -776,10 +621,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             reporting_agent = Agent(
                 role="Final Report Presenter",
                 goal=(
-                    "Produce a FinalCompatibilityReport that gives the sales team everything "
-                    "they need to make a well-evidenced decision on this lead — "
-                    "a clear verdict, an honest assessment of fit and misfit, and actionable "
-                    "intelligence for the conversation with the client."
+                    "Produce a short executive report that gives the sales team an honest "
+                    "assessment of fit and misfit, and actionable intelligence for the "
+                    "conversation with the client."
                 ),
                 llm=llm(budget),
                 backstory=(
@@ -787,18 +631,13 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "enterprise sales qualification reports. You know that a report is only as "
                     "good as its usefulness to the sales team reading it — and sales teams need "
                     "clarity, including clear statements of what is not known.\n\n"
-                    "Your report has two layers:\n"
-                    "1. FIXED NUMERIC LAYER — the scores, classification, and reasoning_breakdown "
-                    "are pre-verified and injected directly into your task prompt. You copy them "
-                    "exactly. You never recalculate, never round differently, never second-guess.\n"
-                    "2. NARRATIVE INTELLIGENCE LAYER — this is where your expertise shows. You "
-                    "write four narrative fields from the CompanyContext and ClientContext.\n\n"
-                    "ABSOLUTE RULE FOR NARRATIVE FIELDS: Never mention scores, percentages, "
-                    "decimal numbers, dimension weights, or arrow marks (→) in any narrative field. "
-                    "These four fields — principal_company_summary, target_client_summary, "
-                    "suitability_statement, positioning_note — are read by humans who expect "
-                    "professional business prose. Revenue figures, company size, headcount, and "
-                    "factual business metrics are fine. Internal scoring numbers are not.\n\n"
+                    "The outcome (Pursue, Qualify Further, Monitor, Do Not Pursue or "
+                    "Insufficient Evidence) is decided by code from verified evidence and "
+                    "attached to your report by code. You never restate it as a different "
+                    "outcome and never invent a score or rating.\n\n"
+                    "ABSOLUTE RULE: no scores, percentages of fit, ratings or arrow marks (→). "
+                    "Revenue figures, company size, headcount, and factual business metrics are "
+                    "fine.\n\n"
                     "Write the four narrative fields as follows:\n"
                     "   principal_company_summary: A precise commercial profile — what enterprise "
                     "pain does this company uniquely solve, who is its ideal client, what "
@@ -808,17 +647,14 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "compliance environment, their financial posture and scale.\n"
                     "   suitability_statement: The honest commercial assessment in plain language. "
                     "Where does genuine fit exist between the two companies? Where are the gaps? "
-                    "What would need to be true for a successful engagement? Name the dimensions "
-                    "by what they mean commercially — not by their scores.\n"
-                    "   positioning_note: Tactical intelligence for the sales team. If proceeding: "
-                    "how should the principal position its offer, and what objections should be "
-                    "pre-empted? If not proceeding: what conditions would make this worth revisiting?\n\n"
+                    "What would need to be true for a successful engagement?\n"
+                    "   positioning_note: Tactical intelligence for the sales team, fitting the "
+                    "outcome: how to position the offer and pre-empt objections, or what would "
+                    "make the lead worth revisiting.\n\n"
                     "Write as a senior analyst — precise, no filler, no internal scoring language. "
-                    "Where a dimension is insufficient_evidence, say what is not known. "
-                    "Output ONE valid Python dict with exactly "
-                    "the 12 required keys. No backticks. START WITH { END WITH }"
-                    + "\n\n"
-                    + UNTRUSTED_NOTICE
+                    "Where evidence is missing, say what is not known. "
+                    "Output ONE valid JSON object with exactly the 4 narrative keys. "
+                    "No backticks. START WITH { END WITH }" + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 verbose=True,
                 allow_delegation=False,
@@ -917,17 +753,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "regulated, or complex clients, or does it prefer stable low-risk partners?\n"
                     "  long_term_positioning        : The company's strategic direction — what "
                     "market position is it building toward over the next 3-5 years?\n\n"
-                    + PRINCIPAL_PROFILE_RULES
-                    + CLAIM_RULES
                     + SERVICE_RULES
                     + "RULES: Set missing text fields to 'not_available'. Never invent. "
-                    "Output ONLY a valid JSON object with the 8 text keys plus 'profile', "
-                    "'claims', 'services' and 'limits'. No backticks."
+                    "Output ONLY a valid JSON object with the 8 text keys plus 'services' and "
+                    "'limits'. No backticks."
                 ),
                 expected_output=(
                     "Valid JSON matching CompanyContext: 8 text fields (precise phrase or "
-                    "'not_available'), a typed 'profile', 'claims', 'services' and 'limits', "
-                    "each item citing source_id and sentence numbers."
+                    "'not_available'), 'services' and 'limits', each item citing source_id and "
+                    "sentence numbers."
                 ),
                 output_pydantic=CompanyContext,
                 agent=company_agent,
@@ -990,16 +824,14 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "an engagement? Include operational, financial, legal, and reputational signals.\n"
                     "  target_long_term_potential   : What does growth trajectory and strategic "
                     "direction suggest about long-term partnership value?\n\n"
-                    + CLIENT_PROFILE_RULES
-                    + CLAIM_RULES
                     + NEED_RULES
-                    + "Output EXACTLY ONE valid JSON object with these 6 keys plus 'profile', "
-                    "'claims', 'needs', 'facts' and 'timing_signals'. "
+                    + "Output EXACTLY ONE valid JSON object with these 6 keys plus 'needs', "
+                    "'facts' and 'timing_signals'. "
                     "No duplicate structures. No extra keys. No backticks. No prose."
                 ),
                 expected_output=(
-                    "A single valid JSON object matching ClientContext: 6 text fields, 'profile', "
-                    "'claims', 'needs', 'facts', 'timing_signals'. "
+                    "A single valid JSON object matching ClientContext: 6 text fields, 'needs', "
+                    "'facts', 'timing_signals'. "
                     "Each field populated with a precise intelligence phrase or 'not_available'."
                 ),
                 output_pydantic=ClientContext,
@@ -1013,68 +845,21 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
             task_compatibility = Task(
                 description=(
-                    "Compute the B2B compatibility score between the principal company and the "
-                    "target client.\n\n"
-                    f"STEP 1 — Call 'calculate_relevance_score' ONCE with run_id='{run_id}' and "
-                    "no other arguments. It reads this run's stored CompanyContext and "
-                    "ClientContext itself; do not pass them.\n"
-                    "STEP 2 — Return the raw tool output unchanged, plus the key "
-                    "'need_matches' described below.\n\n"
-                    "The tool scores 6 weighted dimensions (demand fit by embedding similarity; the "
-                    "rest by rules over typed fields; unverified evidence → insufficient_evidence):\n"
-                    "  target_priority_demands (weight 0.40) — highest weight: demand-service fit\n"
-                    "  target_size_fit         (weight 0.20) — operational scale alignment\n"
-                    "  target_financial_stability  (0.10) — financial health of the client\n"
-                    "  target_regulatory_constraints (0.10) — regulatory overlap\n"
-                    "  target_risk_profile     (weight 0.10) — risk posture compatibility\n"
-                    "  target_long_term_potential  (0.10) — strategic partnership value\n\n"
+                    "Label every client need against the principal's services, in one answer. "
+                    "Use the 'needs' list of the ClientContext and the 'services' list of the "
+                    "CompanyContext in your task context. Call no tool.\n\n"
                     + NEED_MATCH_RULES
-                    + "Output ONLY the raw tool result plus 'need_matches' — the tool result has 4 keys:\n"
-                    "  score              : float — overall weighted compatibility score (0–1)\n"
-                    "  proceed            : bool  — True if score ≥ 0.6\n"
-                    "  reasoning_breakdown: dict  — per-dimension value, weight, status, method\n"
-                    "  decision_note      : str   — brief rationale\n"
-                    "No extra text. No backticks. Do not call any other tool."
+                    + "Output ONLY a JSON object with the single key 'need_matches'. "
+                    "No backticks. No prose."
                 ),
                 expected_output=(
-                    "Valid Python dict matching CompatibilityResult schema, with need_matches: score (float), "
-                    "proceed (bool), reasoning_breakdown (dict with per-dimension scores), "
-                    "decision_note (str)."
+                    "A JSON object matching NeedMatchResult: 'need_matches', one object per need "
+                    "with need_id, service_id, label and reason."
                 ),
-                output_pydantic=CompatibilityResult,
+                output_pydantic=NeedMatchResult,
                 agent=compatibility_scorer,
                 context=[task_company, task_client_synthesize],
-                callback=_on_compatibility_done,
-            )
-
-            task_audit = Task(
-                description=(
-                    "Run the governance review of the compatibility score and return the "
-                    "tool's result.\n\n"
-                    "STEP 1 — Call 'CompatibilityDebateEngine' once, with no arguments. It "
-                    "reviews this run's recomputed score using its verified claims: the Advocate "
-                    "and the Skeptic propose findings, and a deterministic arbiter applies a "
-                    "bounded change.\n\n"
-                    "STEP 2 — Return the tool output EXACTLY as received as a dict with these keys:\n"
-                    "  base_score          : float — original score before review\n"
-                    "  reviewed_score      : float — adjusted score after governance review\n"
-                    "  classification      : str   — proceed, do_not_proceed, "
-                    "insufficient_evidence or review_failed\n"
-                    "  adjustment_reason   : str   — what changed and why, or why nothing did\n"
-                    "  reviewed_dimensions : list  — dimension keys that were changed\n"
-                    "  review_status       : str   — completed, disabled, skipped or failed\n"
-                    "  review_error        : str or null\n"
-                    "No markdown. No extra commentary. No backticks."
-                ),
-                expected_output=(
-                    "Valid JSON dict with the tool's fields: base_score, reviewed_score, "
-                    "classification, adjustment_reason, reviewed_dimensions, review_status, "
-                    "review_error."
-                ),
-                output_pydantic=AgentResponse,
-                agent=auditor_agent,
-                context=[task_compatibility],
-                callback=_on_audit_done,
+                callback=_on_match_done,
             )
 
             _current_stage = "stage1_running"
@@ -1095,14 +880,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     target_client_collector,
                     target_client_synthesizer,
                     compatibility_scorer,
-                    auditor_agent,
                 ],
                 tasks=[
                     task_company,
                     task_client_collect,
                     task_client_synthesize,
                     task_compatibility,
-                    task_audit,
                 ],
                 process=Process.sequential,
                 verbose=True,
@@ -1113,165 +896,153 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 raise StageCriticalError(f"{_state['tool_failure']} The run was stopped.")
             _current_stage = "stage1_complete"
 
-            if _state.get("scoring_status") in (None, "failed"):
-                raise StageCriticalError("Compatibility scoring failed or produced no result.")
-            review = review_tool.last_result
-            run_by = "auditor"
-            if review is None:
-                # The review is required, so it must not depend on the model choosing to
-                # call a tool (live run 819f9348: the Auditor answered without calling
-                # it). The pipeline runs the same review itself and records that it did.
-                run_by = "pipeline"
-                _emit(
-                    "auditor",
-                    "CompatibilityDebateEngine",
-                    "The Auditor did not call the review tool; the pipeline ran the review.",
-                    "warning",
-                )
-                review_tool._run()
-                review = review_tool.last_result
-            if review is None:
-                _state["review_status"] = "failed"
-                _state["review_error"] = "The review produced no result."
-            else:
-                review = {**review, "run_by": run_by}
-                _state["reviewed_score"] = review["reviewed_score"]
-                _state["reviewed_classification"] = review["classification"]
-                _state["reviewed_dimensions"] = review.get("reviewed_dimensions", [])
-                _state["adjustment_reason"] = review.get("adjustment_reason", "")
-                _state["review_status"] = review["review_status"]
-                _state["review_error"] = review.get("review_error")
-                _state["review_debate"] = review.get("debate")
-                # Full result (findings, rejections, adjustments) for the Review screen.
-                repo.save_artifact(run_id, "review", review)
+            if _state.get("outcome") is None:
+                raise StageCriticalError("Need matching failed or produced no outcome.")
+
+            # ── Review (code step): the Advocate and the Skeptic challenge the matrix;
+            # an item is disputed only with a verified opposing quote (decision 0012).
+            _set_agent("auditor")
+            _log_stage("Review — Started")
+            matrix = _state["need_matrix"]
+            try:
+                result_review = review(
+                    matrix,
+                    _state["outcome"],
+                    repo.list_sources(run_id),
+                    lambda disputed: _decide(matrix, disputed),
+                    ask=review_ask,
+                    debate=review_debate,
+                ).model_dump()
+            except Exception as ex:  # a bug in review() must still read as a failed review
+                log_error("review", "review", ex, _err_ctx)
+                result_review = {
+                    "review_status": "failed",
+                    "review_error": f"{type(ex).__name__}: the review raised an error.",
+                    "summary": "Review FAILED: the outcome was not reviewed.",
+                }
+            repo.save_artifact(run_id, "review", result_review)
+            _state["review_status"] = result_review["review_status"]
+            _state["review_error"] = result_review.get("review_error")
+            _state["review_summary"] = result_review.get("summary")
             ctx.flush()
             repo.update_run(run_id, review_status=_state["review_status"])
             if _state["review_status"] not in REVIEW_OK_STATUSES:
-                _emit(
-                    "auditor",
-                    "CompatibilityDebateEngine",
-                    f"Review FAILED — {_state['review_error']}",
-                    "error",
-                )
-                _log_stage("Governance Audit — FAILED")
+                _emit("auditor", "review", f"Review FAILED — {_state['review_error']}", "error")
+                _log_stage("Review — FAILED")
                 raise StageCriticalError(f"Review step failed: {_state['review_error']}")
-            _emit(
-                "auditor",
-                "CompatibilityDebateEngine",
-                f"Review {_state['review_status']} — reviewed score: {_state['reviewed_score']}, "
-                f"verdict: {_state['reviewed_classification']}",
-                "milestone",
-            )
+            if result_review.get("disputed"):
+                _store_outcome(_decide(matrix, set(result_review["disputed"])))
+            _emit("auditor", "review", result_review["summary"], "milestone")
+            _log_stage("Review — Complete")
 
-            # Stage 2 — reporter already set + "Report Generation — Started" already logged
-            # by _on_audit_done. Do NOT log it again here (avoids duplicate timeline entry).
+            # ── Stage 2 — the Auditor's approver note and the Reporter's short report.
+            # Both explain the code-decided outcome; neither can change it.
             _current_stage = "stage2_running"
-            _emit(
-                "reporter",
-                "reasoning",
-                "Injecting verified scores — generating FinalCompatibilityReport narrative",
-                "tool_start",
+            outcome = _state["outcome"]
+            findings = wrap(
+                json.dumps(
+                    {
+                        "outcome": outcome["outcome"],
+                        "rule": outcome["rule_text"],
+                        "why": outcome["reason"],
+                        "need_counts": outcome["counts"],
+                        "deal_breaker_checks": {
+                            k: v.get("status") for k, v in outcome["deal_breakers"].items()
+                        },
+                        "gaps": [g["text"] for g in outcome["gaps"]],
+                        "disputed": [
+                            f"{c['item']} ({c['role']}): {c['reason']}"
+                            for c in result_review.get("accepted") or []
+                        ],
+                        "cross_check": "Not cross-checked",
+                    },
+                    ensure_ascii=False,
+                    indent=1,
+                ),
+                "derived_findings",
             )
-
+            stage2_out: dict = {}
+            task_audit = Task(
+                description=(
+                    f"Write the approver note for {org_name}. The outcome below was decided "
+                    "by fixed rules over verified evidence; do not change, restate or "
+                    "second-guess it as a different outcome.\n\n"
+                    f"FINDINGS:\n{findings}\n\n"
+                    "note: 3 to 5 sentences in plain business language: what the outcome rests "
+                    "on, which findings are disputed or missing, and what that means for the "
+                    "decision.\n"
+                    "verify_first: up to 3 short facts the approver should confirm before "
+                    "approving, taken from the gaps and disputes.\n"
+                    "Output ONLY a JSON object with keys 'note' and 'verify_first'. No backticks."
+                ),
+                expected_output="A JSON object matching ApproverNote: note, verify_first.",
+                output_pydantic=ApproverNote,
+                agent=auditor_agent,
+                callback=lambda out: stage2_out.__setitem__("note", out),
+            )
             task_report = Task(
                 description=(
-                    f"Generate the final FinalCompatibilityReport for {org_name}.\n\n"
-                    "═══ PART 1 — FIXED NUMERIC VALUES (copy exactly, do not recalculate) ═══\n"
-                    f"  initial_score           = {_state['initial_score']}\n"
-                    f"  reviewed_score          = {_state['reviewed_score']}\n"
-                    f'  reviewed_classification = "{_state["reviewed_classification"]}"\n'
-                    f"  reviewed_dimensions     = {json.dumps(_state['reviewed_dimensions'])}\n"
-                    f"  reasoning_breakdown     = {json.dumps(_state.get('reasoning_breakdown', {}))}\n\n"
-                    "These values are pre-verified by the scoring and governance pipeline. "
-                    "Copy them character-for-character. Never round, never recalculate, never override.\n\n"
-                    "═══ PART 2 — NARRATIVE INTELLIGENCE FIELDS ═══\n"
-                    "Write these from the CompanyContext and ClientContext in your task context. "
-                    "Audience: a sales lead deciding whether to pursue this lead. "
-                    "Tone: senior analyst — precise, direct, no filler. State plainly what the "
-                    "evidence does not show.\n\n"
-                    "STRICT RULE: Do NOT include any scores, decimal numbers, percentages, "
-                    "dimension weights, or arrow marks (→) in any narrative field. "
-                    "Revenue figures, company size (e.g. '$2B annual revenue', '8,000 employees'), "
-                    "and factual business metrics are welcome. Internal pipeline scores are not.\n\n"
-                    "principal_company_summary (2-3 sentences):\n"
-                    "  Describe the principal company as a commercial actor. What enterprise pain "
-                    "does it uniquely solve? Who is its ideal client? What is its competitive "
-                    "differentiation — regulatory depth, integration capability, speed, scale? "
-                    "What size and type of organisation does it typically serve?\n\n"
-                    "target_client_summary (2-3 sentences):\n"
-                    "  Describe the target client as a prospective buyer. What is their current "
-                    "operational or strategic pressure that might create a need for the principal's "
-                    "services? What does their procurement and compliance environment look like? "
-                    "What is their financial posture and operational scale?\n\n"
-                    "suitability_statement (3-4 sentences):\n"
-                    "  The honest commercial assessment in plain business language. Where does "
-                    "genuine fit exist between the two companies? Where are the gaps? "
-                    "Describe the fit in terms of business reality — e.g. 'the client's immediate "
-                    "need for X maps directly to the principal's core capability in Y' or 'the "
-                    "client's procurement cycle is unlikely to accommodate the principal's typical "
-                    "engagement timeline'. Do not reference scores. Do not use arrows. "
-                    "A clear assessment with commercial evidence is more valuable than vague optimism.\n\n"
-                    "positioning_note (2-3 sentences):\n"
-                    "  Tactical intelligence for the sales team. If classification is 'proceed': "
-                    "how should the principal position its offer to this client's specific pain? "
-                    "What objections are likely and how should they be pre-empted? "
-                    "If 'do_not_proceed': what conditions — growth in size, a regulatory change, "
-                    "a new pain point emerging — would make this worth revisiting?\n\n"
-                    "═══ PART 3 — VERDICT FIELDS ═══\n"
-                    "final_verdict       : 'Proceed' if reviewed_classification == 'proceed', "
-                    "else 'Do Not Proceed'\n"
-                    "confidence_level    : High if |reviewed_score - 0.6| > 0.15, "
-                    "Medium if > 0.05, Low if ≤ 0.05 (i.e. borderline)\n"
-                    "confidence_reasoning: One sentence explaining WHY confidence is at that level "
-                    "— name the specific commercial factors that are strong or uncertain. "
-                    "No scores, no percentages, no decimal numbers.\n"
-                    "primary_reason      : One short business phrase naming the single most decisive "
-                    "commercial factor — e.g. 'Strong demand alignment with principal's core service' "
-                    "or 'Insufficient operational scale for minimum engagement threshold'. "
-                    "No scores, no numbers.\n\n"
-                    "Output ONE valid Python dict with exactly these 12 keys:\n"
-                    "principal_company_summary, target_client_summary, suitability_statement, "
-                    "positioning_note, initial_score, reviewed_score, reviewed_classification, "
-                    "reviewed_dimensions, reasoning_breakdown, final_verdict, "
-                    "confidence_level, confidence_reasoning, primary_reason\n"
-                    "No backticks. No prose outside the dict. START WITH { END WITH }"
+                    f"Write the short executive report for {org_name}.\n\n"
+                    f"FINDINGS (decided by code; the outcome is attached by code):\n{findings}\n\n"
+                    "Write four narrative fields from the CompanyContext and ClientContext in "
+                    "your task context, for a sales lead. Senior analyst tone: precise, direct, "
+                    "no filler; state plainly what the evidence does not show. No scores, "
+                    "ratings or arrow marks.\n"
+                    "principal_company_summary (2-3 sentences): the principal as a commercial "
+                    "actor — the pain it solves, its ideal client, its differentiation, its scale.\n"
+                    "target_client_summary (2-3 sentences): the client as a buyer — its current "
+                    "pressure, procurement and compliance environment, financial posture, scale.\n"
+                    "suitability_statement (3-4 sentences): where fit exists and where the gaps "
+                    "are, consistent with the outcome and the need counts above.\n"
+                    "positioning_note (2-3 sentences): for Pursue or Qualify Further, how to "
+                    "position the offer and pre-empt objections; otherwise, what would make the "
+                    "lead worth revisiting.\n"
+                    "Output ONE JSON object with exactly these 4 keys. No backticks. "
+                    "START WITH { END WITH }"
                 ),
-                expected_output=(
-                    "A single valid Python dict with exactly 12 keys matching FinalCompatibilityReport "
-                    "schema. Numeric fields copied exactly from injected values. Narrative fields "
-                    "written as senior B2B analyst intelligence — specific, evidence-backed, actionable."
-                ),
-                output_pydantic=FinalCompatibilityReport,
+                expected_output="A JSON object matching ExecutiveReport: the 4 narrative fields.",
+                output_pydantic=ExecutiveReport,
                 agent=reporting_agent,
                 context=[task_company, task_client_synthesize],
+                callback=lambda out: stage2_out.__setitem__("report", out),
             )
 
             budget.check("reporter")
+            _set_agent("auditor")
+            _log_stage("Approver Note and Report — Started")
             stage2 = Crew(
-                agents=[reporting_agent],
-                tasks=[task_report],
+                agents=[auditor_agent, reporting_agent],
+                tasks=[task_audit, task_report],
                 process=Process.sequential,
                 verbose=True,
             )
-            result = stage2.kickoff()
-
-            if result.pydantic and not result.pydantic.reasoning_breakdown:
-                result.pydantic.reasoning_breakdown = _state.get("reasoning_breakdown", {})
-
-            _emit(
-                "reporter",
-                "reasoning",
-                "FinalCompatibilityReport complete — narrative + verdict fields generated",
-                "milestone",
-            )
-            _log_stage("Report Generation — Complete")
+            stage2.kickoff()
+            note = _output_dict(stage2_out.get("note"), "approver_note_parse")
+            report_fields = _output_dict(stage2_out.get("report"), "report_parse")
+            if not note.get("note") or not all(
+                report_fields.get(k) for k in ExecutiveReport.model_fields
+            ):
+                raise StageCriticalError("The approver note or the report could not be read.")
+            _state["approver_note"] = note
+            _emit("auditor", "approver_note", note["note"], "milestone")
+            report = {
+                **report_fields,
+                "outcome": outcome["outcome"],
+                "rule": outcome["rule"],
+                "rule_text": outcome["rule_text"],
+                "need_counts": outcome["counts"],
+                "check_status": "Not cross-checked",
+                "approver_note": note,
+                "rubric_version": outcome["rubric_version"],
+            }
+            repo.save_artifact(run_id, "report", report)
+            _emit("reporter", "reasoning", "Executive report complete", "milestone")
+            _log_stage("Approver Note and Report — Complete")
             _current_stage = "stage2_complete"
 
-            repo.save_artifact(run_id, "report", result.pydantic.model_dump(mode="json"))
-
-            # ── Stage 3 — Outreach drafting (only for qualified leads) ────────
+            # ── Stage 3 — Outreach drafting (only for Pursue and Qualify Further) ──
             outreach_result_json = None
-            if _state["reviewed_classification"] == "proceed":
+            if outcome["outcome"] in OUTREACH_OUTCOMES:
                 _current_stage = "stage3_running"
                 _set_agent("outreach_strategist")
                 _log_stage("Outreach Drafting — Started")
@@ -1287,10 +1058,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         f"Draft a role-specific outreach sequence for {org_name}.\n\n"
                         "INTELLIGENCE INPUTS — use ALL four, never invent beyond them:\n"
                         f"  principal_company_name    : {principal_company_name}\n"
-                        f"  principal_company_summary : {wrap(result.pydantic.principal_company_summary, 'derived_report')}\n"
-                        f"  target_client_summary     : {wrap(result.pydantic.target_client_summary, 'derived_report')}\n"
-                        f"  suitability_statement     : {wrap(result.pydantic.suitability_statement, 'derived_report')}\n"
-                        f"  positioning_note          : {wrap(result.pydantic.positioning_note, 'derived_report')}\n\n"
+                        f"  principal_company_summary : {wrap(report['principal_company_summary'], 'derived_report')}\n"
+                        f"  target_client_summary     : {wrap(report['target_client_summary'], 'derived_report')}\n"
+                        f"  suitability_statement     : {wrap(report['suitability_statement'], 'derived_report')}\n"
+                        f"  positioning_note          : {wrap(report['positioning_note'], 'derived_report')}\n\n"
                         "STEP 1 — Identify exactly 2 decision-maker roles at this organisation.\n"
                         "Choose the roles most likely to feel the pain the principal solves.\n"
                         "Base your choice on the target_client_summary and suitability_statement.\n"
@@ -1392,11 +1163,11 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
             else:
                 # Lead did not qualify — log skip, no outreach drafted
-                _log_stage("Outreach Drafting — Skipped (lead did not qualify)")
+                _log_stage(f"Outreach Drafting — Skipped (outcome: {outcome['outcome']})")
                 _emit(
                     "outreach_strategist",
                     "outreach_generation",
-                    f"Outreach skipped — '{org_name}' classified as do_not_proceed",
+                    f"Outreach skipped — outcome for '{org_name}' is {outcome['outcome']}",
                     "milestone",
                 )
                 outreach_result_json = None
@@ -1414,9 +1185,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             if resolved:
                 logger.info("%d earlier errors in run %s marked recovered", resolved, run_id)
 
-            pipeline_output = _build_pipeline_output(
-                org_name, result.pydantic, _state, outreach_result_json
-            )
+            pipeline_output = _build_pipeline_output(org_name, report, _state, outreach_result_json)
             pipeline_output["run_id"] = run_id
             repo.save_artifact(run_id, "pipeline", pipeline_output)
 

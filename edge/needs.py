@@ -330,8 +330,26 @@ def build_need_matrix(
             "in_window": sum(s["within_window"] for s in signals),
         },
         "facts": [f.model_dump() for f in facts],
+        "limits": [lim.model_dump() for lim in limits],
         "deal_breaker_settings": _settings(limits, min_employees, unsupported_regulations, dropped),
         "dropped": dropped,
+        "note": VERIFY_NOTE,
+    }
+
+
+def evidence_summary(m: dict) -> dict:
+    """How many cited items verified and how many failed (the citation pass rate the
+    README reports). Counts every item kind the agents cite."""
+    verified = sum(len(m.get(k) or []) for k in ("services", "needs", "facts", "limits")) + len(
+        (m.get("timing") or {}).get("signals") or []
+    )
+    dropped = len(m.get("dropped") or [])
+    total = verified + dropped
+    return {
+        "total": total,
+        "verified": verified,
+        "dropped": dropped,
+        "failure_rate": None if total == 0 else round(dropped / total, 4),
         "note": VERIFY_NOTE,
     }
 

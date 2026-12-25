@@ -9,8 +9,8 @@ from edge import crm
 LEAD = crm.Lead(
     org_name="Acme",
     run_id="r" * 32,
-    score=0.55,
-    classification="do_not_proceed",
+    outcome="Do Not Pursue",
+    check_status="Not cross-checked",
     description="d",
 )
 ENV = {
@@ -163,14 +163,41 @@ def test_push_with_code_upserts_reads_approver_and_revokes(monkeypatch):
     assert http.calls[-1][1].endswith("/oauth/v2/token/revoke")
 
 
-def test_custom_fields_only_when_turned_on(monkeypatch):
+def _record(lead, monkeypatch):
     monkeypatch.setenv("ZOHO_CUSTOM_FIELDS", "on")
     http = FakeHttp()
-    crm.push_with_code(oauth(http), "CODE", LEAD)
-    rec = [c for c in http.calls if c[1].endswith("/Leads/upsert")][0][2]["json"]["data"][0]
-    assert rec[crm.FIELD_SCORE] == 0.55
-    assert rec[crm.FIELD_VERDICT] == "do_not_proceed"
+    crm.push_with_code(oauth(http), "CODE", lead)
+    return [c for c in http.calls if c[1].endswith("/Leads/upsert")][0][2]["json"]["data"][0]
+
+
+def test_custom_fields_carry_the_outcome_and_leave_the_score_empty(monkeypatch):
+    rec = _record(LEAD, monkeypatch)
+    assert rec[crm.FIELD_VERDICT] == "Do Not Pursue"
+    assert rec[crm.FIELD_CHECK_STATUS] == "Not cross-checked"
     assert rec[crm.FIELD_RUN_ID] == LEAD.run_id
+    assert crm.FIELD_SCORE not in rec  # decision 0012: no score for outcome runs
+    assert rec["Lead_Status"] == "Not Qualified"
+
+
+def test_a_rubric_v1_run_still_writes_its_score(monkeypatch):
+    v1 = crm.Lead("Acme", "r" * 32, "proceed", "Not cross-checked", "d", score=0.55)
+    rec = _record(v1, monkeypatch)
+    assert rec[crm.FIELD_SCORE] == 0.55 and rec[crm.FIELD_VERDICT] == "proceed"
+    assert rec["Lead_Status"] == "Pre-Qualified"
+
+
+@pytest.mark.parametrize(
+    "outcome, status",
+    [
+        ("Pursue", "Pre-Qualified"),
+        ("Qualify Further", "Not Contacted"),
+        ("Monitor", "Contact in Future"),
+        ("Do Not Pursue", "Not Qualified"),
+        ("Insufficient Evidence", "Not Contacted"),
+    ],
+)
+def test_each_outcome_maps_to_a_standard_lead_status(outcome, status):
+    assert crm.lead_status(outcome) == status
 
 
 def test_failed_upsert_is_a_failed_result_and_the_token_is_still_revoked():
@@ -187,10 +214,26 @@ def test_failed_exchange_needs_no_revoke():
     assert not http.urls("/token/revoke")
 
 
-def test_build_description_includes_score_and_verdict():
-    text = crm.build_description("Acme", 0.7, "proceed", ["target_size_fit"], "s", "p")
-    assert "0.70" in text and "proceed" in text and "target_size_fit" in text
-    assert "insufficient evidence" in crm.build_description("Acme", None, "x")
+def test_description_states_outcome_rule_counts_and_check_status():
+    outcome = {
+        "outcome": "Qualify Further",
+        "rule": 4,
+        "rule_text": "No Direct match on a stated priority.",
+        "reason": "Deal-breaker check(s) open: size.",
+        "counts": {"direct": 2, "partial": 1, "none": 0, "unknown": 1},
+        "disputed": ["N3"],
+    }
+    text = crm.build_description(outcome, "Not cross-checked", "s", "p")
+    assert "EDGE outcome: Qualify Further (rule 4" in text
+    assert "2 direct, 1 partial, 0 none, 1 unknown" in text
+    assert "Disputed by the review: N3" in text and "Check status: Not cross-checked" in text
+    assert "score" not in text.lower()
+
+
+def test_v1_description_is_labelled():
+    text = crm.build_v1_description(0.7, "proceed", ["target_size_fit"], "s", "p")
+    assert "0.70" in text and "rubric v1" in text and "target_size_fit" in text
+    assert "insufficient evidence" in crm.build_v1_description(None, "x")
 
 
 # ── test fake ─────────────────────────────────────────────────────────────────

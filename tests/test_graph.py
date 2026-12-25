@@ -229,3 +229,21 @@ def test_crm_off_records_the_approval_without_a_push(repo, db_url):
     assert repo.get_artifact(run_id, "pipeline")["crm"]["status"] == "off"
     assert repo.get_artifact(run_id, "zoho") is None
     assert [a["event"] for a in repo.list_audit(run_id)] == ["approved", "crm_skipped"]
+
+
+def test_an_outcome_run_records_the_outcome_and_no_score(repo, db_url):
+    f = Fakes(repo)
+    run_id = repo.create_run("Acme")
+    _workflow(repo, db_url, f).start(run_id, "Acme", "Principal")
+    repo.save_artifact(
+        run_id,
+        "outcome",
+        {"outcome": "Pursue", "rule": 6, "rule_text": "t", "reason": "r", "counts": {}},
+    )
+    _workflow(repo, db_url, f).decide(run_id, "approve", "owner", "ok")
+    d = repo.get_decision(run_id)
+    assert d["score"] is None and d["verdict"] == "Pursue"
+    lead = graph.build_lead(repo, run_id, "Acme")
+    assert lead.outcome == "Pursue" and lead.score is None
+    assert lead.check_status == "Not cross-checked"
+    assert "EDGE outcome: Pursue (rule 6" in lead.description

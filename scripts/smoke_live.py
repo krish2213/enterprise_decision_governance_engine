@@ -13,8 +13,9 @@ only whether each key is set. The run stops at the approval step; the CRM is off
 
 Prints, before the run: the LLM budget for the current quota day (with the next reset
 in local time; EDGE's own count) and the requests-per-minute limit. After the run: final
-status and score, base vs reviewed score, review findings accepted and rejected (with
-reasons), the claim citation pass rate, LLM calls per stage, and Serper credits. The
+status and outcome with the rule that produced it (decision 0012), the outcome before and
+after the review, review challenges accepted and rejected (with reasons), the citation
+pass rate, LLM calls per stage, and Serper credits. The
 confirmation question goes to stderr, so it stays visible when stdout is redirected. Exit code 0 = analysis finished (awaiting approval; nothing is pushed to the CRM), 1 = failed, 2 = not started, 130 = interrupted (Ctrl+C; the run is
 marked failed).
 """
@@ -45,10 +46,6 @@ def _redact(text) -> str:
 # showed for gemini-3.5-flash-lite on this project, checked 2026-12-21.
 RPM_LIMIT = 15
 CONFIRM_PROMPT = "This makes live Gemini and Serper calls. Continue? [y/N] "
-
-
-def _num(value) -> str:
-    return "n/a" if value is None else f"{value:.3f}"
 
 
 def _local(dt: datetime, tz) -> str:
@@ -94,41 +91,41 @@ def _review_lines(review: dict | None) -> list[str]:
     if not review:
         return ["review:            no review result recorded"]
     accepted, rejected = review.get("accepted") or [], review.get("rejected") or []
-    moved = {a["dimension"]: a for a in review.get("adjustments") or []}
-    contested = set(review.get("contested") or [])
     lines = [
         f"review:            {review.get('review_status')} (debate {review.get('debate')}); "
-        f"{len(accepted)} finding(s) accepted, {len(rejected)} rejected"
+        f"{len(accepted)} challenge(s) accepted, {len(rejected)} rejected; outcome "
+        f"{review.get('outcome_before')} -> {review.get('outcome_after')}"
     ]
-    for f in accepted:
-        dim = f["dimension"]
-        if dim in moved:
-            a = moved[dim]
-            effect = f"{a['before']:.2f} -> {a['after']:.2f}"
-        else:
-            effect = "contested, unchanged" if dim in contested else "no change"
-        cites = ", ".join(f.get("source_ids") or [])
-        lines.append(f"  + {f['role']} {f['direction']} {dim}: {effect} (cites {cites})")
+    for c in accepted:
+        lines.append(
+            f"  + {c['role']} disputes {c['item']} (cites {c['source_id']}): {c['reason']}"
+        )
     for r in rejected:
-        lines.append(f"  - {r['role']} {r.get('dimension') or '?'}: rejected, {r['reason']}")
+        lines.append(f"  - {r['role']} {r.get('item') or '?'}: rejected, {r['reason']}")
     if review.get("review_error"):
         lines.append(f"  error: {review['review_error']}")
     return lines
 
 
 def format_report(
-    run: dict, usage: dict, evidence: dict | None, review: dict | None = None
+    run: dict,
+    usage: dict,
+    evidence: dict | None,
+    review: dict | None = None,
+    outcome: dict | None = None,
 ) -> list[str]:
     """Lines to print after the run. Pure; never includes keys (values are redacted)."""
-    review = review or {}
     gemini = usage.get("gemini", {})
-    final = review.get("classification") or "n/a"
+    outcome = outcome or {}
+    final = (
+        f"{outcome['outcome']} (rule {outcome.get('rule')}: {outcome.get('reason')})"
+        if outcome.get("outcome")
+        else "no outcome"
+    )
     lines = [
         f"run_id:            {run.get('run_id')}",
         f"status:            {run.get('status')} (stage: {run.get('current_stage')})",
-        f"final:             {final}, score {_num(review.get('reviewed_score'))}",
-        f"score:             base {_num(review.get('base_score'))} -> reviewed "
-        f"{_num(review.get('reviewed_score'))}",
+        f"final:             {final}",
     ]
     lines += _review_lines(review or None)
     if evidence:
@@ -139,7 +136,7 @@ def format_report(
             f"verification (of {total}; citation pass rate {rate_s})"
         )
     else:
-        lines.append("claims:            no evidence summary recorded (scoring did not finish)")
+        lines.append("claims:            no evidence summary recorded (matching did not finish)")
     lines.append(
         f"LLM calls (Gemini): {gemini.get('calls', 0)} used, "
         f"{gemini.get('cache_hits', 0)} cache hits; per stage:"
@@ -254,6 +251,7 @@ def run(args) -> int:
         repo.usage_summary(run_id),
         repo.get_state(run_id).get("evidence"),
         repo.get_artifact(run_id, "review"),
+        repo.get_artifact(run_id, "outcome"),
     ):
         print(line)
     print("Details: GET /api/runs/" + run_id + " (with the API running)")

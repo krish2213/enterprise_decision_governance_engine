@@ -58,6 +58,13 @@ A check is **unknown** only when its sources failed or were never collected. Sea
 - **Distress:** a distress fact proves the deal-breaker only with a date; without one it is a gap.
 - **Order of retirement:** the weighted score keeps running beside the outcome until the review (step 6) and the reporter and CRM (step 7) read the outcome instead.
 
+*Implementation notes (E2 steps 6 and 7, 2026-12-25), `edge/review.py`, `main.py`, `edge/crm.py`:*
+- **What each role may challenge:** the Advocate argues for the lead: needs labelled None, Partial or Unknown, and proven deal-breakers. The Skeptic argues against it: needs labelled Direct or Partial (including a stated figure the service does not reach), timing signals in the window, and deal-breakers found clear or not found. At most 3 challenges per role, one per item.
+- **Arbiter:** a challenge is accepted when it names a challengeable item and cites existing sentences of a run source (at most 3; code copies the quote). The arbiter does not judge whether the quote supports the challenge; that is the E3 cross-check's job, and the approver sees every accepted quote.
+- **Disputed needs:** a disputed need still counts as a verified need for rule 2, cannot count towards Pursue (rule 4), and cannot make every need None (rule 3), so a challenge alone never turns a lead into Do Not Pursue.
+- **Failure:** an LLM error or an unparseable reply fails the review and the run; the outcome is then shown as not reviewed, never as "no change".
+- **CRM:** Lead Status follows the outcome (Pursue: Pre-Qualified; Qualify Further and Insufficient Evidence: Not Contacted; Monitor: Contact in Future; Do Not Pursue: Not Qualified). `EDGE_Check_Status` reads "Not cross-checked" until E3.
+
 **Review.**
 - Advocate and Skeptic challenge need labels and deal-breaker findings; they no longer move scores. The deterministic arbiter marks an item **disputed** when a challenge cites a verified opposing quote. A disputed item cannot count towards Pursue or prove a deal-breaker.
 - The bounded rescoring (max 0.10 per dimension) is retired with the score.

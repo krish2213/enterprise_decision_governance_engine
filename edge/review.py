@@ -1,40 +1,75 @@
-"""The review step: `review(company, client, score, verified_claims) -> ReviewResult`.
+"""The review step (decision 0012, E2 step 6):
+`review(matrix, outcome, sources, decide_with, ask=...) -> ReviewResult`.
 
-An Advocate and a Skeptic (LLM roles, called through `ask`) only propose findings;
-everything that decides the result is deterministic Python in this module. No
-agent framework is imported here. A role error, or a reply with no parseable
-findings, is a FAILED review — never reported as "no adjustments".
+The Advocate and the Skeptic (LLM roles, called through `ask`) only propose challenges to
+the need matrix and the outcome's checks; everything that decides the result is
+deterministic Python here. A challenge counts only when it cites a verified opposing quote
+(source_id and sentence numbers; code copies the text). An accepted challenge marks its
+item disputed, and the outcome is decided again with it (`decide_with`): a disputed item
+cannot count towards Pursue or prove a deal-breaker. No agent framework is imported.
+
+A role error, or a reply without a parseable challenge list, is a FAILED review: never
+reported as "no change".
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from edge.errors import public_message
-from edge.scoring import INSUFFICIENT, PROCEED_THRESHOLD, WEIGHTS
+from edge.evidence import QUOTE_JOIN, cited_quote
 
-DEFAULT_MAX_CHANGE = 0.10
+ROLES = ("advocate", "skeptic")
+MAX_CHALLENGES_PER_ROLE = 3
+DEAL_BREAKERS = ("size", "regulation", "distress")
+
+Ask = Callable[[str, str, str], str]  # (role, system prompt, user prompt) -> reply text
+
+
+class Challenge(BaseModel):
+    role: str
+    item: str
+    reason: str
+    source_id: str
+    sentences: list[int]
+    quote: str = ""
+    quote_parts: list[str] = Field(default_factory=list)
+
+
+class RejectedChallenge(BaseModel):
+    role: str
+    item: str
+    reason: str
+
+
+class ReviewResult(BaseModel):
+    # completed: both roles answered | disabled: EDGE_REVIEW_DEBATE=off | skipped: nothing
+    # to challenge | failed: the review did not run to the end
+    review_status: Literal["completed", "disabled", "skipped", "failed"]
+    review_error: str | None = None
+    debate: Literal["on", "off"]
+    summary: str
+    accepted: list[Challenge] = Field(default_factory=list)
+    rejected: list[RejectedChallenge] = Field(default_factory=list)
+    disputed: list[str] = Field(default_factory=list)
+    outcome_before: str | None = None
+    rule_before: int | None = None
+    # None when the review failed: the outcome was not reviewed.
+    outcome_after: str | None = None
+    rule_after: int | None = None
 
 
 def extract_json_block(text: str):
-    """Extract a JSON object from text, stripping markdown fences if present."""
+    """A JSON object from text, with markdown fences stripped; None if there is none."""
     if not text:
         return None
-    text = text.strip()
-    if text.startswith("```json"):
-        text = text[7:]
-    elif text.startswith("```"):
-        text = text[3:]
-    if text.endswith("```"):
-        text = text[:-3]
-    text = text.strip()
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
+    text = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
         return None
     try:
         return json.loads(text[start : end + 1])
@@ -42,247 +77,133 @@ def extract_json_block(text: str):
         return None
 
 
-def _classify(score: float | None, scoring_status: str, threshold: float) -> str:
-    if scoring_status == INSUFFICIENT or score is None:
-        return INSUFFICIENT
-    return "proceed" if score >= threshold else "do_not_proceed"
+def challengeable(matrix: dict, outcome: dict) -> dict[str, set[str]]:
+    """Which items each role may challenge. The Advocate argues against findings that
+    count against the lead (a None, Partial or Unknown label; a proven deal-breaker);
+    the Skeptic against findings that count for it (a Direct or Partial label; a timing
+    signal in the window; a deal-breaker check that came out clear or found nothing).
+    Either way an accepted challenge can only make the outcome more cautious."""
+    labels = {n.get("id"): (n.get("match") or {}).get("label") for n in matrix.get("needs") or []}
+    checks = (outcome or {}).get("deal_breakers") or {}
+    signals = (matrix.get("timing") or {}).get("signals") or []
+    return {
+        "advocate": {i for i, lbl in labels.items() if lbl in ("None", "Partial", "Unknown")}
+        | {k for k in DEAL_BREAKERS if (checks.get(k) or {}).get("status") == "proven"},
+        "skeptic": {i for i, lbl in labels.items() if lbl in ("Direct", "Partial")}
+        | {f"timing:{i}" for i, s in enumerate(signals) if s.get("within_window")}
+        | {
+            k
+            for k in DEAL_BREAKERS
+            if (checks.get(k) or {}).get("status") in ("clear", "not_found")
+        },
+    }
 
 
-# ── Advocate / Skeptic debate and deterministic arbiter ───────────────────────
-# The two debate roles only propose findings. Everything that decides the result
-# (which findings count, how far a score moves, the final score and verdict) is
-# below, in plain Python.
-
-ROLES: dict[str, str] = {"advocate": "increase", "skeptic": "decrease"}
-MAX_FINDINGS_PER_ROLE = 3
-_CONTEXT_VALUE_LIMIT = 500
-
-Ask = Callable[[str, str, str], str]  # (role, system prompt, user prompt) -> reply text
+def _resolve(source_id: str, sources: dict[str, str]) -> str:
+    """A source cited by kind alone ("principal_doc") means that kind's only source."""
+    if source_id in sources or ":" in source_id:
+        return source_id
+    same = [sid for sid in sources if sid.split(":", 1)[0] == source_id]
+    return same[0] if len(same) == 1 else source_id
 
 
-class Finding(BaseModel):
-    role: str
-    dimension: str
-    direction: str
-    reasoning: str = ""
-    source_ids: list[str] = Field(default_factory=list)
-
-
-class RejectedFinding(BaseModel):
-    role: str
-    dimension: str
-    reason: str
-
-
-class Adjustment(BaseModel):
-    dimension: str
-    direction: str
-    before: float
-    after: float
-    role: str
-    reasoning: str
-    source_ids: list[str]
-
-
-class ReviewResult(BaseModel):
-    base_score: float | None
-    reviewed_score: float | None
-    # proceed | do_not_proceed | insufficient_evidence | review_failed
-    classification: str
-    adjustment_reason: str
-    reviewed_dimensions: list[str] = Field(default_factory=list)
-    # completed: debate ran | disabled: EDGE_REVIEW_DEBATE=off | skipped: nothing to
-    # review (insufficient evidence) | failed: the review did not run to the end
-    review_status: Literal["completed", "disabled", "skipped", "failed"]
-    review_error: str | None = None
-    debate: Literal["on", "off"]
-    max_change: float
-    adjustments: list[Adjustment] = Field(default_factory=list)
-    contested: list[str] = Field(default_factory=list)
-    accepted: list[Finding] = Field(default_factory=list)
-    rejected: list[RejectedFinding] = Field(default_factory=list)
-    reviewed_breakdown: dict = Field(default_factory=dict)
-
-
-def _dimension_scores(breakdown: dict) -> dict[str, float | None]:
-    """Per-dimension score in [0, 1] (scoring's `cosine_similarity` field, used for
-    every method); None when the dimension was not scored."""
-    out: dict[str, float | None] = {}
-    for dim in WEIGHTS:
-        entry = (breakdown or {}).get(dim)
-        if isinstance(entry, dict) and entry.get("status") == "scored":
-            value = entry.get("cosine_similarity")
-            out[dim] = None if value is None else float(value)
-        else:
-            out[dim] = None
-    return out
-
-
-def _verified_sources(verified_claims: Iterable[dict]) -> dict[str, set[str]]:
-    by_dim: dict[str, set[str]] = {}
-    for c in verified_claims or []:
-        if isinstance(c, dict) and c.get("dimension") and c.get("source_id"):
-            by_dim.setdefault(str(c["dimension"]), set()).add(str(c["source_id"]))
-    return by_dim
-
-
-def check_findings(
-    role: str,
-    raw_findings: list,
-    scores: dict[str, float | None],
-    verified: dict[str, set[str]],
-) -> tuple[list[Finding], list[RejectedFinding]]:
-    """Keep findings that name a scored dimension, go in this role's direction and cite
-    at least one verified claim for that dimension. Unverified citations are dropped."""
-    accepted: list[Finding] = []
-    rejected: list[RejectedFinding] = []
-    seen: set[str] = set()
-    for item in raw_findings:
-        if not isinstance(item, dict):
-            rejected.append(RejectedFinding(role=role, dimension="", reason="not_an_object"))
+def check_challenges(
+    role: str, raw: list, targets: dict[str, set[str]], sources: dict[str, str]
+) -> tuple[list[Challenge], list[RejectedChallenge]]:
+    """Keep challenges to an item this role may challenge, with a reason and a verified
+    quote; at most MAX_CHALLENGES_PER_ROLE, one per item."""
+    every = targets["advocate"] | targets["skeptic"]
+    accepted: list[Challenge] = []
+    rejected: list[RejectedChallenge] = []
+    for c in raw:
+        if not isinstance(c, dict):
+            rejected.append(RejectedChallenge(role=role, item="", reason="not_an_object"))
             continue
-        dim = str(item.get("dimension", "")).strip()
-        direction = str(item.get("direction", "")).strip().lower()
-
-        def reject(reason: str, dim: str = dim) -> None:
-            rejected.append(RejectedFinding(role=role, dimension=dim, reason=reason))
-
-        if dim not in WEIGHTS:
-            reject("unknown_dimension")
-        elif direction != ROLES[role]:
-            reject("wrong_direction")
-        elif scores.get(dim) is None:
-            reject("insufficient_evidence")
-        elif dim in seen:
-            reject("duplicate")
-        elif len(accepted) >= MAX_FINDINGS_PER_ROLE:
-            reject("over_limit")
+        item = str(c.get("item", "")).strip()
+        source_id = _resolve(str(c.get("source_id", "")).strip(), sources)
+        sentences = c.get("sentences") if isinstance(c.get("sentences"), list) else []
+        reason, parts = None, None
+        if item not in every and item not in DEAL_BREAKERS:
+            reason = "unknown_item"
+        elif item not in targets[role]:
+            reason = "not_challengeable"
+        elif any(a.item == item for a in accepted):
+            reason = "duplicate"
+        elif len(accepted) >= MAX_CHALLENGES_PER_ROLE:
+            reason = "over_limit"
+        elif not str(c.get("reason", "")).strip():
+            reason = "missing_reason"
+        elif source_id not in sources:
+            reason = "unknown_source"
         else:
-            cited = item.get("source_ids") or []
-            if isinstance(cited, str):
-                cited = [cited]
-            ok = [str(s) for s in cited if str(s) in verified.get(dim, set())]
-            if not ok:
-                reject("no_verified_citation")
-                continue
-            seen.add(dim)
-            accepted.append(
-                Finding(
-                    role=role,
-                    dimension=dim,
-                    direction=direction,
-                    reasoning=str(item.get("reasoning", "")).strip(),
-                    source_ids=sorted(set(ok)),
-                )
+            try:
+                parts, reason = cited_quote(sources[source_id], [int(n) for n in sentences])
+            except (TypeError, ValueError):
+                reason = "unknown_sentence"
+        if reason:
+            rejected.append(RejectedChallenge(role=role, item=item, reason=reason))
+            continue
+        accepted.append(
+            Challenge(
+                role=role,
+                item=item,
+                reason=str(c["reason"]).strip(),
+                source_id=source_id,
+                sentences=[int(n) for n in sentences],
+                quote=QUOTE_JOIN.join(parts),
+                quote_parts=parts,
             )
+        )
     return accepted, rejected
 
 
-def arbitrate(
-    breakdown: dict,
-    findings: list[Finding],
-    *,
-    max_change: float = DEFAULT_MAX_CHANGE,
-    threshold: float = PROCEED_THRESHOLD,
-) -> dict:
-    """Move each dimension score (0-1) by at most `max_change`, clamped to [0, 1].
-    A dimension argued in both directions is contested and left unchanged. The new
-    score is recombined exactly as scoring does, so the overall score moves by at
-    most `max_change` in total (the weights sum to 1)."""
-    from edge.scoring import combine_dimensions
-
-    scores = _dimension_scores(breakdown)
-    by_dim: dict[str, list[Finding]] = {}
-    for f in findings:
-        by_dim.setdefault(f.dimension, []).append(f)
-
-    adjustments: list[Adjustment] = []
-    contested: list[str] = []
-    new_scores = dict(scores)
-    for dim in WEIGHTS:
-        argued = by_dim.get(dim, [])
-        if not argued or scores.get(dim) is None:
-            continue
-        if len({f.direction for f in argued}) > 1:
-            contested.append(dim)
-            continue
-        f = argued[0]
-        before = scores[dim]
-        step = max_change if f.direction == "increase" else -max_change
-        after = round(min(1.0, max(0.0, before + step)), 4)
-        if after == before:
-            continue
-        new_scores[dim] = after
-        adjustments.append(
-            Adjustment(
-                dimension=dim,
-                direction=f.direction,
-                before=before,
-                after=after,
-                role=f.role,
-                reasoning=f.reasoning,
-                source_ids=f.source_ids,
-            )
-        )
-
-    errors = {
-        d: e["error"]
-        for d, e in (breakdown or {}).items()
-        if isinstance(e, dict) and e.get("error")
-    }
-    reasons = {
-        d: e["reason"]
-        for d, e in (breakdown or {}).items()
-        if isinstance(e, dict) and e.get("reason")
-    }
-    combined = combine_dimensions(new_scores, errors=errors, reasons=reasons, threshold=threshold)
-    return {
-        "score": combined["score"],
-        "status": combined["status"],
-        "reasoning_breakdown": combined["reasoning_breakdown"],
-        "adjustments": adjustments,
-        "contested": contested,
-    }
+def _items_for_prompt(matrix: dict, outcome: dict) -> dict:
+    needs = [
+        {
+            "item": n.get("id"),
+            "need": n.get("statement"),
+            "kind": n.get("kind"),
+            "label": (n.get("match") or {}).get("label"),
+            "label_reason": (n.get("match") or {}).get("reason"),
+            "need_quote": n.get("quote"),
+            "service_quote": QUOTE_JOIN.join(
+                (n.get("match") or {}).get("service_quote_parts") or []
+            ),
+        }
+        for n in matrix.get("needs") or []
+    ]
+    timing = [
+        {"item": f"timing:{i}", "signal": s.get("statement"), "date": s.get("date")}
+        for i, s in enumerate((matrix.get("timing") or {}).get("signals") or [])
+    ]
+    checks = [
+        {"item": k, **{f: v for f, v in c.items() if f in ("status", "figure", "minimum", "quote")}}
+        for k, c in ((outcome or {}).get("deal_breakers") or {}).items()
+    ]
+    return {"needs": needs, "timing_signals": timing, "deal_breaker_checks": checks}
 
 
-def _slim(value, limit: int = _CONTEXT_VALUE_LIMIT):
-    if isinstance(value, str):
-        return value if len(value) <= limit else value[:limit] + "..."
-    if isinstance(value, dict):
-        return {k: _slim(v, limit) for k, v in value.items() if k != "claims"}
-    if isinstance(value, list):
-        return [_slim(v, limit) for v in value]
-    return value
-
-
-def debate_prompt(company: dict, client: dict, score: dict, verified_claims: list[dict]) -> str:
-    """Contexts and claims come from web, news and uploaded text: wrapped as untrusted
-    data. Dimension scores are computed by Python."""
-    from edge.prompts import DEBATE_TASK
+def review_prompt(matrix: dict, outcome: dict, sources: dict[str, str], targets: set[str]) -> str:
+    """Every source as numbered sentences inside the untrusted-data delimiters, the items
+    (written from those sources, so also wrapped) and the items this role may challenge."""
+    from edge.prompts import REVIEW_TASK
+    from edge.sentences import number_sentences
     from edge.untrusted import wrap
 
-    scores = _dimension_scores(score.get("reasoning_breakdown") or {})
-    table = {d: ("insufficient_evidence" if v is None else round(v, 4)) for d, v in scores.items()}
-    claims = [
-        {k: c.get(k) for k in ("dimension", "side", "source_id", "statement", "quote")}
-        for c in verified_claims or []
+    blocks = [
+        wrap(number_sentences(text), sid.split(":", 1)[0], sid)
+        for sid, text in sorted(sources.items())
     ]
+    items = json.dumps(_items_for_prompt(matrix, outcome), indent=1, ensure_ascii=False)
     return (
-        "PRINCIPAL COMPANY CONTEXT:\n"
-        + wrap(
-            json.dumps(_slim(company or {}), indent=1, ensure_ascii=False),
-            "derived_company_context",
-        )
-        + "\n\nCLIENT CONTEXT:\n"
-        + wrap(
-            json.dumps(_slim(client or {}), indent=1, ensure_ascii=False), "derived_client_context"
-        )
-        + "\n\nVERIFIED CLAIMS (quotes checked against stored sources):\n"
-        + wrap(json.dumps(claims, indent=1, ensure_ascii=False), "verified_claims")
-        + "\n\nDIMENSION SCORES (0 to 1, computed in Python):\n"
-        + json.dumps(table, indent=1)
+        "SOURCES (numbered sentences; cite source_id and sentence numbers):\n"
+        + "\n".join(blocks)
+        + "\n\nFINDINGS UNDER REVIEW:\n"
+        + wrap(items, "derived_findings")
+        + "\n\nITEMS YOU MAY CHALLENGE: "
+        + ", ".join(sorted(targets))
         + "\n\n"
-        + DEBATE_TASK
+        + REVIEW_TASK
     )
 
 
@@ -290,146 +211,92 @@ def _system_prompt(role: str) -> str:
     from edge.prompts import ADVOCATE_SYSTEM, SKEPTIC_SYSTEM
     from edge.untrusted import UNTRUSTED_NOTICE
 
-    base = ADVOCATE_SYSTEM if role == "advocate" else SKEPTIC_SYSTEM
-    return base + "\n\n" + UNTRUSTED_NOTICE
-
-
-def _label(dim: str) -> str:
-    return dim.replace("target_", "").replace("_", " ").capitalize()
-
-
-def _result(
-    score: dict, status: str, reason: str, *, debate: bool, max_change: float, **extra
-) -> ReviewResult:
-    return ReviewResult(
-        base_score=score.get("score"),
-        reviewed_score=extra.pop("reviewed_score", score.get("score")),
-        classification=extra.pop("classification"),
-        adjustment_reason=reason,
-        review_status=status,
-        debate="on" if debate else "off",
-        max_change=max_change,
-        **extra,
-    )
+    return (ADVOCATE_SYSTEM if role == "advocate" else SKEPTIC_SYSTEM) + "\n\n" + UNTRUSTED_NOTICE
 
 
 def review(
-    company: dict,
-    client: dict,
-    score: dict,
-    verified_claims: list[dict],
+    matrix: dict,
+    outcome: dict,
+    sources: dict[str, str],
+    decide_with: Callable[[set[str]], dict],
     *,
     ask: Ask | None = None,
     debate: bool = True,
-    max_change: float = DEFAULT_MAX_CHANGE,
-    threshold: float = PROCEED_THRESHOLD,
 ) -> ReviewResult:
-    """Review a computed score. The only side effects are the two `ask` calls (the
-    Advocate, then the Skeptic); with the same replies the result is always the same.
+    """Review the outcome. The only side effects are the two `ask` calls (the Advocate,
+    then the Skeptic); with the same replies the result is always the same."""
+    matrix, outcome, sources = matrix or {}, outcome or {}, sources or {}
+    before = {"outcome_before": outcome.get("outcome"), "rule_before": outcome.get("rule")}
+    unchanged = {"outcome_after": outcome.get("outcome"), "rule_after": outcome.get("rule")}
+    targets = challengeable(matrix, outcome)
 
-    The roles only propose findings. Findings must cite verified claims; the arbiter
-    (`arbitrate`) decides the change. Any error or unparseable reply makes the review
-    FAILED: it is never reported as "no adjustments"."""
-    score = score or {}
-    base = score.get("score")
-    status = score.get("status")
-    common = {"debate": debate, "max_change": max_change}
-
-    if status == "failed":
-        return _result(
-            score,
-            "failed",
-            "Review FAILED — the score was not reviewed. Cause: scoring failed.",
-            classification="review_failed",
-            review_error="Scoring failed; there is no score to review.",
-            **common,
-        )
     if not debate:
-        return _result(
-            score,
-            "disabled",
-            "Review disabled (EDGE_REVIEW_DEBATE=off): the score was not reviewed and is "
-            "unchanged.",
-            classification=_classify(base, status or "scored", threshold),
-            **common,
+        return ReviewResult(
+            review_status="disabled",
+            debate="off",
+            summary="Review disabled (EDGE_REVIEW_DEBATE=off): the outcome was not reviewed.",
+            **before,
+            **unchanged,
         )
-    if base is None or status == INSUFFICIENT:
-        return _result(
-            score,
-            "skipped",
-            "Review skipped: the score is insufficient_evidence, so there is nothing to "
-            "review. Gather more evidence first.",
-            reviewed_score=None,
-            classification=_classify(base, status or INSUFFICIENT, threshold),
-            **common,
+    if not (targets["advocate"] or targets["skeptic"]):
+        return ReviewResult(
+            review_status="skipped",
+            debate="on",
+            summary="Review skipped: no need label, timing signal or deal-breaker finding to challenge.",
+            **before,
+            **unchanged,
         )
 
     def failed(cause: str) -> ReviewResult:
         cause = public_message(cause)
-        return _result(
-            score,
-            "failed",
-            f"Review FAILED — the score was not reviewed. Cause: {cause}",
-            classification="review_failed",
+        return ReviewResult(
+            review_status="failed",
             review_error=cause,
-            **common,
+            debate="on",
+            summary=f"Review FAILED: the outcome was not reviewed. Cause: {cause}",
+            **before,
         )
 
     if ask is None:
         return failed("No LLM is configured for the review.")
 
-    breakdown = score.get("reasoning_breakdown") or {}
-    scores = _dimension_scores(breakdown)
-    verified = _verified_sources(verified_claims)
-    prompt = debate_prompt(company, client, score, verified_claims)
-    accepted: list[Finding] = []
-    rejected: list[RejectedFinding] = []
+    accepted: list[Challenge] = []
+    rejected: list[RejectedChallenge] = []
     for role in ROLES:
+        prompt = review_prompt(matrix, outcome, sources, targets[role])
         try:
             reply = ask(role, _system_prompt(role), prompt)
         except Exception as e:
             return failed(f"{role.capitalize()}: {type(e).__name__}: {e}")
         parsed = extract_json_block(reply if isinstance(reply, str) else "")
-        if not isinstance(parsed, dict) or not isinstance(parsed.get("findings"), list):
-            return failed(f"{role.capitalize()} returned no parseable findings JSON.")
-        ok, bad = check_findings(role, parsed["findings"], scores, verified)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("challenges"), list):
+            return failed(f"{role.capitalize()} returned no parseable challenges JSON.")
+        ok, bad = check_challenges(role, parsed["challenges"], targets, sources)
         accepted += ok
         rejected += bad
 
-    outcome = arbitrate(breakdown, accepted, max_change=max_change, threshold=threshold)
-    adjustments = outcome["adjustments"]
-    if adjustments:
-        reviewed_score = outcome["score"]
-        reviewed_status = outcome["status"]
-        parts = [
-            f"{_label(a.dimension)} {'raised' if a.direction == 'increase' else 'lowered'} "
-            f"{a.before:.2f} → {a.after:.2f} ({a.role}: {a.reasoning})"
-            for a in adjustments
-        ]
-        reason = "Review completed. " + " ".join(parts)
-    else:
-        reviewed_score, reviewed_status = base, status or "scored"
-        reason = "Review completed: no finding was accepted; the score is unchanged."
-    if outcome["contested"]:
-        reason += (
-            " Contested (argued both ways, unchanged): "
-            + ", ".join(_label(d) for d in outcome["contested"])
-            + "."
+    disputed = sorted({c.item for c in accepted})
+    after = decide_with(set(disputed)) if disputed else outcome
+    if accepted:
+        summary = "Review completed. Disputed: " + "; ".join(
+            f"{c.item} ({c.role}: {c.reason})" for c in accepted
         )
+    else:
+        summary = (
+            "Review completed: no challenge cited a verified opposing quote; nothing is disputed."
+        )
+    if after.get("outcome") != outcome.get("outcome"):
+        summary += f" Outcome {outcome.get('outcome')} -> {after.get('outcome')}."
     if rejected:
-        reason += f" {len(rejected)} finding(s) rejected (see 'rejected')."
-
-    return _result(
-        score,
-        "completed",
-        reason,
-        reviewed_score=reviewed_score,
-        classification=_classify(reviewed_score, reviewed_status, threshold),
-        reviewed_dimensions=sorted(a.dimension for a in adjustments),
-        adjustments=adjustments,
-        contested=outcome["contested"],
+        summary += f" {len(rejected)} challenge(s) rejected (see 'rejected')."
+    return ReviewResult(
+        review_status="completed",
+        debate="on",
+        summary=summary,
         accepted=accepted,
         rejected=rejected,
-        reviewed_breakdown=outcome["reasoning_breakdown"],
-        **common,
+        disputed=disputed,
+        outcome_after=after.get("outcome"),
+        rule_after=after.get("rule"),
+        **before,
     )

@@ -117,6 +117,11 @@ def default_analyse(org_name: str, principal_name: str, run_id: str, repo) -> No
 
 
 def _score_and_verdict(repo, run_id: str) -> tuple[float | None, str | None]:
+    """What the decision record stores: the outcome (no score) for runs after decision
+    0012; the reviewed score and classification for runs scored with rubric v1."""
+    outcome = repo.get_artifact(run_id, "outcome")
+    if outcome:
+        return None, outcome.get("outcome")
     review = repo.get_artifact(run_id, "review") or {}
     pipeline = repo.get_artifact(run_id, "pipeline") or {}
     score = review.get("reviewed_score", (pipeline.get("scores") or {}).get("reviewed_score"))
@@ -125,22 +130,24 @@ def _score_and_verdict(repo, run_id: str) -> tuple[float | None, str | None]:
 
 
 def build_lead(repo, run_id: str, org_name: str):
-    """The CRM lead for a run, from its stored review, report and pipeline."""
-    from edge.crm import Lead, build_description
+    """The CRM lead for a run, from its stored outcome (or rubric-v1 review), report and
+    pipeline."""
+    from edge.crm import Lead, build_description, build_v1_description
 
-    score, verdict = _score_and_verdict(repo, run_id)
     report = repo.get_artifact(run_id, "report") or {}
     pipeline = repo.get_artifact(run_id, "pipeline") or {}
+    suitability = report.get("suitability_statement", "")
+    positioning = report.get("positioning_note", "")
+    outcome = repo.get_artifact(run_id, "outcome")
+    if outcome:
+        # E3 sets the cross-check result; until then it is never reported as passed.
+        check = pipeline.get("check_status") or "Not cross-checked"
+        description = build_description(outcome, check, suitability, positioning)
+        return Lead(org_name, run_id, outcome.get("outcome") or "", check, description)
+    score, verdict = _score_and_verdict(repo, run_id)
     dims = (pipeline.get("scores") or {}).get("reviewed_dimensions", [])
-    description = build_description(
-        org_name,
-        score,
-        verdict or "",
-        dims,
-        report.get("suitability_statement", ""),
-        report.get("positioning_note", ""),
-    )
-    return Lead(org_name, run_id, score, verdict or "", description)
+    description = build_v1_description(score, verdict or "", dims, suitability, positioning)
+    return Lead(org_name, run_id, verdict or "", "Not cross-checked", description, score=score)
 
 
 def _without_tokens(result: dict) -> dict:

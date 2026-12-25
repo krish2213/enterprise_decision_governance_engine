@@ -96,6 +96,7 @@ def _run(repo):
 def test_summary_has_every_requested_field(repo):
     s = export_run.build_summary(repo, _run(repo))
     assert s["status"] == "completed"
+    assert s["rubric"] == "scored with rubric v1"
     assert s["final"]["base_score"] == 0.709
     assert s["final"]["reviewed_score"] == 0.759
     assert s["final"]["classification"] == "proceed"
@@ -119,7 +120,8 @@ def test_summary_has_every_requested_field(repo):
     }
     assert s["llm_calls"]["gemini_total"] == 4
     stages = {st["stage"]: st["calls"] for st in s["llm_calls"]["per_stage"]}
-    assert stages["context and scoring"] == 2 and stages["review"] == 1 and stages["report"] == 1
+    assert stages["context and matching"] == 2 and stages["review and approver note"] == 1
+    assert stages["report"] == 1
 
 
 def test_quotes_are_cut_to_120_characters(repo):
@@ -165,3 +167,60 @@ def test_main_prints_the_summary_and_writes_nothing(repo, db_url, monkeypatch, c
     assert json.loads(out)["run_id"] == run_id
     assert len(out.splitlines()) <= 150
     assert (repo.list_errors(run_id), repo.usage_summary(run_id), repo.get_run(run_id)) == before
+
+
+def _outcome_run(repo):
+    from edge.outcome import decide
+
+    run_id = repo.create_run("Acme", "Principal")
+    repo.update_run(run_id, status="awaiting_approval", review_status="completed")
+    matrix = {
+        "services": [{"id": "S1", "source_id": "principal_doc:p", "quote_parts": ["We plan."]}],
+        "needs": [
+            {
+                "id": "N1",
+                "kind": "stated_priority",
+                "source_id": "client_doc:c",
+                "quote": "Our priority is cutting waste. " + "x" * 200,
+                "match": {"label": "Direct", "service_id": "S1"},
+            }
+        ],
+        "facts": [],
+        "limits": [],
+        "timing": {"signals": [], "window_months": 6},
+        "dropped": [
+            {"item": "need", "id": "N2", "reason": "unknown_sentence", "source_id": "client_doc:c"}
+        ],
+    }
+    repo.save_artifact(run_id, "need_matrix", matrix)
+    repo.save_artifact(run_id, "outcome", decide(matrix, {"client_doc"}, set()))
+    repo.save_artifact(
+        run_id,
+        "review",
+        {
+            "review_status": "completed",
+            "outcome_before": "Monitor",
+            "accepted": [],
+            "rejected": [{"role": "skeptic", "item": "N1", "reason": "no verified quote"}],
+        },
+    )
+    return run_id
+
+
+def test_outcome_runs_export_the_rule_items_and_challenges(repo):
+    s = export_run.build_summary(repo, _outcome_run(repo))
+    assert s["rubric"] == "rubric v2" and "dimensions" not in s
+    assert (s["final"]["outcome"], s["final"]["rule"]) == ("Monitor", 5)
+    assert s["final"]["check_status"] == "Not cross-checked"
+    assert s["final"]["deal_breakers"]["size"] == "not_found"
+    kinds = [(c["kind"], c["id"], c["verified"]) for c in s["claims"]]
+    assert kinds == [("service", "S1", "yes"), ("need", "N1", "yes"), ("need", "N2", "no")]
+    assert s["claims"][0]["quote"] == "We plan."
+    assert s["claims"][1]["label"] == "Direct" and len(s["claims"][1]["quote"]) == 120
+    assert s["claims"][2]["reason"] == "unknown_sentence"
+    assert s["citation_pass_rate"] == round(2 / 3, 3)
+    assert s["review_findings"] == [
+        {"role": "skeptic", "item": "N1", "result": "rejected", "reason": "no verified quote"}
+    ]
+    text = "\n".join(export_run.render(s))
+    assert json.loads(text)["final"]["outcome"] == "Monitor"

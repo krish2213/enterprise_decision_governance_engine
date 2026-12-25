@@ -25,10 +25,11 @@ logger = logging.getLogger("edge")
 CRM_MODES = ("off", "zoho")
 
 # Optional custom Lead fields (API names). Written only with ZOHO_CUSTOM_FIELDS=on,
-# after the owner has created them in Zoho CRM; score, verdict and run id are always
-# in the Description as well.
-FIELD_SCORE = "EDGE_Score"  # decimal, 0..1
-FIELD_VERDICT = "EDGE_Verdict"  # single line
+# after the owner has created them in Zoho CRM; the outcome, its rule and the run id are
+# always in the Description as well (decision 0012).
+FIELD_SCORE = "EDGE_Score"  # decimal 0..1; rubric-v1 runs only, empty for outcome runs
+FIELD_VERDICT = "EDGE_Verdict"  # single line: the outcome
+FIELD_CHECK_STATUS = "EDGE_Check_Status"  # Cross-checked | Not cross-checked | Disputed
 FIELD_RUN_ID = "EDGE_Run_ID"  # single line
 
 # India data centre only in this release. One place to change for another region.
@@ -65,22 +66,55 @@ def custom_fields_enabled() -> bool:
 class Lead:
     org_name: str
     run_id: str
-    score: float | None
-    classification: str
+    outcome: str  # the decision 0012 outcome, or a rubric-v1 classification
+    check_status: str
     description: str
+    score: float | None = None  # rubric-v1 runs only
 
 
-def lead_status(classification: str) -> str:
-    return "Pre-Qualified" if classification == "proceed" else "Not Qualified"
+# Zoho's standard Lead_Status values for each outcome. A rubric-v1 run keeps its old mapping.
+LEAD_STATUS = {
+    "Pursue": "Pre-Qualified",
+    "Qualify Further": "Not Contacted",
+    "Monitor": "Contact in Future",
+    "Do Not Pursue": "Not Qualified",
+    "Insufficient Evidence": "Not Contacted",
+    "proceed": "Pre-Qualified",
+}
+
+
+def lead_status(outcome: str) -> str:
+    return LEAD_STATUS.get(outcome, "Not Qualified")
 
 
 def build_description(
-    org_name: str, score, classification: str, dimensions=None, suitability="", positioning=""
+    outcome: dict, check_status: str, suitability: str = "", positioning: str = ""
 ) -> str:
+    """The lead's Description for an outcome run (decision 0012): the outcome and the rule
+    that produced it, the need counts, disputed items and the cross-check status."""
+    c = outcome.get("counts") or {}
+    disputed = outcome.get("disputed") or []
+    return (
+        f"EDGE outcome: {outcome.get('outcome')} (rule {outcome.get('rule')}: "
+        f"{outcome.get('rule_text')})\n"
+        f"Why: {outcome.get('reason')}\n"
+        f"Needs: {c.get('direct', 0)} direct, {c.get('partial', 0)} partial, "
+        f"{c.get('none', 0)} none, {c.get('unknown', 0)} unknown\n"
+        f"Disputed by the review: {', '.join(disputed) if disputed else 'none'}\n"
+        f"Check status: {check_status}\n\n"
+        f"Suitability: {suitability or 'not available'}\n\n"
+        f"Positioning: {positioning or 'not available'}"
+    )
+
+
+def build_v1_description(
+    score, classification: str, dimensions=None, suitability="", positioning=""
+) -> str:
+    """The Description for a run scored before decision 0012 (rubric v1)."""
     dims = ", ".join(dimensions or []) or "none"
     score_txt = f"{score:.2f}" if score is not None else "insufficient evidence"
     return (
-        f"EDGE compatibility score: {score_txt}\n"
+        f"EDGE compatibility score (scored with rubric v1): {score_txt}\n"
         f"Verdict: {classification}\n"
         f"Reviewed dimensions: {dims}\n\n"
         f"Suitability: {suitability or 'not available'}\n\n"
@@ -110,8 +144,8 @@ class MockCrmAdapter:
             "zoho_lead_id": lead_id,
             "action": action,
             "org_name": lead.org_name,
-            "lead_status": lead_status(lead.classification),
-            "score": lead.score,
+            "lead_status": lead_status(lead.outcome),
+            "outcome": lead.outcome,
             "adapter": "mock",
         }
 
@@ -136,13 +170,14 @@ class ZohoCrmAdapter:
             "Last_Name": lead.org_name,
             "Company": lead.org_name,
             "Lead_Source": "Web Site",
-            "Lead_Status": lead_status(lead.classification),
+            "Lead_Status": lead_status(lead.outcome),
             "Description": lead.description,
         }
         if self._custom:
-            rec[FIELD_VERDICT] = lead.classification
+            rec[FIELD_VERDICT] = lead.outcome
+            rec[FIELD_CHECK_STATUS] = lead.check_status
             rec[FIELD_RUN_ID] = lead.run_id
-            if lead.score is not None:
+            if lead.score is not None:  # rubric-v1 runs only
                 rec[FIELD_SCORE] = lead.score
         return rec
 
@@ -163,8 +198,8 @@ class ZohoCrmAdapter:
             "zoho_lead_id": (item.get("details") or {}).get("id"),
             "action": "updated" if item.get("action") == "update" else "created",
             "org_name": lead.org_name,
-            "lead_status": lead_status(lead.classification),
-            "score": lead.score,
+            "lead_status": lead_status(lead.outcome),
+            "outcome": lead.outcome,
             "adapter": "zoho",
         }
 

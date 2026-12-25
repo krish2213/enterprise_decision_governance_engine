@@ -103,17 +103,18 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - The six ordered rules live in code (`edge/outcome.py`, `decide`), with a test for each rule and for the first-match order. The `outcome` artifact stores the outcome, the rule and why it fired, each deal-breaker check (proven, clear, not found, not applicable, unknown or disputed) and the gaps; `rubric_version` is "2". The run timeline, the pipeline summary, `GET /api/runs/<id>` and `remote_run` show it.
   - It reads only the verified need matrix, the source kinds the run collected and the fetch stages that failed. Disputed items are an input, empty until step 6 and E3 fill it.
   - Moved to steps 6 and 7: retiring the weighted dimensions, the 0.6 threshold and the cosine demand fit. The review still adjusts dimension scores (step 6) and the reporter and CRM still read the score (step 7), so the score keeps running beside the outcome until those move over; removing it here would leave them without input. Embeddings remain for retrieval only.
-- [ ] **6. Agents and review.**
-  - Retire the weighted score from the review: weights, the 0.6 threshold and the cosine demand fit go once nothing reads them (with step 7 for the reporter and CRM).
-  - The review becomes a code step that does not depend on the Auditor calling a tool. Interim since 2026-12-24 (live run 819f9348): if the Auditor skips the tool, the pipeline runs the review and records `run_by: pipeline`.
-  - Advocate and Skeptic challenge labels, and the arbiter marks items disputed. Bounded rescoring is retired.
-  - The Auditor writes the approver note. The Reporter writes a short executive report.
-  - Test: the Auditor's input is wrapped in the untrusted-data delimiters.
-- [ ] **7. Records, API and CRM.**
-  - `rubric_version` on runs. The public view shows new runs as outcomes and old runs as "scored with rubric v1".
-  - `GET /api/runs/{id}` returns the outcome, rule, need matrix and gaps.
-  - Zoho mapping per decision 0012: outcome into `EDGE_Verdict`, `EDGE_Check_Status`, Description lines.
-  - `remote_run` prints the outcome.
+- [x] **6. Agents and review** (2026-12-25; tests with fakes, not yet run live).
+  - The review is a code step after need matching (`edge/review.py`, `review(...) -> ReviewResult`); it no longer depends on the Auditor calling a tool, so the interim `run_by: pipeline` fallback (run 819f9348) is gone. The review tool, the weighted dimensions, the 0.6 threshold, the cosine demand fit and the bounded rescoring are removed (`edge/scoring.py`, `edge/rules.py`, `edge/profiles.py`, `edge/review_tool.py`, the `calculate_relevance_score` tool, `EDGE_REVIEW_MAX_CHANGE`).
+  - The Advocate may challenge needs labelled None, Partial or Unknown and proven deal-breakers; the Skeptic needs labelled Direct or Partial, timing signals in the window, and deal-breakers found clear or not found. At most 3 challenges each, one per item, each with a reason and cited sentences. The arbiter accepts a challenge only when its cited sentences exist (code copies the quote); accepted items become disputed and the outcome is decided again. Two LLM calls; none when nothing is challengeable (`skipped`) or `EDGE_REVIEW_DEBATE=off` (`disabled`). An error or unparseable reply fails the run.
+  - A disputed need still counts as a verified need (rule 2), cannot count towards Pursue (rule 4), and cannot make every need None (rule 3).
+  - The Auditor writes the approver note (note and up to 3 facts to verify first); the Reporter writes a 4-field executive report. Both read the code-decided findings wrapped as untrusted derived data and cannot change the outcome; a missing note or report fails the run. The Scorer and Auditor have no tools.
+  - Outreach is drafted only for Pursue and Qualify Further.
+  - Tests: the review prompt and the Auditor's and Reporter's inputs are wrapped in the untrusted-data delimiters; review failure, disputes, missing outcome and the outreach gate in `tests/test_pipeline_offline.py`.
+- [x] **7. Records, API and CRM** (2026-12-25; tests with fakes, not yet run live).
+  - Each run's outcome carries `rubric_version` "2". The public run list and run view show new runs as outcomes; older runs keep their score, labelled "scored with rubric v1".
+  - `GET /api/runs/{id}` returns the outcome, rule, need matrix, gaps and review challenges; `pipeline_output` and the `report` artifact carry the outcome instead of scores.
+  - Zoho: `EDGE_Verdict` = outcome, `EDGE_Check_Status` ("Not cross-checked" until E3), `EDGE_Score` left empty; Lead Status from the outcome (Pursue: Pre-Qualified; Qualify Further and Insufficient Evidence: Not Contacted; Monitor: Contact in Future; Do Not Pursue: Not Qualified); Description lines name the outcome and check status.
+  - `remote_run`, `smoke_live` and `export_run` print the outcome, rule, checks and challenges; old runs print as before.
 
 **Accept:**
 - Tests pass on SQLite and Postgres (CI).

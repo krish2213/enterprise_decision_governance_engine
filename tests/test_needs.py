@@ -398,3 +398,14 @@ def test_a_bare_source_kind_with_several_sources_stays_unknown():
     fact = {"kind": "employees", "value": "x", "source_id": "news", "sentences": [1]}
     m = build_need_matrix({}, {"facts": [fact]}, [], sources, today=TODAY)
     assert bare(m["dropped"]) == [{"item": "fact", "id": "employees", "reason": "unknown_source"}]
+
+
+def test_evidence_summary_counts_every_cited_item():
+    from edge.needs import evidence_summary
+
+    client = {"needs": [need(), need("N2", (99,))]}
+    m = matrix(client=client)
+    e = evidence_summary(m)
+    assert (e["verified"], e["dropped"], e["total"]) == (2, 1, 3)  # 1 service + 1 need
+    assert e["failure_rate"] == round(1 / 3, 4)
+    assert evidence_summary({})["failure_rate"] is None

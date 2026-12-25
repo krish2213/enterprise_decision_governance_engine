@@ -50,11 +50,27 @@ def test_failed_review_reason_is_short():
     def ask(role, system, user):
         raise RuntimeError(AUTOGEN_ERROR)
 
-    score = {"score": 0.7, "status": "scored", "reasoning_breakdown": {}}
-    r = review({}, {}, score, [], ask=ask)
+    from edge.outcome import decide
+
+    matrix = {
+        "needs": [
+            {
+                "id": "N1",
+                "kind": "stated_priority",
+                "quote": "q",
+                "match": {"label": "Direct", "reason": "r", "service_id": "S1"},
+            }
+        ],
+        "services": [{"id": "S1"}],
+    }
+
+    def decide_with(disputed):
+        return decide(matrix, {"client_doc"}, set(), disputed)
+
+    r = review(matrix, decide_with(set()), {}, decide_with, ask=ask)
     assert r.review_status == "failed"
     _assert_public(r.review_error)
-    _assert_public(r.adjustment_reason)
+    _assert_public(r.summary)
     assert "model_not_found" in r.review_error
 
 

@@ -28,13 +28,9 @@ class RunContext:
             "current_agent": None,
             "current_stage": "initializing",
             "timeline": [],
-            "initial_score": None,
-            "reviewed_score": None,
-            "reviewed_classification": "",
-            "reviewed_dimensions": [],
-            "reasoning_breakdown": {},
-            "adjustment_reason": "",
-            "scoring_status": None,
+            # Decision 0012: the outcome decided by code, before and after the review.
+            "initial_outcome": None,
+            "outcome": None,
             "review_status": None,
             "review_error": None,
         }

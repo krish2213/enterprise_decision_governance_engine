@@ -6,11 +6,20 @@ import hashlib
 import logging
 import os
 
-from edge.scoring import is_missing
 from edge.sentences import number_sentences
 from edge.untrusted import wrap
 
 logger = logging.getLogger("edge")
+
+# Placeholder values tools and agents use for "no data"; never stored as a source.
+_MISSING = {"", "not_available", "n/a", "na", "none", "null", "unknown", "not available"}
+
+
+def is_missing(text) -> bool:
+    if text is None:
+        return True
+    t = str(text).strip().lower()
+    return t in _MISSING or t.startswith("not_available")
 
 
 def make_source_id(kind: str, text: str) -> str:

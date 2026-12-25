@@ -217,3 +217,15 @@ def test_result_explains_the_rule():
     r = run(matrix(needs=[]))
     assert r["rule_text"] and r["reason"]
     assert r["counts"] == {"direct": 0, "partial": 0, "none": 0, "unknown": 0}
+
+
+def test_a_disputed_need_does_not_make_every_need_none():
+    # Disputing the only Direct match leaves a None label, but the disputed need is
+    # uncertain, not None: Qualify Further, not Do Not Pursue.
+    r = run(matrix(needs=[need("N1", "Direct"), need("N2", "None")]), disputed={"N1"})
+    assert (r["outcome"], r["rule"]) == (QUALIFY, 4)
+
+
+def test_disputed_needs_still_count_as_verified_needs():
+    r = run(matrix(needs=[need("N1", "Direct")]), disputed={"N1"})
+    assert r["rule"] == 4

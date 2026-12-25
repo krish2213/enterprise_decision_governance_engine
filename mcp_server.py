@@ -8,7 +8,6 @@ from mcp.server.fastmcp import FastMCP
 
 from edge.dates import news_date
 from edge.repository import get_repository
-from edge.scoring import score_contexts
 from edge.search import SerperClient
 from edge.sources import register_sources
 from error_handler import log_error
@@ -192,63 +191,6 @@ def fetch_target_client_info(org_name: str):
             )
             out[field] = f"not_available — {type(e).__name__}"
     return out
-
-
-# ── Tool: Calculate deterministic compatibility score ─────────────────────────
-
-
-CONTEXT_ARTIFACTS = ("company_context", "client_context")
-
-
-def _scoring_failed(note: str) -> dict:
-    return {
-        "score": None,
-        "proceed": False,
-        "status": "failed",
-        "reasoning_breakdown": {},
-        "decision_note": note,
-    }
-
-
-@tool
-def calculate_relevance_score(run_id: str = ""):
-    """
-    Deterministic compatibility score for this run. Takes no context: it reads the
-    run's stored CompanyContext and ClientContext (saved by the pipeline) and its
-    stored sources, verifies the cited quotes, and scores 6 dimensions. Demand fit
-    uses embeddings; size, financial, regulatory, risk and long-term use typed
-    fields and rules; unverified dimensions are insufficient_evidence.
-    args:
-        run_id: optional; the run is always the one this tool server serves.
-    returns:
-        {score, proceed, status, coverage, reasoning_breakdown, evidence, decision_note}
-    """
-    # The run is fixed by the pipeline (EDGE_RUN_ID); an id or dicts passed by the
-    # agent never change what is scored.
-    run_id = os.getenv("EDGE_RUN_ID") or ""
-    if not run_id:
-        return _scoring_failed("Scoring failed: no run is set for this tool server.")
-    try:
-        repo = get_repository()
-        stored = {kind: repo.get_artifact(run_id, kind) for kind in CONTEXT_ARTIFACTS}
-        missing = [kind for kind, value in stored.items() if not value]
-        if missing:
-            return _scoring_failed(
-                "Scoring failed: missing or empty for this run: " + ", ".join(missing) + "."
-            )
-        result = score_contexts(
-            stored["company_context"], stored["client_context"], repo.list_sources(run_id)
-        )
-        for dim in result.get("failed_dimensions", []):
-            log_error(
-                "scoring",
-                f"dimension_{dim}",
-                RuntimeError(result["reasoning_breakdown"][dim].get("error", "failed")),
-            )
-        return result
-    except Exception as e:
-        log_error("scoring", "calculate_relevance_score", e)
-        return _scoring_failed(f"Scoring failed: {type(e).__name__}: {e}")
 
 
 # Native libraries the tools load. They must be imported before the stdio transport

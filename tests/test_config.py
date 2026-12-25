@@ -191,24 +191,11 @@ def test_review_debate_switch(monkeypatch, value, expected):
     assert config.review_debate_enabled() is expected
 
 
-@pytest.mark.parametrize(
-    "name,value",
-    [
-        ("EDGE_REVIEW_DEBATE", "maybe"),
-        ("EDGE_REVIEW_MAX_CHANGE", "2"),
-        ("EDGE_REVIEW_MAX_CHANGE", "x"),
-    ],
-)
-def test_review_settings_reject_bad_values(monkeypatch, name, value):
-    monkeypatch.setenv(name, value)
+def test_review_debate_rejects_bad_values(monkeypatch):
+    monkeypatch.setenv("EDGE_REVIEW_DEBATE", "maybe")
     with pytest.raises(config.ConfigError) as exc:
-        config.review_debate_enabled() if name == "EDGE_REVIEW_DEBATE" else config.review_max_change()
-    assert name in str(exc.value)
-
-
-def test_review_max_change_default(monkeypatch):
-    monkeypatch.delenv("EDGE_REVIEW_MAX_CHANGE", raising=False)
-    assert config.review_max_change() == 0.10
+        config.review_debate_enabled()
+    assert "EDGE_REVIEW_DEBATE" in str(exc.value)
 
 
 def test_full_read_chars_default_override_and_validation(monkeypatch):

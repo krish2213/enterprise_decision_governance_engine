@@ -129,14 +129,15 @@ def report(run: dict, seconds: float) -> list[str]:
         p = usage[provider]
         out.append(f"{provider}:  {p.get('units', 0)} units in {p.get('calls', 0)} calls")
     review = run.get("review") or {}
-    if review:
+    if review.get("base_score") is not None:
         out.append(
             f"score:         base {review.get('base_score')} -> reviewed "
             f"{review.get('reviewed_score')} ({review.get('classification')})"
         )
     if review.get("review_status"):
         out.append(
-            f"review:        {review.get('review_status')}: {review.get('adjustment_reason') or ''}"
+            f"review:        {review.get('review_status')}: "
+            f"{review.get('summary') or review.get('adjustment_reason') or ''}"
         )
     out += _scoring_lines(run.get("scoring"))
     summary = (run.get("evidence") or {}).get("summary") or {}

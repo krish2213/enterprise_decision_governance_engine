@@ -149,7 +149,10 @@ def decide(
         if name in disputed and check["status"] != "not_applicable":
             check["status"] = "disputed"
 
-    needs = [n for n in m.get("needs") or [] if n.get("id") not in disputed]
+    # A disputed need is still a verified need (rule 2), but its label is uncertain: it
+    # cannot count towards Pursue (rule 4) and cannot make every need None (rule 3).
+    needs = list(m.get("needs") or [])
+    undisputed = [n for n in needs if n.get("id") not in disputed]
     services = m.get("services") or []
     labels = [(n.get("match") or {}).get("label") for n in needs]
     signals = (m.get("timing") or {}).get("signals") or []
@@ -163,12 +166,12 @@ def decide(
     elif not needs or not services:
         rule = 2
         reason = f"{len(needs)} proven client need(s), {len(services)} proven service(s)."
-    elif all(label == "None" for label in labels):
+    elif len(undisputed) == len(needs) and all(label == "None" for label in labels):
         rule = 3
         reason = f"All {len(needs)} need(s) are labelled None."
     elif not any(
-        lbl == "Direct" and n.get("kind") == "stated_priority"
-        for n, lbl in zip(needs, labels, strict=True)
+        (n.get("match") or {}).get("label") == "Direct" and n.get("kind") == "stated_priority"
+        for n in undisputed
     ) or any(c["status"] in ("unknown", "disputed") for c in checks.values()):
         rule = 4
         open_checks = [k for k, c in checks.items() if c["status"] in ("unknown", "disputed")]

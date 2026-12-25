@@ -44,12 +44,61 @@ def excerpt(source_text: str | None, quote: str) -> dict | None:
     }
 
 
+RUBRIC_V1_LABEL = "scored with rubric v1"  # runs before decision 0012 (weighted score)
+
+
+def _parts_with_excerpts(source: str | None, item: dict) -> list[dict]:
+    # One entry per cited part, each with its own excerpt, so the Review screen shows
+    # separate sentences separately and never as one quote.
+    parts = item.get("quote_parts") or ([item["quote"]] if item.get("quote") else [])
+    return [{"text": p, "excerpt": excerpt(source, p)} for p in parts]
+
+
 def evidence(repo, run_id: str) -> dict:
-    """Verified and dropped claims, each with an excerpt of its source, and how many
-    sources of each kind the run stored (counts only, no text)."""
+    """Verified and dropped evidence, each verified item with an excerpt of its source, and
+    how many sources of each kind the run stored (counts only, no text). New runs: every
+    cited item of the need matrix (decision 0012). Runs before it: their scored claims."""
+    sources = repo.list_sources(run_id)
+    by_kind = dict(sorted(Counter(sid.split(":", 1)[0] for sid in sources).items()))
+    matrix = repo.get_artifact(run_id, "need_matrix")
+    if matrix:
+        from edge.needs import evidence_summary
+
+        summary = evidence_summary(matrix)
+        groups = [
+            ("service", matrix.get("services")),
+            ("need", matrix.get("needs")),
+            ("fact", matrix.get("facts")),
+            ("limit", matrix.get("limits")),
+            ("timing", (matrix.get("timing") or {}).get("signals")),
+        ]
+        verified = []
+        for item, rows in groups:
+            for row in rows or []:
+                source = sources.get(row.get("source_id") or "")
+                verified.append(
+                    {
+                        "item": item,
+                        "id": row.get("id") or row.get("kind"),
+                        "statement": row.get("statement") or row.get("value"),
+                        "source_id": row.get("source_id"),
+                        "sentences": row.get("sentences"),
+                        "quote": row.get("quote"),
+                        "excerpt": excerpt(source, row.get("quote", "")),
+                        "parts": _parts_with_excerpts(source, row),
+                    }
+                )
+        return {
+            "rubric_version": "2",
+            "summary": {k: summary[k] for k in ("total", "verified", "dropped", "failure_rate")},
+            "sources_by_kind": by_kind,
+            "note": summary["note"],
+            "verified": verified,
+            "dropped": list(matrix.get("dropped") or []),
+        }
+
     scoring = repo.get_artifact(run_id, "scoring") or {}
     ev = scoring.get("evidence") or {}
-    sources = repo.list_sources(run_id)
 
     def with_excerpt(claim: dict) -> dict:
         keys = ("dimension", "side", "statement", "source_id", "sentences", "quote")
@@ -58,15 +107,13 @@ def evidence(repo, run_id: str) -> dict:
             out["reason"] = claim["reason"]
         source = sources.get(claim.get("source_id") or "")
         out["excerpt"] = excerpt(source, claim.get("quote", ""))
-        # One entry per cited part, each with its own excerpt, so the Review screen shows
-        # separate sentences separately and never as one quote.
-        parts = claim.get("quote_parts") or ([claim["quote"]] if claim.get("quote") else [])
-        out["parts"] = [{"text": p, "excerpt": excerpt(source, p)} for p in parts]
+        out["parts"] = _parts_with_excerpts(source, claim)
         return out
 
     return {
+        "rubric_version": "1",
         "summary": {k: ev.get(k) for k in ("total", "verified", "dropped", "failure_rate")},
-        "sources_by_kind": dict(sorted(Counter(sid.split(":", 1)[0] for sid in sources).items())),
+        "sources_by_kind": by_kind,
         "note": ev.get("note"),
         "verified": [with_excerpt(c) for c in ev.get("verified_claims") or []],
         "dropped": [with_excerpt(c) for c in ev.get("dropped_claims") or []],
@@ -74,10 +121,9 @@ def evidence(repo, run_id: str) -> dict:
 
 
 def scoring(repo, run_id: str) -> dict | None:
-    """The score's breakdown per dimension, and the rule behind the overall status.
-    None before scoring. Claims are left out: `evidence` serves them with excerpts."""
-    from edge.scoring import MIN_COVERAGE, REQUIRED_DIMENSIONS
-
+    """Runs before decision 0012 only ("scored with rubric v1"): the weighted score's
+    breakdown per dimension and the rule behind its status. None for newer runs, which
+    have an outcome instead. Claims are left out: `evidence` serves them with excerpts."""
     data = repo.get_artifact(run_id, "scoring")
     if not data:
         return None
@@ -98,8 +144,10 @@ def scoring(repo, run_id: str) -> dict | None:
         "total_dimensions": data.get("total_dimensions"),
         "status": data.get("status"),
         "coverage": data.get("coverage"),
-        "min_coverage": MIN_COVERAGE,
-        "required_dimensions": list(REQUIRED_DIMENSIONS),
+        "label": RUBRIC_V1_LABEL,
+        # rubric v1's fixed rule (edge/scoring.py, removed with decision 0012)
+        "min_coverage": 0.6,
+        "required_dimensions": ["target_priority_demands"],
         "insufficient_dimensions": data.get("insufficient_dimensions") or [],
         "failed_dimensions": data.get("failed_dimensions") or [],
         "dimensions": dims,
@@ -128,7 +176,11 @@ def redact_status(payload: dict) -> dict:
 
 
 def run_summary(run: dict, pipeline: dict | None, decision: dict | None) -> dict:
-    scores = (pipeline or {}).get("scores") or {}
+    """One row of the runs list. New runs show their outcome; runs before decision 0012
+    show their weighted score, labelled "scored with rubric v1"."""
+    pipeline = pipeline or {}
+    scores = pipeline.get("scores") or {}
+    outcome = pipeline.get("outcome") or {}
     return {
         "run_id": run["run_id"],
         "org_name": run["org_name"],
@@ -136,9 +188,14 @@ def run_summary(run: dict, pipeline: dict | None, decision: dict | None) -> dict
         "status": run["status"],
         "review_status": run.get("review_status"),
         "created_at": run["created_at"],
+        "rubric_version": "2" if outcome else ("1" if scores else None),
+        "rubric_label": RUBRIC_V1_LABEL if scores and not outcome else None,
+        "outcome": outcome.get("outcome"),
+        "rule": outcome.get("rule"),
+        "check_status": pipeline.get("check_status"),
         "initial_score": scores.get("initial_score"),
         "reviewed_score": scores.get("reviewed_score"),
-        "classification": (pipeline or {}).get("classification"),
-        "crm_status": ((pipeline or {}).get("crm") or {}).get("status"),
+        "classification": pipeline.get("classification"),
+        "crm_status": (pipeline.get("crm") or {}).get("status"),
         "decision": (decision or {}).get("decision"),
     }
