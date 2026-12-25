@@ -129,8 +129,9 @@ class GroqAsk:
         self.repo.record_usage(self.run_id, TOKENS, NODE, "tokens", used, cached=False)
         choice = (data.get("choices") or [{}])[0]
         content = ((choice.get("message") or {}).get("content")) or ""
+        finish = choice.get("finish_reason")
         if not content.strip():
-            raise GroqUnavailable(
-                f"Groq returned no answer (finish reason: {choice.get('finish_reason')})"
-            )
+            raise GroqUnavailable(f"Groq returned no answer (finish reason: {finish})")
+        if finish == "length":  # the JSON is cut off; say so rather than "unreadable"
+            raise GroqUnavailable("Groq's reply was cut off (finish reason: length)")
         return content

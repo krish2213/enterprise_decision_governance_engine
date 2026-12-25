@@ -62,6 +62,8 @@ class CrossCheckResult(BaseModel):
     claims: list[Claim] = Field(default_factory=list)
     verdicts: list[Verdict] = Field(default_factory=list)
     unchecked: list[str] = Field(default_factory=list)  # claim ids with no verdict
+    failures: list[str] = Field(default_factory=list)  # every batch failure, with its cause
+    requests: int = 0  # batches sent, retries included
     rejected_items: list[str] = Field(default_factory=list)  # disputed by the cross-check
     dropped_challenges: list[str] = Field(default_factory=list)  # challenge claim ids
     disputed: list[str] = Field(default_factory=list)  # review and cross-check, final
@@ -297,6 +299,9 @@ def cross_check(
     review_disputed = set((review or {}).get("disputed") or [])
     claims = build_claims(matrix, outcome, review, sources)
 
+    failures: list[str] = []
+    sent = 0
+
     def result(status: str, reason: str, verdicts: list[Verdict]) -> CrossCheckResult:
         by_id = {v.id: v for v in verdicts}
         claim_by_id = {c.id: c for c in claims}
@@ -325,6 +330,8 @@ def cross_check(
             rejected_items=rejected,
             dropped_challenges=dropped,
             disputed=sorted(kept | set(rejected)),
+            failures=failures,
+            requests=sent,
         )
 
     if not claims:
@@ -345,28 +352,41 @@ def cross_check(
         else:
             todo.append(c)
 
-    failures: list[str] = []
-    for batch in batches(todo, prompt_tokens):
-        user = user_prompt(batch)
-        try:
-            reply = ask(SYSTEM, user, estimate_tokens(SYSTEM + user))
-        except Exception as e:  # one batch failing leaves its claims unchecked, shown so
-            failures.append(public_message(f"{type(e).__name__}: {e}"))
-            continue
-        got = _parse(reply, batch)
-        if len(got) < len(batch):
-            failures.append(f"{len(batch) - len(got)} claim(s) had no readable verdict.")
-        for v in got:
-            verdicts.append(v)
-            if cache:
-                cache.put(cache_key(model, next(c for c in batch if c.id == v.id)), v)
+    def send(group: list[Claim], budget: int, attempt: str) -> None:
+        nonlocal sent
+        for batch in batches(group, budget):
+            user = user_prompt(batch)
+            ids = ", ".join(c.id for c in batch)
+            sent += 1
+            try:
+                reply = ask(SYSTEM, user, estimate_tokens(SYSTEM + user))
+            except Exception as e:  # this batch's claims stay unchecked; the cause is kept
+                failures.append(f"{attempt} [{ids}]: {public_message(f'{type(e).__name__}: {e}')}")
+                continue
+            got = _parse(reply, batch)
+            if len(got) < len(batch):
+                missing = ", ".join(c.id for c in batch if c.id not in {v.id for v in got})
+                failures.append(f"{attempt} [{ids}]: no readable verdict for {missing}")
+            for v in got:
+                verdicts.append(v)
+                if cache:
+                    cache.put(cache_key(model, next(c for c in batch if c.id == v.id)), v)
+
+    send(todo, prompt_tokens, "first try")
+    # Claims left without a verdict are tried once more, in batches half the size: a
+    # smaller reply is less likely to be cut off.
+    judged = {v.id for v in verdicts}
+    retry = [c for c in todo if c.id not in judged]
+    if retry:
+        send(retry, max(prompt_tokens // 2, 1), "retry")
 
     n = len({v.id for v in verdicts})
     if n == len(claims):
-        return result(CHECKED, f"All {n} claim(s) judged by {model}.", verdicts)
-    cause = failures[0] if failures else "no verdict"
+        note = f" ({len(failures)} batch failure(s) recovered on retry)" if failures else ""
+        return result(CHECKED, f"All {n} claim(s) judged by {model}{note}.", verdicts)
+    cause = "; ".join(failures) if failures else "no verdict"
     if n == 0:
         return result(NOT_CHECKED, f"The cross-check did not run: {cause}", verdicts)
     return result(
-        PARTLY, f"{n} of {len(claims)} claim(s) judged; the rest not checked: {cause}", verdicts
+        PARTLY, f"{n} of {len(claims)} claim(s) judged; the rest not checked. {cause}", verdicts
     )

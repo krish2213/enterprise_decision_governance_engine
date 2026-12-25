@@ -94,14 +94,17 @@ REVIEW = {
 class FakeAsk:
     """Replies with a verdict per claim id; `reject` ids are unsupported."""
 
-    def __init__(self, reject=(), fail_on=None, reply=None):
+    def __init__(self, reject=(), fail_on=None, reply=None, fail_ids=()):
         self.reject, self.fail_on, self.reply = set(reject), fail_on, reply
+        self.fail_ids = set(fail_ids)  # any batch holding one of these claims fails
         self.prompts = []
 
     def __call__(self, system, user, tokens):
         self.prompts.append((system, user, tokens))
         if self.fail_on is not None and len(self.prompts) - 1 in self.fail_on:
             raise RuntimeError("503 Service Unavailable")
+        if any(f"CLAIM {i}:" in user for i in self.fail_ids):
+            raise RuntimeError("Groq's reply was cut off (finish reason: length)")
         if self.reply is not None:
             return self.reply
         ids = [
@@ -186,10 +189,20 @@ def test_a_rejected_challenge_no_longer_disputes_its_item():
 
 
 def test_groq_failing_leaves_the_outcome_and_says_not_cross_checked():
-    r = run(FakeAsk(fail_on={0}))
+    ask = FakeAsk(fail_on=set(range(100)))
+    r = run(ask)
     assert r.check_status == NOT_CHECKED
     assert "503" in r.reason and "Traceback" not in r.reason
     assert r.disputed == ["N2"] and len(r.unchecked) == 5
+    assert r.requests == len(ask.prompts) >= 2  # the first try and one retry
+
+
+def test_a_failed_batch_is_retried_once_in_smaller_batches():
+    ask = FakeAsk(fail_on={0})
+    r = run(ask)
+    assert r.check_status == CHECKED and "recovered on retry" in r.reason
+    assert r.failures and r.failures[0].startswith("first try [N1, N1:match")
+    assert len(ask.prompts) >= 2
 
 
 def test_an_unreadable_reply_is_not_a_pass():
@@ -197,12 +210,15 @@ def test_an_unreadable_reply_is_not_a_pass():
     assert r.check_status == NOT_CHECKED and r.verdicts == []
 
 
-def test_one_failed_batch_of_several_is_partly_cross_checked():
-    ask = FakeAsk(fail_on={1})
+def test_every_failure_is_named_with_its_claims_and_cause():
+    """Live run 9ec1f60a showed only the first of several causes."""
+    ask = FakeAsk(fail_ids={"timing:0"})
     r = run(ask, prompt_tokens=estimate_tokens(SYSTEM) + 250)
-    assert len(ask.prompts) > 2
-    assert r.check_status == PARTLY and r.unchecked
-    assert r.reason.startswith(f"{len(r.verdicts)} of 5 claim(s) judged")
+    assert r.check_status == PARTLY and r.unchecked == ["timing:0"]
+    assert r.reason.startswith("4 of 5 claim(s) judged; the rest not checked.")
+    assert [f.split(" [")[0] for f in r.failures] == ["first try", "retry"]
+    assert all("timing:0" in f and "cut off" in f for f in r.failures)
+    assert all(f in r.reason for f in r.failures)
 
 
 def test_every_request_stays_within_the_prompt_budget():
@@ -371,6 +387,13 @@ def test_groq_errors_name_the_status_never_the_body(repo):
     with pytest.raises(GroqUnavailable) as e:
         groq(repo, FakeHttp(status=429))("s", "u", 10)
     assert "429" in str(e.value) and "secret" not in str(e.value)
+
+
+def test_groq_reply_cut_off_is_named_even_with_some_text(repo):
+    from edge.groq import GroqUnavailable
+
+    with pytest.raises(GroqUnavailable, match="cut off"):
+        groq(repo, FakeHttp(content='{"verdicts": [{"id"', finish="length"))("s", "u", 10)
 
 
 def test_groq_empty_answer_names_the_finish_reason(repo):
