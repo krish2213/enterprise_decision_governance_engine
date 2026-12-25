@@ -34,6 +34,10 @@ services:
         sync: false
       - key: EDGE_ACCESS_CODE # at least 12 characters; without it the API is read-only
         sync: false
+      - key: GROQ_MODEL # the cross-check model (owner, 2026-12-25); limits default to its free plan
+        value: openai/gpt-oss-120b
+      - key: GROQ_API_KEY # without it every run reads "Not cross-checked"
+        sync: false
       - key: EDGE_DAILY_RUN_CAP
         value: "5"
       - key: EDGE_TRUSTED_PROXIES # 1 for direct calls to Render (E1, checked with

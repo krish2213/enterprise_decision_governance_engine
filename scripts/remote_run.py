@@ -207,7 +207,10 @@ def _cross_check_lines(cc: dict | None) -> list[str]:
     """The Groq cross-check: status and why, then each claim it rejected."""
     if not cc:
         return []
-    out = [f"cross-check:   {cc.get('check_status')}: {_short(cc.get('reason'), 120)}"]
+    reason = cc.get("reason") or ""
+    if cc.get("failures"):  # the failures are printed one per line below
+        reason = reason.split(". ", 1)[0] + "."
+    out = [f"cross-check:   {cc.get('check_status')}: {_short(reason, 120)}"]
     claims = {c.get("id"): c for c in cc.get("claims") or []}
     for v in cc.get("verdicts") or []:
         if not v.get("supported"):
@@ -217,6 +220,10 @@ def _cross_check_lines(cc: dict | None) -> list[str]:
             )
     if cc.get("unchecked"):
         out.append(f"  unchecked:   {', '.join(cc['unchecked'])}")
+    for f in cc.get("failures") or []:
+        out.append(f"  failure:     {_short(f, 160)}")
+    if cc.get("requests") is not None:
+        out.append(f"  requests:    {cc['requests']} (retries included)")
     return out
 
 

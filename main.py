@@ -399,7 +399,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             "warning",
         )
 
-    def _decide(matrix: dict, disputed: set[str] | None = None) -> dict:
+    def _decide(
+        matrix: dict, disputed: set[str] | None = None, confirmed: set[str] | None = None
+    ) -> dict:
         # The six ordered rules (decision 0012), from the verified matrix only. A check
         # is unknown only when its sources failed or were never collected, so the run's
         # collected source kinds and failed fetch stages are passed in.
@@ -408,6 +410,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             source_kinds={sid.split(":", 1)[0] for sid in repo.list_sources(run_id)},
             failed_stages={e["stage"] for e in repo.list_errors(run_id)},
             disputed=disputed,
+            confirmed=confirmed,
         )
 
     def _cross_check(matrix: dict, result_review: dict) -> dict:
@@ -417,7 +420,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         except ConfigError as e:
             unavailable = f"Groq settings are invalid: {e}"
         if settings is None and unavailable is None:
-            unavailable = "GROQ_API_KEY or GROQ_MODEL is not set."
+            missing = [n for n in ("GROQ_API_KEY", "GROQ_MODEL") if not os.getenv(n, "").strip()]
+            unavailable = f"{' and '.join(missing)} not set on the server."
         ask = GroqAsk(settings, repo, run_id) if settings else None
         try:
             return cross_check(
@@ -439,6 +443,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "rejected_items": [],
                 "dropped_challenges": [],
                 "disputed": list(result_review.get("disputed") or []),
+                "confirmed": [],
             }
 
     def _store_outcome(result: dict) -> None:
@@ -1011,8 +1016,11 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             repo.save_artifact(run_id, "cross_check", result_cc)
             _state["check_status"] = result_cc["check_status"]
             _state["check_reason"] = result_cc["reason"]
-            if set(result_cc["disputed"]) != set(_state["outcome"].get("disputed") or []):
-                _store_outcome(_decide(matrix, set(result_cc["disputed"])))
+            # Decided again with the cross-check's disputes, and Pursue only on claims it
+            # confirmed (owner, 2026-12-25).
+            _store_outcome(
+                _decide(matrix, set(result_cc["disputed"]), set(result_cc.get("confirmed") or []))
+            )
             _emit(
                 "auditor",
                 "cross_check",

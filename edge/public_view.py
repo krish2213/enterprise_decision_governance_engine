@@ -89,7 +89,9 @@ def evidence(repo, run_id: str) -> dict:
                     }
                 )
         return {
-            "rubric_version": "2",
+            "rubric_version": (repo.get_artifact(run_id, "outcome") or {}).get(
+                "rubric_version", "2"
+            ),
             "summary": {k: summary[k] for k in ("total", "verified", "dropped", "failure_rate")},
             "sources_by_kind": by_kind,
             "note": summary["note"],
@@ -188,7 +190,7 @@ def run_summary(run: dict, pipeline: dict | None, decision: dict | None) -> dict
         "status": run["status"],
         "review_status": run.get("review_status"),
         "created_at": run["created_at"],
-        "rubric_version": "2" if outcome else ("1" if scores else None),
+        "rubric_version": outcome.get("rubric_version") if outcome else ("1" if scores else None),
         "rubric_label": RUBRIC_V1_LABEL if scores and not outcome else None,
         "outcome": outcome.get("outcome"),
         "rule": outcome.get("rule"),

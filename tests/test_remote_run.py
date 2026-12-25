@@ -428,3 +428,24 @@ def test_outcome_runs_print_no_v1_score_or_dimension_lines():
     text = "\n".join(remote_run.report(view, 1.0))
     assert "scoring:" not in text and "none written" not in text and "?/" not in text
     assert "sources:       client_doc 1" in text and "OUTCOME:       Monitor" in text
+
+
+def test_cross_check_lines_show_every_failure_and_each_rejection():
+    cc = {
+        "check_status": "Partly cross-checked",
+        "reason": "11 of 19 claim(s) judged; the rest not checked. first try [a]: x; retry [a]: y",
+        "claims": [{"id": "N1:match", "claim": "S1 fully meets N1"}],
+        "verdicts": [{"id": "N1:match", "supported": False, "reason": "not stated"}],
+        "unchecked": ["timing:0"],
+        "failures": ["first try [timing:0]: cut off", "retry [timing:0]: cut off"],
+        "requests": 5,
+    }
+    text = "\n".join(remote_run.report({"cross_check": cc}, 1.0))
+    assert (
+        "cross-check:   Partly cross-checked: 11 of 19 claim(s) judged; the rest not checked."
+        in text
+    )
+    assert "  rejected N1:match: S1 fully meets N1 | not stated" in text
+    assert "  failure:     first try [timing:0]: cut off" in text
+    assert "  failure:     retry [timing:0]: cut off" in text
+    assert "  requests:    5 (retries included)" in text
