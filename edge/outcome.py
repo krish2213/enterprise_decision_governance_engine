@@ -53,10 +53,20 @@ DISTRESS_KINDS = {"news", "web_financial_health_signals"}
 
 _FIGURE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(k|thousand|million|m)?\b", re.I)
 _SCALE = {"k": 1_000, "thousand": 1_000, "m": 1_000_000, "million": 1_000_000}
+# A count of these is not a headcount (live run 9c59d500 filed "over 18,000 restaurants"
+# as employees); "40 stores" must never prove a company too small.
+_NOT_PEOPLE = re.compile(
+    r"\b(restaurants?|locations?|stores?|outlets?|sites?|branch(es)?|franchises?|units?"
+    r"|markets?|countries|customers?|clients?|members?hips?|users?|patients?|beds?)\b",
+    re.I,
+)
 
 
 def headcount(value: str, quote: str) -> int | None:
-    """The first figure in a stated headcount, if that figure also appears in its quote."""
+    """The first figure in a stated headcount, if that figure also appears in its quote.
+    None when the value counts something other than people (restaurants, stores...)."""
+    if _NOT_PEOPLE.search(value or ""):
+        return None
     m = _FIGURE.search(value or "")
     if not m:
         return None
@@ -269,6 +279,26 @@ def _decide(
     }
 
 
+def subject(matrix: dict, item: str | None) -> str:
+    """What an item is about, in words: a need's or timing signal's statement, or the
+    deal-breaker check's name. Lets a reader (or the Outreach Strategist) see what an id
+    such as "N1" refers to."""
+    if not item:
+        return ""
+    for n in (matrix or {}).get("needs") or []:
+        if n.get("id") == item:
+            return n.get("statement") or ""
+    if item.startswith("timing:") and item[7:].isdigit():
+        signals = ((matrix or {}).get("timing") or {}).get("signals") or []
+        i = int(item[7:])
+        return signals[i].get("statement") or "" if i < len(signals) else ""
+    return {
+        "size": "client size",
+        "regulation": "regulations",
+        "distress": "financial distress",
+    }.get(item, "")
+
+
 def _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed) -> list[dict]:
     """Open facts that do not change the outcome, so the approver sees what is missing."""
     gaps = []
@@ -282,11 +312,13 @@ def _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed
                 }
             )
     for item in sorted(disputed):
+        about = subject(m, item)
         gaps.append(
             {
                 "kind": "disputed",
                 "id": item,
-                "text": f"{item} is disputed (by the review or the cross-check).",
+                "text": f"{item} is disputed (by the review or the cross-check)."
+                + (f" {item}: {about}" if about else ""),
             }
         )
     if size["status"] == "not_found":
@@ -372,6 +404,19 @@ def could_change(
     for n in m.get("needs") or []:
         nid, label = n.get("id"), (n.get("match") or {}).get("label")
         if nid in disputed:
+            # A disputed Partial or Unknown need may still be found Direct or None once
+            # checked (run 9c59d500: the review and the cross-check both said N2 was more
+            # than Partial); the check also clears its dispute.
+            if label in ("Unknown", "Partial"):
+                for to in ("Direct", "None"):
+                    tries.append(
+                        (
+                            "need",
+                            nid,
+                            f"{nid} (disputed, {label}) is checked and found {to}",
+                            {"matrix": _with_need(m, nid, label=to), "disputed": disputed - {nid}},
+                        )
+                    )
             continue
         if label in ("Unknown", "Partial"):
             for to in ("Direct", "None"):
@@ -448,6 +493,7 @@ def could_change(
                     "if": condition,
                     "outcome": r["outcome"],
                     "rule": r["rule"],
+                    "subject": subject(m, item),
                     "text": f"If {condition}: {r['outcome']} (rule {r['rule']}).",
                 }
             )

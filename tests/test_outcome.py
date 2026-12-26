@@ -368,3 +368,39 @@ def test_could_change_leaves_the_matrix_untouched():
     before = copy.deepcopy(m)
     run(m)
     assert m == before
+
+
+# ── found in live run 9c59d500 ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "value", ["over 18,000 restaurants", "40 stores", "120 locations", "85 markets"]
+)
+def test_counts_of_things_are_not_headcounts(value):
+    from edge.outcome import headcount
+
+    assert headcount(value, value) is None
+
+
+def test_forty_stores_never_prove_a_company_too_small():
+    r = run(matrix(facts=[fact("employees", "40 stores")]))
+    assert r["deal_breakers"]["size"]["status"] == "not_found" and r["outcome"] == PURSUE
+
+
+def test_a_disputed_partial_need_may_still_be_found_direct():
+    m = matrix(needs=[need("N1", "Partial")], facts=SIZED)
+    r = run(m, disputed={"N1"})
+    assert r["outcome"] == QUALIFY
+    assert ("N1 (disputed, Partial) is checked and found Direct", PURSUE) in [
+        (c["if"], c["outcome"]) for c in r["could_change"]
+    ]
+
+
+def test_open_items_name_their_subject():
+    from edge.outreach import open_items
+
+    r = run(matrix(facts=SIZED), disputed={"N1"})
+    assert r["could_change"][0]["subject"] == "need N1"
+    gap = next(g for g in r["gaps"] if g["kind"] == "disputed")
+    assert gap["text"].endswith("N1: need N1")
+    assert open_items(r)[0]["text"].endswith("(N1: need N1)")
