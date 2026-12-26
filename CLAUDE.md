@@ -7,7 +7,7 @@ Two versions exist:
 - **v1 (legacy)** — the original app, **archived**: preserved on tag `v1.0.0` and branch `release/v1.x`, runnable locally, **not deployed publicly and not maintained**.
 - **v2 (current)** — the rebuilt, auditable app with the new UI, deployed as a live MVP. Lives on `main`; this is what gets built, tested, released and deployed.
 
-Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed as a **live, end-to-end MVP** (real runs, real Zoho CRM after human approval), keep v1 preserved as the before/after story, and deploy v2 only. Direction changed by the owner on 2026-12-21 (see `docs/decisions/0005`–`0008`); scoring replaced by a qualification outcome on 2026-12-23 (`docs/decisions/0012`). Phases are in `PLAN.md`; hosting and release details are in `DEPLOYMENT.md`. Work one phase at a time. **If `RUN_BRIEF.md` exists and you were started with it, you are in an unattended session: follow `RUN_BRIEF.md`, which overrides any instruction below that asks you to wait for the owner.**
+Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed as a **live, end-to-end MVP** (real runs, real Zoho CRM after human approval), keep v1 preserved as the before/after story, and deploy v2 only. Direction changed by the owner on 2026-12-21 (see `docs/decisions/0005`–`0008`); scoring replaced by a qualification outcome on 2026-12-23 (`docs/decisions/0012`). Phases are in `PLAN.md`; hosting and release details are in `DEPLOYMENT.md`. Work one phase at a time.
 
 ## Versions and branches (read before touching any code)
 - The tag `v1.0.0` and the branch `release/v1.x` are **already pushed**. Do not recreate, move or delete them. Confirm they exist on the remote before starting. Never rewrite history on either.
@@ -25,7 +25,7 @@ Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed 
 ## Hard rules
 1. **Zero cost.** Free tiers and open source only. Never add a paid service. If a free service needs a payment card, stop and ask the owner.
 2. **Keep all 8 agents** in v2: the 7 CrewAI agents and the Researcher (added by the owner on 2026-12-26, decision 0014). Do not merge, remove or rename roles. Deterministic steps may sit between agents. If keeping all 8 agents costs too many LLM calls for the free quota, stop and ask the owner before changing this rule.
-3. **Ask before adding any dependency.** State why and the licence. Pin exact versions. Remove unused ones. (Unattended: only the pre-approved list in `RUN_BRIEF.md`; log any other need in `docs/BLOCKERS.md` and continue.)
+3. **Ask before adding any dependency.** State why and the licence. Pin exact versions. Remove unused ones.
 4. **Version policy.** Use the latest releases of CrewAI, `mcp` and `mcpadapt` that pass the full test suite (including the real MCP stdio test) and the live smoke run; then pin them exactly. No major-version cap in advance (owner, 2026-12-22). `crewai-tools` is not used (decision 0013). Never run an unpinned install. An upgrade is its own commit, with the test output.
 5. **Secrets.** Never read, print, log or commit `.env` or keys. Edit only `.env.example`, keeping names identical to what the code reads. Production secrets live in the host's secret store, never in images or the repo.
 6. **No scope creep.** Not using: EKS or any paid cloud cluster, n8n, Zapier, cognee, NewsAPI. AutoGen was removed in Phase 5a and stays out. **Groq (free tier) is allowed** as a second LLM provider (owner, 2026-12-22), used only as the claim cross-checker (decision 0012) unless the owner widens it; its calls are counted, capped and cached like Gemini's (hard rule 10), its limits live in configuration, and any package follows hard rule 3.
@@ -74,18 +74,18 @@ Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed 
 
 ## Commands
 - Backend install: `pip install -r requirements.txt -c constraints.txt`
-- Backend run: `python api.py` (development); `python -m edge.serve` (waitress, production; once Phase B exists)
+- Backend run: `python api.py` (development); `python -m edge.serve` (waitress, production)
 - Tests: `pytest -q`
 - Lint and format: `ruff check . && ruff format --check .`
 - Frontend: `cd frontend && npm ci && npm run build`
 - Local full stack: backend as above plus `cd frontend && npm run dev` (no Docker)
 
 ## How to work
-- Interactive sessions: start each phase in plan mode, list files to change and why, then wait for approval. Unattended sessions: write the plan into `docs/run-log.md` and proceed without waiting.
+- Start each phase in plan mode, list files to change and why, then wait for approval.
 - One branch per phase (`phase-1-correctness`, ...). Small commits, clear messages.
 - Failing test first, then the fix. Run the suite before declaring done.
 - Unit tests must not call live LLM or search APIs; use fakes or recorded responses.
-- When unsure about a library or a hosting platform's current terms, read the current official docs rather than assuming (unattended sessions have no web access: log the question in `docs/BLOCKERS.md`, code behind an interface with a fake, and move on). Do a short spike before committing to: LangGraph + CrewAI wrapping, the Gemini model name, Langfuse or Phoenix tracing, search/news API limits, and the chosen host's free-tier limits and region.
+- When unsure about a library or a hosting platform's current terms, read the current official docs rather than assuming (without web access: log the question in `docs/BLOCKERS.md`, code behind an interface with a fake, and move on). Do a short spike before committing to: LangGraph + CrewAI wrapping, the Gemini model name, Langfuse or Phoenix tracing, search/news API limits, and the chosen host's free-tier limits and region.
 - After each phase, update `README.md`, `DEPLOYMENT.md` if affected, and `docs/decisions/` (choice, alternatives rejected, why).
 
 ## Owner-supplied inputs (never fabricate)

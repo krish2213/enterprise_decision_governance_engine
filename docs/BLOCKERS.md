@@ -1,21 +1,24 @@
 # Blockers and owner questions
 
-Each entry: what is blocked, why, and the default applied in this unattended session.
+Each entry: what is blocked, why, and the default applied. Entries are kept as a record once resolved.
+
+**Still open (2026-12-26):** B6 and B16 (Zoho scopes, custom fields and the first real push; Gemini embedding limits; Groq's and Gemini's terms for a public site; the Vercel rewrite), B12 (thinking level, watched in live runs), B17 (Groq request details, confirmed in live runs so far but not in Groq's docs) and B18's news-page metadata. All others are resolved or superseded.
 
 ## B1 — `.env` present in the working folder
 - Found `.env` in the repo root. Per the brief it was **not read or printed**. It is git-ignored and not tracked.
 - Default applied: left untouched. Owner: confirm it holds only development keys and is never copied into images or commits.
-- Update 2026-12-21: `.env` is no longer in the working folder (existence checked only).
+- Update 2026-12-21: `.env` is no longer in the working folder (existence checked only). **Closed.**
 
 ## B2 — `.venv` vs existing `venv/`
 - The brief says create `.venv` if none is active. An existing `venv/` already has the full stack.
-- Default applied: reused `venv/` (see run log). Owner: on a fresh Linux clone, create a new venv and install from `requirements.txt` + `requirements-dev.txt`; that fresh install was **not** verified this session (offline).
+- **Closed:** development now uses `.venv`, and CI installs from scratch on Linux on every pull request.
+- Default applied at the time: reused `venv/`. Owner: on a fresh Linux clone, create a new venv and install from `requirements.txt` + `requirements-dev.txt`; that fresh install was **not** verified this session (offline).
 
 ## B3 — CrewAI version
 - CLAUDE.md asks to pin one tested CrewAI 1.15.x. Installed and pinned: `crewai==1.11.0`, `crewai-tools==1.11.0`, `mcp==1.26.0` (below 2.0 as required).
 - Upgrading is not on the pre-approved list and cannot be tested offline. Default applied: keep 1.11.0. Owner: upgrade to a 1.15.x in an online session and run the suite plus one recorded run.
 - 2026-12-22: rule 4 changed (decision 0011): move to the latest CrewAI, `crewai-tools` and `mcp` releases that pass the suite and a live smoke run, with no 1.15.x or below-2.0 cap.
-- **Upgraded 2026-12-23 (Phase E2 step 0, owner-approved online install):** `crewai[google-genai]==1.15.54`, `crewai-tools[mcp]==1.15.54`, `mcp==1.30.0`. `mcp` 2.4.1 exists but both CrewAI packages require `mcp<2`, so 1.30.0 is the latest usable. Moved with them: `python-dotenv` 1.2.4 (CrewAI needs >=1.2.2), `pydantic` 2.14.4, `requests` 2.34.2 (`crewai-tools` needs newer). CrewAI no longer pulls `chromadb`, `kubernetes`, `huggingface_hub`, `tokenizers` or `docker`; it now pulls `lancedb` and `qdrant-client` (not imported by EDGE). Verified: a fresh venv installs from `requirements-dev.txt` with `pip check` clean; 445 tests pass there and in `.venv`; ruff clean; the Gemini model routing rule in `config.gemini_model()` is unchanged in 1.15.54 source. Offline memory floor (Windows): 362 → 377 MB (API 222 → 245, tool server 140 → 132). Then the tool-server trim (same day): plain-HTTPS embeddings, no `numpy` preload; floor 336 MB (tool server 91 MB). Live smoke run on Render: passed 2026-12-24 (run 1d783f89, `DEPLOYMENT.md` section 9).
+- **Upgraded 2026-12-23 (Phase E2 step 0, owner-approved online install):** `crewai[google-genai]==1.15.54`, `crewai-tools[mcp]==1.15.54`, `mcp==1.30.0`. `mcp` 2.4.1 exists but both CrewAI packages require `mcp<2`, so 1.30.0 is the latest usable. Moved with them: `python-dotenv` 1.2.4 (CrewAI needs >=1.2.2), `pydantic` 2.14.4, `requests` 2.34.2 (`crewai-tools` needs newer). CrewAI no longer pulls `chromadb`, `kubernetes`, `huggingface_hub`, `tokenizers` or `docker`; it now pulls `lancedb` and `qdrant-client` (not imported by EDGE). Verified: a fresh venv installs from `requirements-dev.txt` with `pip check` clean; 445 tests pass there and in `.venv`; ruff clean; the Gemini model routing rule in `config.gemini_model()` is unchanged in 1.15.54 source. Offline memory floor (Windows): 362 → 377 MB (API 222 → 245, tool server 140 → 132). Then the tool-server trim (same day): plain-HTTPS embeddings, no `numpy` preload; floor 336 MB (tool server 91 MB). Live smoke run on Render: passed 2026-12-24 (run 1d783f89, `docs/live-runs.md`). `crewai-tools` was removed the next day (decision 0013).
 
 ## B4 — `pypdf` missing
 - `rag/doc_loader.py` uses `PyPDFLoader`, which needs `pypdf`; it is not installed, so PDF uploads fail. TXT works.
@@ -60,7 +63,8 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 
 ## B10 — Current frontend shows 0% for null scores
 - Since Phase 2A the API returns `null` for scores when evidence is insufficient (`lead.score`, `scores.*_score`, `reasoning_breakdown.<dim>.cosine_similarity`/`weighted_score`, `scores.delta`). The old UI coerces these with `|| 0`: `ResultsDashboard.jsx` lines 77, 463, 469, 671, 840 and `utils/pdfGenerator.jsx` lines 483, 554-558, 664-665, 741. So "insufficient evidence" is shown as **0%**, and a missing delta as **+0.0%**. The UI also ignores the new `status`, `review_status` and per-dimension `status` fields.
-- Not fixed: `frontend/` was out of scope for these sessions. Default applied: documented in `docs/api-changes.md`. Owner: the v2 UI (Phase 7) must render `null` as "Insufficient evidence", not 0%; until then do not use the old UI's numbers for runs with insufficient evidence.
+- **Closed (Phase F):** the old UI, including these files, was removed; the new UI shows Insufficient Evidence as an outcome.
+- Not fixed at the time: `frontend/` was out of scope for those sessions. Default applied: documented in `docs/api-changes.md`. Owner: the v2 UI (Phase 7) must render `null` as "Insufficient evidence", not 0%; until then do not use the old UI's numbers for runs with insufficient evidence.
 
 ## B11 — Gemini daily quota reset time — RESOLVED 2026-12-21
 - `edge/llm_budget.py` counts the daily budget from **UTC midnight**. Google's reset time for free-tier daily quotas was not checked (no web access in unattended sessions; nothing checked since). If Google resets at a different time (for example midnight Pacific time), the guard may allow calls Google rejects, or block calls Google would allow, for part of each day.
@@ -79,7 +83,8 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Run `f9c82e3baeb44639bb5b106102bcce5e` (smoke test) stopped responding at its first tool call, after 1 Gemini call. It was marked failed (interrupted) by hand.
 - Cause, found offline with a stack dump: the tool server hung while importing numpy during the call (chromadb ← langchain_chroma), while another thread was reading stdin. Likely a Windows-specific lock between the pipe read and native library start-up (inferred, not proven). The stdout channel was clean: only protocol messages.
 - Fixed: native libraries are imported before the server starts (`5394359`); tool prints go to stderr (`95c2cd4`); every tool call has a time limit and a timeout fails the run (`dc3c75a`); Ctrl+C in `scripts/smoke_live.py` marks the run failed (`3d10b3d`).
-- Still to verify: one live smoke run end to end. Cold start of the tool server takes about 45 s on this machine (CrewAI allows 120 s).
+- Verified: live runs complete end to end since 2026-12-21 (`docs/live-runs.md`). **Closed.**
+- Was still to verify: one live smoke run end to end. Cold start of the tool server takes about 45 s on this machine (CrewAI allows 120 s).
 
 ## B14 — Advocate/Skeptic review not yet run live (Phase 5a) — first live run done 2026-12-21
 - Owner's smoke run 2d376f15: review completed; both roles returned parseable JSON; 1 finding accepted, 0 rejected; 19 Gemini calls for the complete run. One run is not enough to judge reliability; keep watching for unparseable replies. Original notes below.
@@ -100,7 +105,7 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 ## B16 — Open checks for the live MVP (added 2026-12-21; each is verified when its phase is reached, not assumed)
 - **Gemini project tier — RESOLVED 2026-12-22 (owner screenshots):** the key's project "EDGE v2" is on the **Free tier, no billing set up**, so calls cost $0. Google's pricing page lists `gemini-embedding-001` as "Free of charge" on the free tier ($0.15 per 1M input tokens on paid). Keep billing off; if it is ever set up, hard rule 1 applies.
 - **Gemini embedding model:** `gemini-embedding-001` (chosen 2026-12-21). Still open: its free-tier RPM, TPM and RPD for this project (AI Studio rate-limits page). The Batch API's "enqueued tokens" limit does not apply: EDGE embeds synchronously.
-- **Render:** whether the final "Deploy Web Service" click asks for a card (seen: none up to the instance-type step); peak memory of API plus tool server during a real run against the 512 MB limit (offline floor on Windows: 361 MB, Phase B); cold-start time; the Blueprint field names in `render.yaml`.
+- **Render — DONE:** deployed on the free plan (2026-12-22); peak program memory and cold start are measured in `docs/live-runs.md`.
 - **Postgres — DONE:** CI runs the suite on Postgres; green for Phase C (PR #23, owner-reported 2026-12-22).
 - **Vercel:** behaviour of the `/api/*` external rewrite while Render is waking (the UI retries either way); Hobby terms for a personal portfolio demo.
 - **Zoho (India, Free edition):** scopes needed for `Leads/upsert` versus insert; whether Free edition allows the `EDGE_*` custom fields; the `api_domain` and `accounts-server` values returned for an India account. Checked on the first real push.
@@ -119,5 +124,6 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - **Settled with one real read** (2026-12-26, `https://en.wikipedia.org/wiki/Burger_King`): `POST https://scrape.serper.dev` with `X-API-KEY` and `{"url": ..., "includeMarkdown": true}` answered HTTP 200 with `text` (str), `markdown` (str), `metadata` (dict; here only `og:*` and `title` keys), `jsonld` (dict, with `datePublished` 2003-01-04 and `dateModified` 2026-12-17) and `credits` (int, **2**). The client sends exactly this request, charges the reported credits and reads the publish date from `jsonld.datePublished` (never `dateModified`), then from publish-date metadata keys. Still to see live: a news page's metadata keys.
 - Original note:
 - Written without web access and not checked in Serper's docs: the endpoint `https://scrape.serper.dev` (POST `{"url": ...}` with the `X-API-KEY` header), the response fields `text`, `metadata` and `jsonld`, and a `credits` field. When a response gives no `credits`, 2 credits are charged (an outside review cited a competitor's comparison listing 2 per page).
+- Update 2026-12-26: live runs 9e8f54a9 and f36ea40d each read 2 pages and confirmed a finding, so page text is read live. A news page's metadata keys are still not recorded.
 - Check on the first live research run: `research` artifact steps show page text read (not empty), the `serper` usage of kind `scrape` and its credits, and a publish date taken from `structured data` or `page metadata` for at least one news page.
 - If the endpoint or fields differ, only `SerperPageReader` in `edge/search.py` changes.

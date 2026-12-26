@@ -96,6 +96,9 @@ class RunRepository(Protocol):
         self, run_id: str, event: str, actor: str = "", detail: dict | None = None
     ) -> None: ...
     def list_audit(self, run_id: str) -> list[dict]: ...
+    def list_audit_all(self, limit: int = 100, run_ids: set[str] | None = None) -> list[dict]: ...
+    def artifacts_for(self, run_ids: list[str], kinds: tuple[str, ...]) -> dict: ...
+    def states_for(self, run_ids: list[str]) -> dict[str, dict]: ...
 
 
 class SqlRunRepository:
@@ -489,6 +492,53 @@ class SqlRunRepository:
                 }
                 for r in rows
             ]
+
+    def list_audit_all(self, limit: int = 100, run_ids: set[str] | None = None) -> list[dict]:
+        """Audit events across runs, newest first, each with its run's company name; with
+        run_ids, only those runs' events."""
+        if run_ids is not None and not run_ids:
+            return []
+        with self._session() as s:
+            q = select(AuditEntry, Run.org_name).join(Run, Run.id == AuditEntry.run_id)
+            if run_ids is not None:
+                q = q.where(AuditEntry.run_id.in_(run_ids))
+            rows = s.execute(
+                q.order_by(AuditEntry.created_at.desc(), AuditEntry.id.desc()).limit(limit)
+            ).all()
+            return [
+                {
+                    "run_id": r.run_id,
+                    "org_name": org,
+                    "event": r.event,
+                    "actor": r.actor,
+                    "detail": json.loads(r.detail_json or "{}"),
+                    "created_at": _iso(r.created_at),
+                }
+                for r, org in rows
+            ]
+
+    def artifacts_for(self, run_ids: list[str], kinds: tuple[str, ...]) -> dict:
+        """{run_id: {kind: data}} for many runs in one query (the runs list)."""
+        if not run_ids:
+            return {}
+        with self._session() as s:
+            rows = s.execute(
+                select(RunArtifact.run_id, RunArtifact.kind, RunArtifact.data_json).where(
+                    RunArtifact.run_id.in_(run_ids), RunArtifact.kind.in_(kinds)
+                )
+            ).all()
+        out: dict = {}
+        for rid, kind, data in rows:
+            out.setdefault(rid, {})[kind] = json.loads(data)
+        return out
+
+    def states_for(self, run_ids: list[str]) -> dict[str, dict]:
+        """{run_id: state} for many runs in one query."""
+        if not run_ids:
+            return {}
+        with self._session() as s:
+            rows = s.execute(select(Run.id, Run.state_json).where(Run.id.in_(run_ids))).all()
+        return {rid: json.loads(data or "{}") for rid, data in rows}
 
     # ── single-use OAuth states ─────────────────────────────────────────────
     @staticmethod

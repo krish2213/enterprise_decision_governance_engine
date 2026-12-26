@@ -19,7 +19,7 @@
 - A fresh venv built only from `requirements-dev.txt`, with `pip check` clean.
 - The full suite, including the real MCP stdio test and a new real-session test through `McpToolServer`.
 - A test that importing the pipeline does not load `crewai_tools`.
-- One live run on Render (`819f9348`, 2026-12-24). The API process peak fell from 375 to 300.5 MB on Linux. The tool server peaked at 97.4 MB, and program memory at 334.7 MB of 512 (`DEPLOYMENT.md` section 9). The run then failed for an unrelated reason: the Auditor did not call the review tool, which is a plain CrewAI tool and not part of MCP. That is fixed separately.
+- One live run on Render (`819f9348`, 2026-12-24). The API process peak fell from 375 to 300.5 MB on Linux. The tool server peaked at 97.4 MB, and program memory at 334.7 MB of 512 (`docs/live-runs.md`). The run then failed for an unrelated reason: the Auditor did not call the review tool, which is a plain CrewAI tool and not part of MCP. That is fixed separately.
 
 **Alternatives rejected:**
 - **CrewAI's built-in MCP client (`Agent(mcps=...)`):** it starts servers per agent inside the agent. That would bypass EDGE's per-tool time limits and the single tool server shared by one run.

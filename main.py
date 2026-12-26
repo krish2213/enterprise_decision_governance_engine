@@ -46,6 +46,7 @@ from edge.outreach import (
     DRAFT_NOTE,
     MAX_QUESTIONS,
     NOT_GENERATED,
+    client_rejected_requirements,
     keep_questions,
     open_items,
     outreach_evidence,
@@ -1467,15 +1468,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "tool_start",
                 )
 
-                # Requirements whose client-side claim the cross-check rejected: the first
-                # call asks whether the client requires them (owner, 2026-12-26).
-                req_ids = {r.get("id") for r in matrix.get("requirements") or []}
-                client_rejected = {
-                    v.get("id")
-                    for v in result_cc.get("verdicts") or []
-                    if v.get("supported") is False and v.get("id") in req_ids
-                }
-                items = open_items(outcome, matrix, client_rejected)
+                items = open_items(outcome, matrix, client_rejected_requirements(matrix, result_cc))
                 # The verified items the emails may rest on, by id (owner, 2026-12-26).
                 evidence = outreach_evidence(matrix, set(outcome.get("disputed") or []))
 
@@ -1628,6 +1621,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         "first_call_questions": [],
                     }
                     _state["outreach_error"] = outreach_payload["message"]
+                    _log_stage("Outreach Drafting — Failed")
                     log_error(
                         "outreach",
                         "outreach_strategist",

@@ -40,18 +40,6 @@ class PipelineError(Exception):
     pass
 
 
-class RateLimitError(PipelineError):
-    """Raised when any API hits rate/token limits."""
-
-    pass
-
-
-class ToolFailureError(PipelineError):
-    """Raised when an MCP tool fails."""
-
-    pass
-
-
 class StageCriticalError(PipelineError):
     """Raised when a stage fails critically and cannot recover."""
 
