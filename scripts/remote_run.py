@@ -150,6 +150,7 @@ def report(run: dict, seconds: float) -> list[str]:
     out += _claim_lines(run.get("evidence") or {})
     out += _outcome_lines(run.get("outcome"))
     out += _cross_check_lines(run.get("cross_check"))
+    out += _research_lines(run.get("research"))
     out += _need_lines(run.get("need_matrix"))
     out += _step_lines(run.get("steps") or [])
     mem = run.get("resources") or {}
@@ -227,6 +228,52 @@ def _cross_check_lines(cc: dict | None) -> list[str]:
         out.append(f"  failure:     {_short(f, 160)}")
     if cc.get("requests") is not None:
         out.append(f"  requests:    {cc['requests']} (retries included)")
+    return out
+
+
+def _research_lines(r: dict | None) -> list[str]:
+    """The Researcher (decision 0014): status, outcome before and after, each item's
+    result, the plan and every step, rejected ones included."""
+    if not r:
+        return []
+    before = r.get("outcome_before") or {}
+    after = r.get("outcome_after") or {}
+    u = r.get("usage") or {}
+    out = [
+        f"research:      {r.get('status')}: {_short(r.get('reason'), 110)}",
+        f"  outcome:     {before.get('outcome')} (rule {before.get('rule')}) -> "
+        f"{after.get('outcome')} (rule {after.get('rule')})",
+    ]
+    if u:
+        out.append(
+            f"  used:        {u.get('llm_calls')} Gemini calls, {u.get('searches')} searches, "
+            f"{u.get('page_reads')} page reads"
+        )
+    for p in r.get("plan") or []:
+        out.append(f"  plan:        [{p.get('item')}] {_short(p.get('why'), 90)}")
+    for st in r.get("steps") or []:
+        what = st.get("query") or st.get("url") or st.get("reason") or ""
+        tail = st.get("rejected") and f"REJECTED: {st['rejected']}" or st.get("summary") or ""
+        if st.get("error"):
+            tail = f"ERROR: {st['error']}"
+        direction = f" {st['direction']}" if st.get("direction") else ""
+        out.append(
+            f"  step {st.get('n')}:{' ' * (7 - len(str(st.get('n'))))}{st.get('action')}{direction} "
+            f"[{st.get('item')}] {_short(what, 70)} | {_short(tail, 80)}"
+        )
+        if (st.get("check") or {}).get("reason"):
+            out.append(f"               check: {_short(st['check']['reason'], 100)}")
+    for i in r.get("items") or []:
+        f = i.get("finding") or {}
+        detail = f" | {_short(f.get('value'), 60)}" if f.get("value") else ""
+        if f.get("date"):
+            detail += f" | {f['date']} ({f.get('date_source')})"
+        if f.get("url"):
+            detail += f" | {f['url']}"
+        note = f" ({i['note']})" if i.get("note") else ""
+        out.append(f"  item {i.get('id')}: {i.get('status')}{note}{detail}")
+    for a in r.get("added") or []:
+        out.append(f"  added:       {a.get('item')} -> {a.get('what')}")
     return out
 
 

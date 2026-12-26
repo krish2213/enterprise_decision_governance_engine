@@ -53,7 +53,7 @@ Four runs on one synthetic prospect (`inputs/burger_king.txt`, labelled syntheti
 |---|---|
 | API | Flask 3.1 behind waitress (`python -m edge.serve`), JSON logs with request IDs |
 | Workflow | LangGraph 1.3 (approval interrupt, checkpoints in the run database) |
-| Agents | CrewAI 1.15.54, seven agents; tools over MCP 1.30 (stdio) via `mcpadapt` 0.1.20 |
+| Agents | CrewAI 1.15.54, seven agents; tools over MCP 1.30 (stdio) via `mcpadapt` 0.1.20. An eighth, the Researcher, is a bounded LangGraph loop (decision 0014) |
 | Main LLM | Gemini free tier, model from `GEMINI_MODEL` (a Flash-Lite model) |
 | Cross-check | Groq free tier, `openai/gpt-oss-120b` (from `GROQ_MODEL`), plain HTTPS through `requests` |
 | Embeddings | Gemini embedding API (`GEMINI_EMBED_MODEL`, 768 dimensions), for long documents only |

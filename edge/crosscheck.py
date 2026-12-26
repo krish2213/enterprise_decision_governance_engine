@@ -300,7 +300,14 @@ def build_claims(
                     kind="timing",
                     claim=(
                         f"The client has a current project, tender, expansion or leadership "
-                        f"change: {s.get('statement')} (dated {s.get('date')})."
+                        f"change: {s.get('statement')} (dated {s.get('date')}"
+                        # A Researcher finding dated by its page: the quote need not state it.
+                        + (
+                            ", the page's publish date"
+                            if s.get("date_read_by") == "publish_date"
+                            else ""
+                        )
+                        + ")."
                     ),
                     evidence=[_evidence(sources, s.get("source_id"), _parts(s))],
                 )

@@ -149,6 +149,12 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
 - [x] One live run with the cross-check, recording Groq calls per run: 9c59d500, Cross-checked, 3 requests (7,526 tokens); the synthetic runs used 1 to 2 requests each.
 - [x] The six synthetic-prospect results recorded in `docs/synthetic-prospects.md` as measured facts (matched or not).
 
+### Phase E4 — The Researcher (on `phase-f-ui`; owner, 2026-12-26; decision 0014)
+- [x] **Loop and tests with fakes** (2026-12-26). `edge/research.py`: a LangGraph subgraph (plan, decide, act, check, finalise) after the cross-check. Same Gemini key and budget. At most 2 items, 4 searches, 2 page reads, 10 Gemini calls and 3 minutes per run; it stops after 2 empty steps. Supporting and opposing searches per web item, neutral questions, only URLs a search returned, page text only, company and date checks by code, no client document text in prompts or queries, no CRM tool. Findings merged, cross-check and rules re-run; `research` artifact in `GET /api/runs/<id>`. `EDGE_RESEARCH` on/off; skips below 300 Serper credits; a failed loop leaves the decision as it was.
+- [ ] **One live run:** report the real Gemini calls, Serper credits (including the scrape endpoint's real cost, BLOCKERS B18) and peak memory. Then stop and show the owner.
+- [ ] **UI timeline** of the plan and steps (in Phase F's Run and Review screens).
+- [ ] **Small evaluation** (owner, 2026-12-26): about 10 saved cases, comparing no loop, fixed follow-up queries and the Researcher; report items resolved and wrong flips. What counts as a wrong flip needs the owner's labels (never invented). Then the README.
+
 ### Phase F — Corporate UI (`phase-f-ui`)
 - [ ] **Design system:** the `CLAUDE.md` tokens, light and dark themes, self-hosted IBM Plex Sans and Source Serif 4, shadcn/ui on Tailwind, an 8-px grid, one page-header pattern, numbers right-aligned in tabular figures, no gradients. The owner's logos (`frontend/public/brand`) are used here, and the palette matches them (owner, 2026-12-23): logo orange accent, logo ink text, tokens in `CLAUDE.md`.
 - [ ] **Wake-up experience:** the shell renders at once; the backend is pinged on first load; a calm status strip shows elapsed time and a skeleton of the real page while the free server starts; actions stay disabled, with the reason, until it is ready.

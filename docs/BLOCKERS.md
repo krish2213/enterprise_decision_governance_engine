@@ -114,3 +114,8 @@ Each entry: what is blocked, why, and the default applied in this unattended ses
 - Written from memory of Groq's OpenAI-compatible API, not checked online: the endpoint `https://api.groq.com/openai/v1/chat/completions`, `max_completion_tokens` covering reasoning tokens for `openai/gpt-oss-120b`, the `reasoning_effort` parameter (`low`), and `usage.total_tokens` in the response.
 - Check in the first live run: `cross-check:` reads "Cross-checked" in `remote_run`, and the usage shows `groq` requests and `groq_tokens`. If a batch comes back empty with finish reason `length`, raise `GROQ_MAX_OUTPUT_TOKENS` (keeping it below `GROQ_MAX_REQUEST_TOKENS`) or lower the reasoning effort.
 - Groq's terms for a public site: still open (B16).
+
+## B18 — Serper page scraper for the Researcher (added 2026-12-26, decision 0014)
+- Written without web access and not checked in Serper's docs: the endpoint `https://scrape.serper.dev` (POST `{"url": ...}` with the `X-API-KEY` header), the response fields `text`, `metadata` and `jsonld`, and a `credits` field. When a response gives no `credits`, 2 credits are charged (an outside review cited a competitor's comparison listing 2 per page).
+- Check on the first live research run: `research` artifact steps show page text read (not empty), the `serper` usage of kind `scrape` and its credits, and a publish date taken from `structured data` or `page metadata` for at least one news page.
+- If the endpoint or fields differ, only `SerperPageReader` in `edge/search.py` changes.

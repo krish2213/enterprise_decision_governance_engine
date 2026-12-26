@@ -476,3 +476,29 @@ def test_no_questions_fetched_without_outreach(capsys):
     http = FakeHttp([(200, view)])
     assert remote_run.show(http, "r9") == 0
     assert len(http.sent) == 1
+
+
+def test_report_prints_the_researchers_steps_and_results():
+    from scripts.remote_run import report
+
+    research = {
+        "status": "completed",
+        "reason": "the Researcher finished: done",
+        "outcome_before": {"outcome": "Monitor", "rule": 5},
+        "outcome_after": {"outcome": "Pursue", "rule": 6},
+        "usage": {"llm_calls": 6, "searches": 2, "page_reads": 1},
+        "plan": [{"item": "timing", "why": "look for a tender"}],
+        "steps": [
+            {"n": 1, "action": "search", "direction": "support", "item": "timing", "query": "Acme tender", "summary": "3 new result(s)"},
+            {"n": 2, "action": "search", "direction": "oppose", "item": "timing", "query": "Acme tender", "rejected": "duplicate query"},
+            {"n": 3, "action": "read_page", "item": "timing", "url": "https://x.example/a", "summary": "checked: not_found", "check": {"reason": "company check failed: no domain"}},
+        ],
+        "items": [{"id": "timing", "status": "not_found", "note": "nothing verified"}],
+        "added": [],
+    }  # fmt: skip
+    text = "\n".join(report({"research": research}, 1.0))
+    assert "research:      completed" in text
+    assert "Monitor (rule 5) -> Pursue (rule 6)" in text
+    assert "6 Gemini calls, 2 searches, 1 page reads" in text
+    assert "REJECTED: duplicate query" in text and "check: company check failed" in text
+    assert "item timing: not_found (nothing verified)" in text

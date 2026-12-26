@@ -525,3 +525,18 @@ def test_match_claims_use_the_scorers_definitions():
         else "addresses part, but not all, of the client need"
     )
     assert expected in claims["N1:match"] and "fully" not in claims["N1:match"]
+
+
+def test_a_signal_dated_by_its_page_says_so_in_the_claim():
+    from edge.crosscheck import build_claims
+
+    m = {
+        "timing": {
+            "signals": [
+                {"statement": "Opened a tender", "date": "2026-11-02", "within_window": True,
+                 "date_read_by": "publish_date", "source_id": "research_page:x", "quote": "q"}
+            ]
+        }
+    }  # fmt: skip
+    [c] = build_claims(m, {}, None, {"research_page:x": "q"})
+    assert c.claim.endswith("(dated 2026-11-02, the page's publish date).")

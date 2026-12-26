@@ -136,6 +136,7 @@ def pipeline(monkeypatch, repo):
     monkeypatch.setenv("GEMINI_EMBED_MODEL", "gemini-embedding-fake")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
     monkeypatch.setenv("SERPER_API_KEY", "fake-key")
+    monkeypatch.setenv("EDGE_RESEARCH", "off")  # the Researcher has its own tests
     monkeypatch.setattr(main, "LLM", lambda **kw: SimpleNamespace(model="fake", call=None))
     monkeypatch.setattr(main, "Agent", FakeAgent)
     monkeypatch.setattr(main, "Task", FakeTask)
@@ -643,3 +644,133 @@ def test_first_call_questions_keep_only_listed_open_items(pipeline, repo, monkey
     ]
     assert saved["first_call_questions"][0]["open_item"]
     assert saved["first_call_questions_dropped"] == 1
+
+
+# ── the Researcher (decision 0014) ──────────────────────────────────────────
+
+
+class ResearchAsk:
+    """The Researcher's model: a plan, then scripted turns, then finish; checks answered
+    from their own list. Every other role goes to the review's fake."""
+
+    def __init__(self, review_ask, turns, checks):
+        self.review_ask, self.turns, self.checks = review_ask, list(turns), list(checks)
+        self.planned = False
+
+    def __call__(self, role, system, user):
+        if role == "researcher_check":
+            return json.dumps(self.checks.pop(0) if self.checks else {"answer": "not_found"})
+        if role == "researcher":
+            if not self.planned:
+                self.planned = True
+                return json.dumps({"plan": [{"item": "timing", "why": "w", "queries": []}]})
+            return json.dumps(
+                self.turns.pop(0) if self.turns else {"action": "finish", "reason": "done"}
+            )
+        return self.review_ask(role, system, user)
+
+
+def _research_web(monkeypatch, pipeline, page):
+    url = "https://news.example.com/acme"
+
+    class Search:
+        def __init__(self, **kw):
+            pass
+
+        def search(self, q, kind, num, node):
+            return {"organic": [{"link": url, "title": "Acme tender"}]}
+
+    class Reader:
+        def __init__(self, **kw):
+            pass
+
+        def read(self, url, node):
+            return {"text": page}
+
+    monkeypatch.setattr(pipeline, "SerperClient", Search)
+    monkeypatch.setattr(pipeline, "SerperPageReader", Reader)
+    return url
+
+
+def test_the_researcher_finds_a_signal_and_the_run_is_decided_again(
+    pipeline, groq, repo, monkeypatch
+):
+    from datetime import date, timedelta
+
+    monkeypatch.setenv("EDGE_RESEARCH", "on")
+    run_id = with_need(monkeypatch, repo)
+    repo.add_source(
+        run_id, "web_company_overview:o", "web_company_overview", "Acme is a grocer in Leeds."
+    )
+    day = (date.today() - timedelta(days=40)).isoformat()
+    url = _research_web(
+        monkeypatch, pipeline, f"Acme, the Leeds grocer, opened a tender on {day}. More."
+    )
+    turns = [
+        {
+            "action": "search",
+            "item": "timing",
+            "direction": "support",
+            "query": "Acme tender",
+            "reason": "r",
+        },
+        {
+            "action": "search",
+            "item": "timing",
+            "direction": "oppose",
+            "query": "Acme tender cancelled",
+            "reason": "r",
+        },
+        {"action": "read_page", "item": "timing", "url": url, "reason": "r"},
+    ]
+    check = {"answer": "confirmed", "sentences": [1], "value": "Opened a tender", "event_date": day,
+             "identity_sentence": 1, "identity_anchor": "Leeds"}  # fmt: skip
+    ask = ResearchAsk(pipeline.fake_ask, turns, [check])
+    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget: ask)
+
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "success"
+    r = repo.get_artifact(run_id, "research")
+    assert r["status"] == "completed"
+    assert (r["outcome_before"]["outcome"], r["outcome_after"]["outcome"]) == ("Monitor", "Pursue")
+    assert r["added"] == [{"item": "timing", "what": "timing:0"}]
+    assert "timing:0" in repo.get_artifact(run_id, "cross_check")["confirmed"]
+    signal = repo.get_artifact(run_id, "need_matrix")["timing"]["signals"][0]
+    assert signal["found_by"] == "researcher" and signal["url"] == url
+    assert repo.get_artifact(run_id, "outcome")["outcome"] == "Pursue"
+    assert repo.get_artifact(run_id, "report")["outcome"] == "Pursue"
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+    assert not any("Monitor" in p for p in groq.prompts)  # still blind to the outcome
+
+
+def test_a_failing_researcher_leaves_the_outcome_and_the_run_continues(
+    pipeline, groq, repo, monkeypatch
+):
+    monkeypatch.setenv("EDGE_RESEARCH", "on")
+    run_id = with_need(monkeypatch, repo)
+
+    class Down:
+        def __init__(self, **kw):
+            raise RuntimeError("no network")
+
+    monkeypatch.setattr(pipeline, "SerperClient", Down)
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "success"
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+    r = repo.get_artifact(run_id, "research")
+    assert r["status"] == "failed" and r["outcome_after"]["outcome"] == "Monitor"
+    assert repo.get_artifact(run_id, "outcome")["outcome"] == "Monitor"
+
+
+def test_research_off_is_recorded_as_skipped(pipeline, repo, monkeypatch):
+    run_id = with_need(monkeypatch, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    r = repo.get_artifact(run_id, "research")
+    assert r["status"] == "skipped" and r["reason"].startswith("Turned off")
+
+
+def test_an_invalid_research_switch_fails_the_run(pipeline, repo, monkeypatch):
+    monkeypatch.setenv("EDGE_RESEARCH", "maybe")
+    run_id = with_need(monkeypatch, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert repo.get_run(run_id)["status"] == "failed"

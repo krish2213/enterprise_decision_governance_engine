@@ -427,6 +427,8 @@ def get_run(run_id):
     payload["need_matrix"] = repo.get_artifact(run_id, "need_matrix")
     payload["outcome"] = repo.get_artifact(run_id, "outcome")
     payload["cross_check"] = repo.get_artifact(run_id, "cross_check")
+    # The Researcher's plan, steps, findings and outcome before and after (decision 0014).
+    payload["research"] = repo.get_artifact(run_id, "research")
     payload["override"] = repo.get_artifact(run_id, "override")
     return jsonify(_viewer_payload(payload))
 

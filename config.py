@@ -85,6 +85,15 @@ def review_debate_enabled() -> bool:
     return value == "on"
 
 
+def research_enabled() -> bool:
+    """EDGE_RESEARCH: on (default) runs the Researcher after the cross-check (decision
+    0014); off skips it, and the run records it as skipped."""
+    value = os.getenv("EDGE_RESEARCH", "on").strip().lower() or "on"
+    if value not in ("on", "off"):
+        raise ConfigError("EDGE_RESEARCH must be 'on' or 'off'.")
+    return value == "on"
+
+
 def full_read_chars() -> int:
     """EDGE_FULL_READ_CHARS: documents up to this many characters in total (per scope)
     are given to the agents whole; longer ones go through retrieval. 0 always retrieves."""

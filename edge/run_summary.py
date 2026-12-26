@@ -10,6 +10,7 @@ STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("company_analyst", "client_collector", "client_synthesizer", "scorer"),
     ),
     ("review and approver note", ("advocate", "skeptic", "auditor")),
+    ("research", ("researcher", "researcher_check")),
     ("report", ("reporter",)),
     ("outreach", ("outreach_strategist",)),
 )

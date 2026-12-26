@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+from datetime import date, datetime, timezone
 from typing import Protocol
 
 SERPER_ENDPOINTS = {
@@ -16,6 +18,17 @@ SERPER_ENDPOINTS = {
 }
 # 1 credit per request for web search and for news (Serper playground, 2026-12-22; B7).
 CREDITS_PER_REQUEST = 1
+# Serper's page scraper, used by the Researcher (decision 0014). Path, response fields and
+# cost are NOT yet confirmed in Serper's docs (BLOCKERS B18): the credits a response
+# reports are charged; when it reports none, this assumed cost is charged instead.
+SCRAPE_ENDPOINT = "https://scrape.serper.dev"
+SCRAPE_CREDITS_ASSUMED = 2
+# Serper's free credits are one-time, not monthly. The Researcher skips itself when fewer
+# than RESEARCH_MIN_CREDITS are left (owner, 2026-12-26).
+SERPER_FREE_CREDITS = 2500
+RESEARCH_MIN_CREDITS = 300
+# A page is cut to this many characters before it is stored and numbered.
+MAX_PAGE_CHARS = 15000
 
 
 class SearchConfigError(RuntimeError):
@@ -81,4 +94,120 @@ class SerperClient:
         data = {**resp.json(), FETCHED_AT: _now_iso()}
         self.repo.cache_put(key, "serper", payload, data)
         self.repo.record_usage(self.run_id, "serper", node, kind, CREDITS_PER_REQUEST, cached=False)
+        return data
+
+
+def credits_used(repo) -> int:
+    """Serper credits this database has recorded, all time. Searches made with the same key
+    from another database (for example a local one) are not seen."""
+    return repo.usage_units_since("serper", datetime(1970, 1, 1, tzinfo=timezone.utc))
+
+
+def credits_left(repo) -> int:
+    return max(0, SERPER_FREE_CREDITS - credits_used(repo))
+
+
+# ── publish dates ────────────────────────────────────────────────────────────
+
+_ISO_DAY = re.compile(r"^\s*(\d{4})-(\d{2})-(\d{2})")
+# Publish dates only: a modified or updated date is never used (decision 0014).
+PUBLISHED_META = (
+    "article:published_time",
+    "og:published_time",
+    "datepublished",
+    "date_published",
+    "publish-date",
+    "publish_date",
+    "pubdate",
+    "publication_date",
+    "dc.date.issued",
+    "citation_publication_date",
+)
+
+
+def _iso_day(value) -> str | None:
+    m = _ISO_DAY.match(str(value or ""))
+    if not m:
+        return None
+    try:
+        return date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+    except ValueError:
+        return None
+
+
+def _jsonld_objects(value):
+    if isinstance(value, list):
+        for v in value:
+            yield from _jsonld_objects(v)
+    elif isinstance(value, dict):
+        yield value
+        if "@graph" in value:
+            yield from _jsonld_objects(value["@graph"])
+
+
+def published_date(body: dict) -> tuple[str | None, str | None]:
+    """(YYYY-MM-DD, where it came from): structured data's datePublished first, then the
+    page's metadata. (None, None) when neither states a readable publish date."""
+    for obj in _jsonld_objects((body or {}).get("jsonld")):
+        if day := _iso_day(obj.get("datePublished")):
+            return day, "structured data"
+    meta = (body or {}).get("metadata")
+    if isinstance(meta, dict):
+        lowered = {str(k).casefold(): v for k, v in meta.items()}
+        for key in PUBLISHED_META:
+            if day := _iso_day(lowered.get(key)):
+                return day, "page metadata"
+    return None, None
+
+
+class PageReader(Protocol):
+    def read(self, url: str, node: str = "researcher") -> dict: ...
+
+
+class SerperPageReader:
+    """Reads one page through Serper's scraper: its text (cut to MAX_PAGE_CHARS) and its
+    publish date. Cached by URL; credits logged per run like searches."""
+
+    def __init__(self, api_key: str | None = None, http=None, repo=None, run_id: str | None = None):
+        self.api_key = api_key if api_key is not None else os.getenv("SERPER_API_KEY", "")
+        if http is None:
+            import requests
+
+            http = requests.Session()
+        if repo is None:
+            from edge.repository import get_repository
+
+            repo = get_repository()
+        self.http, self.repo = http, repo
+        self.run_id = run_id if run_id is not None else os.getenv("EDGE_RUN_ID")
+
+    def read(self, url: str, node: str = "researcher") -> dict:
+        payload = {"kind": "scrape", "url": url}
+        key = cache_key("serper", payload)
+        cached = self.repo.cache_get(key)
+        if cached is not None:
+            self.repo.record_usage(self.run_id, "serper", node, "scrape", 0, cached=True)
+            return cached
+        if not self.api_key:
+            raise SearchConfigError("SERPER_API_KEY is not set.")
+        resp = self.http.post(
+            SCRAPE_ENDPOINT,
+            headers={"X-API-KEY": self.api_key, "Content-Type": "application/json"},
+            json={"url": url},
+            timeout=20,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        credits = body.get("credits")
+        if not isinstance(credits, int) or isinstance(credits, bool) or credits < 0:
+            credits = SCRAPE_CREDITS_ASSUMED
+        published, published_from = published_date(body)
+        data = {
+            "text": str(body.get("text") or "")[:MAX_PAGE_CHARS],
+            "published": published,
+            "published_from": published_from,
+            FETCHED_AT: _now_iso(),
+        }
+        self.repo.cache_put(key, "serper", payload, data)
+        self.repo.record_usage(self.run_id, "serper", node, "scrape", credits, cached=False)
         return data

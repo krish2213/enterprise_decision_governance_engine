@@ -14,6 +14,7 @@ from config import (
     gemini_api_key,
     gemini_model,
     groq_settings,
+    research_enabled,
     review_debate_enabled,
 )
 from edge.crosscheck import CHECKED, NOT_CHECKED, cross_check
@@ -26,9 +27,11 @@ from edge.outcome import PURSUE, QUALIFY, decide
 from edge.outreach import MAX_QUESTIONS, keep_questions, open_items
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
+from edge.research import Tools, research_step
 from edge.review import review
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
-from edge.sources import document_block
+from edge.search import SerperClient, SerperPageReader
+from edge.sources import document_block, register_sources
 from edge.tool_env import tool_server_env
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
@@ -447,6 +450,31 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "confirmed": [],
             }
 
+    def _research_tools() -> Tools:
+        searcher = SerperClient(repo=repo, run_id=run_id)
+        reader = SerperPageReader(repo=repo, run_id=run_id)
+
+        def read_docs(query: str) -> list[dict]:
+            texts = retrieve_context(query, repo=repo)
+            unique = list(dict.fromkeys(t.replace("\n", " ") for t in texts))
+            return register_sources("principal_doc", unique, run_id, repo)
+
+        return Tools(
+            search=lambda q, kind, num: searcher.search(q, kind=kind, num=num, node="researcher"),
+            read_page=lambda url: reader.read(url, node="researcher"),
+            read_docs=read_docs,
+            store_page=lambda text: register_sources("research_page", [text], run_id, repo)[0],
+        )
+
+    def _on_research_step(step: dict) -> None:
+        what = step.get("query") or step.get("url") or step.get("reason") or ""
+        detail = f"Step {step.get('n')}: {step.get('action')} [{step.get('item')}] {what}"
+        if step.get("rejected"):
+            detail += f" (rejected: {step['rejected']})"
+        elif step.get("summary"):
+            detail += f" ({step['summary']})"
+        _emit("researcher", step.get("action") or "step", detail[:400], "tool")
+
     def _store_outcome(result: dict) -> None:
         repo.save_artifact(run_id, "outcome", result)
         _state["outcome"] = result
@@ -509,6 +537,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         # Advocate and Skeptic calls go through the same budget as the agents.
         review_debate = review_debate_enabled()
         review_ask = budgeted_ask(_gemini_llm(), budget) if review_debate else None
+        # The Researcher (decision 0014): same key, same budget, its own node names.
+        research_on = research_enabled()
+        research_ask = budgeted_ask(_gemini_llm(), budget) if research_on else None
         print(
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
@@ -1033,6 +1064,51 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "milestone" if result_cc["check_status"] == CHECKED else "warning",
             )
             _log_stage("Cross-check — Complete")
+
+            # ── Research (the Researcher, decision 0014): a bounded loop over the open
+            # items that could change the outcome. Verified findings are merged, then the
+            # cross-check and the six rules run again. Never fails the run: skipped or
+            # failed, the outcome stands and the artifact says why.
+            _set_agent("researcher")
+            _log_stage("Research — Started")
+            result_research, merged = research_step(
+                enabled=research_on,
+                repo=repo,
+                run_id=run_id,
+                org=org_name,
+                matrix=matrix,
+                outcome=_state["outcome"],
+                ask=research_ask,
+                budget=budget,
+                tools=_research_tools,
+                on_step=_on_research_step,
+            )
+            if merged is not None:
+                matrix = merged
+                repo.save_artifact(run_id, "need_matrix", matrix)
+                _state["need_matrix"] = matrix
+                _state["evidence"] = evidence_summary(matrix)
+                result_cc = _cross_check(matrix, result_review)
+                repo.save_artifact(run_id, "cross_check", result_cc)
+                _state["check_status"] = result_cc["check_status"]
+                _state["check_reason"] = result_cc["reason"]
+                _store_outcome(
+                    _decide(
+                        matrix, set(result_cc["disputed"]), set(result_cc.get("confirmed") or [])
+                    )
+                )
+            result_research["outcome_after"] = {
+                "outcome": _state["outcome"]["outcome"],
+                "rule": _state["outcome"]["rule"],
+            }
+            repo.save_artifact(run_id, "research", result_research)
+            _emit(
+                "researcher",
+                "research",
+                f"Research {result_research['status']}: {result_research.get('reason')}",
+                "warning" if result_research["status"] == "failed" else "milestone",
+            )
+            _log_stage(f"Research — {result_research['status'].capitalize()}")
 
             # ── Stage 2 — the Auditor's approver note and the Reporter's short report.
             # Both explain the code-decided outcome; neither can change it.

@@ -147,3 +147,54 @@ def test_news_text_states_a_calendar_date(tools, repo, monkeypatch):
     out = mcp.fetch_target_client_latest_news("Acme")
     content = out["execution_signals"][0]["content"]
     assert "published 2026-12-19" in content and "1 day ago" not in content
+
+
+# ── the Researcher's page reader (decision 0014; endpoint unverified, BLOCKERS B18) ──
+
+
+class ScrapeHttp:
+    def __init__(self, body):
+        self.body, self.calls = body, []
+
+    def post(self, url, **kw):
+        self.calls.append((url, kw))
+        return FakeResponse(self.body)
+
+
+def test_page_reader_charges_reported_credits_caches_and_cuts_text(repo):
+    from edge.search import MAX_PAGE_CHARS, SCRAPE_ENDPOINT, SerperPageReader
+
+    run_id = repo.create_run("Acme")
+    body = {
+        "text": "x" * (MAX_PAGE_CHARS + 50),
+        "metadata": {"article:published_time": "2026-11-02T09:00:00Z"},
+        "credits": 3,
+    }
+    http = ScrapeHttp(body)
+    reader = SerperPageReader(api_key="k", http=http, repo=repo, run_id=run_id)
+    page = reader.read("https://a.example/p")
+    again = reader.read("https://a.example/p")
+    assert len(http.calls) == 1 and http.calls[0][0] == SCRAPE_ENDPOINT
+    assert http.calls[0][1]["json"] == {"url": "https://a.example/p"}
+    assert len(page["text"]) == MAX_PAGE_CHARS and again["text"] == page["text"]
+    assert (page["published"], page["published_from"]) == ("2026-11-02", "page metadata")
+    usage = repo.usage_summary(run_id)["serper"]
+    assert usage["units"] == 3 and usage["cache_hits"] == 1
+
+
+def test_page_reader_charges_the_assumed_cost_when_none_is_reported(repo):
+    from edge.search import SCRAPE_CREDITS_ASSUMED, SerperPageReader, credits_left
+
+    run_id = repo.create_run("Acme")
+    reader = SerperPageReader(api_key="k", http=ScrapeHttp({"text": "t"}), repo=repo, run_id=run_id)
+    reader.read("https://a.example/q")
+    assert repo.usage_summary(run_id)["serper"]["units"] == SCRAPE_CREDITS_ASSUMED
+    assert credits_left(repo) == 2500 - SCRAPE_CREDITS_ASSUMED
+
+
+def test_page_reader_needs_a_key(repo):
+    from edge.search import SerperPageReader
+
+    reader = SerperPageReader(api_key="", http=ScrapeHttp({}), repo=repo, run_id="r")
+    with pytest.raises(SearchConfigError):
+        reader.read("https://a.example/q")

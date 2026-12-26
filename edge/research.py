@@ -1,0 +1,1106 @@
+"""The Researcher: a bounded research loop over the run's open items (decision 0014).
+
+A LangGraph subgraph: plan -> decide -> act -> (check) -> decide ... -> finalise.
+
+- **The agent:** it plans and then, one turn at a time, chooses an action: search the web,
+  read a page a search returned, read the seller's documents, or finish.
+- **Code:** it validates every action (rejected actions still use up their turn), runs the
+  tool, and records the step.
+- **The check:** a separate LLM call sees only the item's question and the numbered
+  sentences read. It answers confirmed, refuted or not_found, citing sentence numbers.
+  Code then copies the quote and checks it, the company and the date.
+- **The outcome:** the agent never sees it, and never sees which way an item would move it.
+  Code merges verified findings into the matrix; the caller re-runs the cross-check and the
+  six rules.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
+from typing import Any, TypedDict
+from urllib.parse import urlparse
+
+from edge.dates import news_date
+from edge.evidence import QUOTE_JOIN, cited_quote
+from edge.needs import SELF_DECLARED, _months_before, _parse, names_standard, within_window
+from edge.outcome import headcount
+from edge.untrusted import UNTRUSTED_NOTICE, wrap
+
+NODE = "researcher"
+CHECK_NODE = "researcher_check"
+WEB, SELLER = "web", "seller_docs"
+CONFIRMED, REFUTED, NOT_FOUND = "confirmed", "refuted", "not_found"
+DIRECTIONS = ("support", "oppose")
+ACTIONS = ("search", "read_page", "read_docs", "finish")
+# Source kinds of the run's public web context, used for the company check's anchors.
+PUBLIC_KINDS = (
+    "web_company_overview",
+    "web_industry_positioning",
+    "web_products_and_services",
+    "web_company_size_and_scale",
+)
+# Legal-form and generic words that say nothing about which company a domain belongs to.
+_GENERIC = {
+    "group", "company", "holdings", "holding", "limited", "corp", "corporation", "international",
+    "global", "services", "solutions", "technologies", "technology", "industries", "systems",
+    "partners", "enterprises", "the", "and", "inc", "ltd", "llc", "gmbh", "plc",
+}  # fmt: skip
+COPY_WORDS = 6  # a query may not copy this many words in a row from a client document
+MAX_QUERY_CHARS = 200
+RECURSION_LIMIT = 80
+
+
+@dataclass(frozen=True)
+class Caps:
+    """Per-run limits (owner, 2026-12-26): 1 plan + 7 turns + 2 checks = 10 Gemini calls."""
+
+    items: int = 2
+    searches: int = 4
+    page_reads: int = 2
+    turns: int = 7
+    checks: int = 2
+    seconds: float = 180.0
+    empty_steps: int = 2
+    results_per_search: int = 5
+
+    @property
+    def llm_calls(self) -> int:
+        return 1 + self.turns + self.checks
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text or "").casefold().split())
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", str(text or "").casefold())
+
+
+def normalise_query(query: str) -> str:
+    return " ".join(_words(query))
+
+
+def copies_client_text(query: str, client_texts: list[str], n: int = COPY_WORDS) -> bool:
+    """True when the query repeats n or more words in a row from a client document."""
+    words = _words(query)
+    if len(words) < n:
+        return False
+    hay = [" " + " ".join(_words(t)) + " " for t in client_texts]
+    for i in range(len(words) - n + 1):
+        window = " " + " ".join(words[i : i + n]) + " "
+        if any(window in h for h in hay):
+            return True
+    return False
+
+
+def extract_json(text: str) -> Any:
+    """The first JSON object in a reply; None when there is none."""
+    text = str(text or "")
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        return json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+
+
+def company_check(
+    org: str, url: str, identity: str, anchor: str, public_texts: list[str]
+) -> tuple[bool, str]:
+    """Is the page about this company? A cited sentence must name it, and either the page's
+    domain carries the name, or the sentence states a location or sector (the anchor) that
+    the run's public overview sources also state (owner, 2026-12-26)."""
+    name = _norm(org)
+    if not identity or not name or name not in _norm(identity):
+        return False, "no cited sentence names the company"
+    host = (urlparse(url or "").hostname or "").casefold()
+    tokens = [t for t in _words(org) if len(t) >= 4 and t not in _GENERIC]
+    if host and any(t in host for t in tokens):
+        return True, "the page's domain carries the company's name"
+    a = _norm(anchor)
+    if len(a) >= 3 and a not in name and a in _norm(identity):
+        if any(a in _norm(t) for t in public_texts):
+            return True, f"the location or sector '{anchor}' matches the run's public sources"
+        return False, f"'{anchor}' is not stated in the run's public sources"
+    return False, "no domain, location or sector ties the page to the company"
+
+
+def _fetched(data: dict) -> date:
+    from datetime import datetime
+
+    from edge.search import FETCHED_AT
+
+    try:
+        return datetime.fromisoformat(data[FETCHED_AT]).date()
+    except (KeyError, TypeError, ValueError):
+        return date.today()
+
+
+# ── eligible items ───────────────────────────────────────────────────────────
+
+
+def eligible_items(outcome: dict, matrix: dict, org: str, today: date | None = None) -> list[dict]:
+    """The open items the Researcher may work on, from `could_change`, each with a neutral
+    question. Web questions are built from the company name and the item type only; seller
+    items carry the agents' one-line statement or the standard's name, never a quote."""
+    o, m = outcome or {}, matrix or {}
+    today = today or date.today()
+    window = (m.get("timing") or {}).get("window_months") or 6
+    since = _months_before(today, int(window)).isoformat()
+    regs = ((m.get("deal_breaker_settings") or {}).get("unsupported_regulations") or {}).get(
+        "values"
+    ) or []
+    disputed = set(o.get("disputed") or [])
+    needs = {n.get("id"): n for n in m.get("needs") or []}
+    reqs = {r.get("id"): r for r in o.get("requirements") or []}
+    items: dict[str, dict] = {}
+
+    def add(item_id, kind, channel, question, about=""):
+        items.setdefault(
+            item_id,
+            {"id": item_id, "kind": kind, "channel": channel, "question": question, "about": about},
+        )
+
+    for c in o.get("could_change") or []:
+        kind, ref = c.get("kind"), c.get("item")
+        if kind == "timing" or (kind == "unconfirmed" and str(ref or "").startswith("timing:")):
+            add(
+                "timing",
+                "timing",
+                WEB,
+                f"Has {org} announced or started a dated project, tender, expansion, investment, "
+                f"opening or leadership change on or after {since}?",
+            )
+        elif kind == "check" and ref == "size":
+            add("size", "size", WEB, f"How many employees (people, not stores) does {org} have?")
+        elif kind == "check" and ref == "distress":
+            add(
+                "distress",
+                "distress",
+                WEB,
+                f"Has {org} had a dated insolvency, bankruptcy filing, default, going-concern "
+                "warning or similar financial distress?",
+            )
+        elif kind == "check" and ref == "regulation" and regs:
+            add(
+                "regulation",
+                "regulation",
+                WEB,
+                f"Must {org} comply with any of these: {', '.join(regs)}?",
+            )
+        elif kind == "requirement" and (reqs.get(ref) or {}).get("status") == "unknown":
+            r = reqs[ref]
+            what = r.get("standard") or r.get("statement")
+            add(
+                ref,
+                "requirement",
+                SELLER,
+                "Do the seller's documents say whether the seller holds, does not hold, or is "
+                f"working towards: {what}?",
+                about=what,
+            )
+        elif kind == "need" and ref in needs and ref not in disputed:
+            n = needs[ref]
+            if (n.get("match") or {}).get("label") in ("Unknown", "Partial"):
+                add(
+                    ref,
+                    "need",
+                    SELLER,
+                    "Do the seller's documents describe a service that covers this client "
+                    f"need: {n.get('statement')}?",
+                    about=n.get("statement") or "",
+                )
+    return list(items.values())
+
+
+# ── prompts ──────────────────────────────────────────────────────────────────
+
+AGENT_SYSTEM = (
+    "You are the Researcher in a B2B lead-qualification system. You investigate open "
+    "questions about one prospect company, choosing one tool action at a time. You do not "
+    "decide anything about the lead: a separate checker reads what you find, and code "
+    "decides.\n"
+    "Rules:\n"
+    "- Work on at most {items} items; choose which ones and in what order.\n"
+    "- Web items: every query must contain the company's name exactly as given. For each "
+    "web item run one 'support' search (looking for evidence that the answer is yes) and "
+    "one 'oppose' search (looking for evidence that it is no, or for the opposite), then "
+    "read the one page most likely to answer the question. Prefer the company's own site, "
+    "regulators, filings and established news outlets.\n"
+    "- Seller-document items: use read_docs with a short query; never search the web for "
+    "them.\n"
+    "- Only read a URL that one of your searches returned. Never repeat a query.\n"
+    "- Finish when each item you chose has been read, or nothing useful is left.\n"
+    + UNTRUSTED_NOTICE
+    + "\nReply with JSON only."
+)
+
+PLAN_FORMAT = (
+    'Reply with JSON: {"plan": [{"item": "<item id>", "why": "<one line>", '
+    '"queries": ["<query you expect to run>"]}]} listing the items you will work on, in order.'
+)
+
+TURN_FORMAT = (
+    "Reply with JSON for exactly one action:\n"
+    '{"action": "search", "item": "<id>", "direction": "support"|"oppose", '
+    '"kind": "search"|"news", "query": "<query>", "reason": "<one line>"}\n'
+    '{"action": "read_page", "item": "<id>", "url": "<a URL from the results>", '
+    '"reason": "<one line>"}\n'
+    '{"action": "read_docs", "item": "<id>", "query": "<short query>", "reason": "<one line>"}\n'
+    '{"action": "finish", "reason": "<one line>"}'
+)
+
+CHECK_SYSTEM = (
+    "You check whether the text given answers one question. Use only the numbered "
+    "sentences in the sources. Cite sentence numbers [n]; never quote from memory and never "
+    "use outside knowledge. If the text does not answer the question, answer not_found. "
+    + UNTRUSTED_NOTICE
+    + " Reply with JSON only."
+)
+
+_CHECK_RULES = {
+    "timing": (
+        "confirmed: the text states such an event by {org}. value: the event in one line. "
+        "event_date: YYYY-MM-DD or YYYY-MM only if the cited sentences state the date, else "
+        "null. refuted: the text says the event was cancelled or is not happening."
+    ),
+    "size": (
+        "confirmed: the text states how many people {org} employs. value: the figure as "
+        "written, e.g. '12,000 employees'. A count of stores, restaurants or locations is "
+        "not a headcount."
+    ),
+    "distress": (
+        "confirmed: the text states a dated insolvency, bankruptcy filing, default or "
+        "going-concern warning for {org}. value: what happened, in one line. event_date: "
+        "the date if the cited sentences state it, else null. refuted: the text states {org} "
+        "is financially sound."
+    ),
+    "regulation": (
+        "confirmed: the text states {org} must comply with one of the regulations named. "
+        "value: that regulation's name as written. refuted: the text states it does not "
+        "apply."
+    ),
+    "requirement": (
+        "confirmed or refuted only if a seller sentence names exactly '{about}' (the same "
+        "standard, not a similar one). credential: held (the seller says it has it), "
+        "not_held (says it does not) or planned (says it is obtaining it). value: the "
+        "seller's statement in one line. Answer confirmed for held, refuted for not_held or "
+        "planned."
+    ),
+    "need": (
+        "confirmed: a seller sentence describes a service that covers the need. label: "
+        "Direct if it covers everything the need names, including any stated figure; "
+        "Partial if it covers part. value: the service in one line. Otherwise not_found."
+    ),
+}
+
+CHECK_FORMAT = (
+    'Reply with JSON: {"answer": "confirmed"|"refuted"|"not_found", "source_id": "<id>", '
+    '"sentences": [n], "value": "<one line>", "event_date": null, "credential": null, '
+    '"label": null, "identity_sentence": null, "identity_anchor": null}. Cite 1 to 3 '
+    "sentences."
+)
+
+_IDENTITY_RULE = (
+    " identity_sentence: the number of a sentence naming {org} together with its location, "
+    "sector or website; identity_anchor: that location, sector or website as written."
+)
+
+
+# ── the loop ─────────────────────────────────────────────────────────────────
+
+
+class ResearchState(TypedDict, total=False):
+    items: list[dict]
+    plan: list[dict]
+    steps: list[dict]
+    leads: dict[str, dict]  # url -> search result (only these may be read)
+    queries: list[str]
+    turns: int
+    checks: int
+    searches: int
+    page_reads: int
+    empty: int
+    action: dict
+    pending: dict | None
+    finished: str | None
+
+
+@dataclass
+class Tools:
+    """What the Researcher can do, injected (fakes in tests). No CRM tool exists here."""
+
+    search: Callable[[str, str, int], dict]  # (query, kind, num) -> Serper response
+    read_page: Callable[[str], dict]  # url -> {"text", "published", "published_from"}
+    read_docs: Callable[[str], list[dict]]  # query -> [{"source_id", "content"}]
+    store_page: Callable[[str], dict]  # page text -> {"source_id", "content"}
+
+
+class Researcher:
+    def __init__(
+        self,
+        ask: Callable[[str, str, str], str],
+        tools: Tools,
+        sources: Callable[[], dict[str, str]],
+        org: str,
+        client_texts: list[str],
+        public_texts: list[str],
+        today: date | None = None,
+        window_months: int = 6,
+        caps: Caps | None = None,
+        monotonic=time.monotonic,
+        on_step: Callable[[dict], None] | None = None,
+    ):
+        self.ask, self.tools, self.sources = ask, tools, sources
+        self.org, self.client_texts, self.public_texts = org, client_texts, public_texts
+        self.today = today or date.today()
+        self.window_months = window_months
+        self.caps = caps or Caps()
+        self._monotonic = monotonic
+        self._on_step = on_step or (lambda step: None)
+        self._started = 0.0
+        self.graph = self._build()
+
+    # graph
+    def _build(self):
+        from langgraph.graph import END, START, StateGraph
+
+        g = StateGraph(ResearchState)
+        g.add_node("plan", self._plan)
+        g.add_node("decide", self._decide)
+        g.add_node("act", self._act)
+        g.add_node("check", self._check)
+        g.add_node("finalise", self._finalise)
+        g.add_edge(START, "plan")
+        g.add_conditional_edges("plan", self._next)
+        g.add_edge("decide", "act")
+        g.add_conditional_edges("act", lambda s: "check" if s.get("pending") else self._next(s))
+        g.add_conditional_edges("check", self._next)
+        g.add_edge("finalise", END)
+        return g.compile()
+
+    def run(self, items: list[dict]) -> dict:
+        self._started = self._monotonic()
+        state: ResearchState = {
+            "items": [
+                {**i, "searches": {"support": 0, "oppose": 0}, "tried": False, "finding": None}
+                for i in items
+            ],
+            "plan": [],
+            "steps": [],
+            "leads": {},
+            "queries": [],
+            "turns": 0,
+            "checks": 0,
+            "searches": 0,
+            "page_reads": 0,
+            "empty": 0,
+            "pending": None,
+            "finished": None,
+        }
+        return self.graph.invoke(state, {"recursion_limit": RECURSION_LIMIT})
+
+    def stop_reason(self, s: ResearchState) -> str | None:
+        if s.get("finished"):
+            return s["finished"]
+        if s.get("empty", 0) >= self.caps.empty_steps:
+            return f"{self.caps.empty_steps} steps in a row found nothing new"
+        if s.get("turns", 0) >= self.caps.turns:
+            return f"turn limit ({self.caps.turns}) reached"
+        if self._monotonic() - self._started >= self.caps.seconds:
+            return f"time limit ({int(self.caps.seconds)} s) reached"
+        return None
+
+    def _next(self, s: ResearchState) -> str:
+        return "finalise" if self.stop_reason(s) else "decide"
+
+    # state for the prompts
+    def _budget(self, s: ResearchState) -> dict:
+        c = self.caps
+        return {
+            "turns_left": c.turns - s.get("turns", 0),
+            "searches_left": c.searches - s.get("searches", 0),
+            "page_reads_left": min(c.page_reads - s.get("page_reads", 0), self._checks_left(s)),
+            "document_reads_left": self._checks_left(s),
+            "items_left": c.items - len(self._worked(s)),
+        }
+
+    def _checks_left(self, s: ResearchState) -> int:
+        return self.caps.checks - s.get("checks", 0)
+
+    @staticmethod
+    def _worked(s: ResearchState) -> set[str]:
+        return {i["id"] for i in s.get("items", []) if i.get("tried")}
+
+    def _items_view(self, s: ResearchState) -> list[dict]:
+        return [
+            {
+                "id": i["id"],
+                "channel": i["channel"],
+                "question": i["question"],
+                "searches_done": i["searches"] if i["channel"] == WEB else None,
+                "read": bool(i.get("finding")) or i.get("read", False),
+            }
+            for i in s.get("items", [])
+        ]
+
+    def _results_block(self, s: ResearchState) -> str:
+        leads = list((s.get("leads") or {}).values())
+        if not leads:
+            return "(no search results yet)"
+        lines = [
+            f"- [{lead['item']}] {lead.get('title', '')} | {lead['url']}"
+            + (f" | {lead['date']}" if lead.get("date") else "")
+            + (f" | {lead.get('snippet', '')[:300]}" if lead.get("snippet") else "")
+            for lead in leads
+        ]
+        return wrap("\n".join(lines), "search_results")
+
+    def _history(self, s: ResearchState) -> list[dict]:
+        out = []
+        for st in s.get("steps", []):
+            out.append(
+                {
+                    k: st.get(k)
+                    for k in ("n", "action", "item", "direction", "query", "url", "status")
+                    if st.get(k) is not None
+                }
+                | ({"rejected": st["rejected"]} if st.get("rejected") else {})
+                | ({"result": st["summary"]} if st.get("summary") else {})
+            )
+        return out
+
+    def _system(self) -> str:
+        return AGENT_SYSTEM.replace("{items}", str(self.caps.items))
+
+    # nodes
+    def _plan(self, s: ResearchState) -> dict:
+        user = (
+            f"Company: {self.org}\nOpen items:\n"
+            + json.dumps(self._items_view(s), ensure_ascii=False, indent=1)
+            + f"\nBudget: {json.dumps(self._budget(s))}\n"
+            + PLAN_FORMAT
+        )
+        reply = extract_json(self.ask(NODE, self._system(), user)) or {}
+        ids = {i["id"] for i in s["items"]}
+        plan = []
+        for p in reply.get("plan") or [] if isinstance(reply, dict) else []:
+            if isinstance(p, dict) and p.get("item") in ids:
+                plan.append(
+                    {
+                        "item": p["item"],
+                        "why": str(p.get("why") or "")[:300],
+                        "queries": [str(q)[:MAX_QUERY_CHARS] for q in (p.get("queries") or [])][:4],
+                    }
+                )
+        return {"plan": plan}
+
+    def _decide(self, s: ResearchState) -> dict:
+        user = (
+            f"Company: {self.org}\nItems:\n"
+            + json.dumps(self._items_view(s), ensure_ascii=False, indent=1)
+            + "\nYour plan: "
+            + json.dumps(s.get("plan") or [], ensure_ascii=False)
+            + "\nSteps so far: "
+            + json.dumps(self._history(s), ensure_ascii=False)
+            + f"\nBudget: {json.dumps(self._budget(s))}\nSearch results so far:\n"
+            + self._results_block(s)
+            + "\n"
+            + TURN_FORMAT
+        )
+        reply = extract_json(self.ask(NODE, self._system(), user))
+        return {"turns": s.get("turns", 0) + 1, "action": reply if isinstance(reply, dict) else {}}
+
+    def _act(self, s: ResearchState) -> dict:
+        a = s.get("action") or {}
+        action = a.get("action")
+        items = copy.deepcopy(s["items"])
+        by_id = {i["id"]: i for i in items}
+        item = by_id.get(a.get("item"))
+        step = {
+            "n": len(s.get("steps", [])) + 1,
+            "action": action if action in ACTIONS else str(action or "none"),
+            "item": a.get("item"),
+            "reason": str(a.get("reason") or "")[:300],
+        }
+        update: dict = {"pending": None}
+        reason = self._refusal(s, a, item, step)
+        if reason is None and action == "finish":
+            step["status"] = "done"
+            update["finished"] = "the Researcher finished: " + (step["reason"] or "no reason")
+            return self._record(s, step, update, items, empty=False)
+        if reason is None and action == "search":
+            return self._search(s, a, item, step, update, items)
+        if reason is None and action == "read_page":
+            return self._read_page(s, a, item, step, update, items)
+        if reason is None and action == "read_docs":
+            return self._read_docs(s, a, item, step, update, items)
+        step["status"], step["rejected"] = "rejected", reason or "unknown action"
+        return self._record(s, step, update, items, empty=True)
+
+    def _refusal(self, s: ResearchState, a: dict, item: dict | None, step: dict) -> str | None:
+        action = a.get("action")
+        c = self.caps
+        if action not in ACTIONS:
+            return "not one of search, read_page, read_docs or finish"
+        if action == "finish":
+            untried = [i["id"] for i in s["items"] if not i["tried"]]
+            if untried and len(self._worked(s)) < c.items and self._can_still_work(s):
+                return f"untried item(s) {', '.join(untried)} and budget remain"
+            return None
+        if item is None:
+            return "not an eligible item"
+        if not item["tried"] and len(self._worked(s)) >= c.items:
+            return f"item limit ({c.items}) reached"
+        if action in ("search", "read_page") and item["channel"] != WEB:
+            return "a seller-document item is answered from the seller's documents only"
+        if action == "read_docs" and item["channel"] != SELLER:
+            return "read_docs is for seller-document items"
+        if action == "search":
+            query = str(a.get("query") or "").strip()
+            step.update(
+                query=query[:MAX_QUERY_CHARS],
+                direction=a.get("direction"),
+                kind=a.get("kind") if a.get("kind") in ("search", "news") else "search",
+            )
+            if s.get("searches", 0) >= c.searches:
+                return f"search limit ({c.searches}) reached"
+            if a.get("direction") not in DIRECTIONS:
+                return "direction must be support or oppose"
+            if not query or len(query) > MAX_QUERY_CHARS:
+                return "empty or over-long query"
+            if _norm(self.org) not in _norm(query):
+                return "the query does not contain the company's name"
+            if normalise_query(query) in s.get("queries", []):
+                return "duplicate query"
+            if copies_client_text(query, self.client_texts):
+                return "the query copies a client document"
+            return None
+        if action == "read_page":
+            url = str(a.get("url") or "").strip()
+            step["url"] = url[:500]
+            if url not in (s.get("leads") or {}):
+                return "the URL was not returned by a search in this run"
+            if any(st.get("url") == url and st.get("status") == "done" for st in s["steps"]):
+                return "page already read"
+            if s.get("page_reads", 0) >= c.page_reads or self._checks_left(s) <= 0:
+                return "page read limit reached"
+            return None
+        # read_docs
+        query = str(a.get("query") or "").strip()
+        step["query"] = query[:MAX_QUERY_CHARS]
+        if self._checks_left(s) <= 0:
+            return "document read limit reached"
+        if item.get("read"):
+            return "this item's documents were already read"
+        if not query or len(query) > MAX_QUERY_CHARS:
+            return "empty or over-long query"
+        return None
+
+    def _can_still_work(self, s: ResearchState) -> bool:
+        b = self._budget(s)
+        return b["turns_left"] > 0 and (b["searches_left"] > 0 or b["document_reads_left"] > 0)
+
+    def _record(self, s, step, update, items, empty: bool) -> dict:
+        step["budget_left"] = self._budget({**s, **update, "items": items})
+        self._on_step(step)
+        return update | {
+            "items": items,
+            "steps": [*s.get("steps", []), step],
+            "empty": s.get("empty", 0) + 1 if empty else 0,
+        }
+
+    def _search(self, s, a, item, step, update, items) -> dict:
+        item = next(i for i in items if i["id"] == item["id"])
+        item["tried"] = True
+        update["searches"] = s.get("searches", 0) + 1
+        update["queries"] = [*s.get("queries", []), normalise_query(step["query"])]
+        try:
+            data = self.tools.search(step["query"], step["kind"], self.caps.results_per_search)
+        except Exception as e:
+            step["status"], step["error"] = "error", f"search failed: {type(e).__name__}"
+            return self._record(s, step, update, items, empty=True)
+        item["searches"][step["direction"]] += 1
+        rows = data.get("news" if step["kind"] == "news" else "organic") or []
+        fetched = _fetched(data)
+        leads = dict(s.get("leads") or {})
+        new = []
+        for r in rows[: self.caps.results_per_search]:
+            url = str(r.get("link") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                continue
+            if url not in leads:
+                new.append(url)
+            leads.setdefault(
+                url,
+                {
+                    "url": url,
+                    "item": item["id"],
+                    "title": str(r.get("title") or "")[:200],
+                    "snippet": str(r.get("snippet") or "")[:400],
+                    "date": r.get("date"),
+                    "iso_date": news_date(r.get("date"), fetched) if r.get("date") else None,
+                },
+            )
+        update["leads"] = leads
+        step["status"] = "done"
+        step["results"] = [
+            {"url": leads[u]["url"], "title": leads[u]["title"], "date": leads[u]["date"]}
+            for u in new
+        ]
+        step["summary"] = f"{len(new)} new result(s)"
+        return self._record(s, step, update, items, empty=not new)
+
+    def _read_page(self, s, a, item, step, update, items) -> dict:
+        item = next(i for i in items if i["id"] == item["id"])
+        item["tried"] = True
+        update["page_reads"] = s.get("page_reads", 0) + 1
+        try:
+            page = self.tools.read_page(step["url"])
+        except Exception as e:
+            step["status"], step["error"] = "error", f"page read failed: {type(e).__name__}"
+            return self._record(s, step, update, items, empty=True)
+        text = str(page.get("text") or "").strip()
+        if not text:
+            step["status"], step["summary"] = "done", "the page had no readable text"
+            return self._record(s, step, update, items, empty=True)
+        stored = self.tools.store_page(text)
+        lead = (s.get("leads") or {}).get(step["url"]) or {}
+        published, published_from = page.get("published"), page.get("published_from")
+        if not published and len(lead.get("iso_date") or "") >= 7:  # a year alone is too vague
+            published, published_from = lead["iso_date"], "search result"
+        step["status"] = "done"
+        step["source_id"] = stored["source_id"]
+        step["published"], step["published_from"] = published, published_from
+        update["pending"] = {
+            "item": item["id"],
+            "url": step["url"],
+            "sources": [stored],
+            "published": published,
+            "published_from": published_from,
+        }
+        return self._record(s, step, update, items, empty=False)
+
+    def _read_docs(self, s, a, item, step, update, items) -> dict:
+        item = next(i for i in items if i["id"] == item["id"])
+        item["tried"] = True
+        item["read"] = True
+        try:
+            docs = self.tools.read_docs(step["query"])
+        except Exception as e:
+            step["status"], step["error"] = "error", f"document read failed: {type(e).__name__}"
+            return self._record(s, step, update, items, empty=True)
+        if not docs:
+            step["status"], step["summary"] = "done", "no seller documents found"
+            return self._record(s, step, update, items, empty=True)
+        step["status"] = "done"
+        step["source_ids"] = [d["source_id"] for d in docs]
+        update["pending"] = {"item": item["id"], "url": None, "sources": docs}
+        return self._record(s, step, update, items, empty=False)
+
+    def _check(self, s: ResearchState) -> dict:
+        pending = s["pending"]
+        items = copy.deepcopy(s["items"])
+        item = next(i for i in items if i["id"] == pending["item"])
+        rule = _CHECK_RULES[item["kind"]].replace("{org}", self.org)
+        rule = rule.replace("{about}", item.get("about") or "")
+        if item["channel"] == WEB:
+            rule += _IDENTITY_RULE.replace("{org}", self.org)
+        user = f"Question: {item['question']}\n{rule}\n{CHECK_FORMAT}\n\nSources:\n" + "\n\n".join(
+            src["content"] for src in pending["sources"]
+        )
+        reply = extract_json(self.ask(CHECK_NODE, CHECK_SYSTEM, user))
+        finding = self.verify(item, reply if isinstance(reply, dict) else {}, pending)
+        steps = [dict(st) for st in s["steps"]]
+        last = steps[-1]
+        last["check"] = {k: finding.get(k) for k in ("answer", "reason", "value", "quote")}
+        last["summary"] = f"checked: {finding['answer']}" + (
+            f" ({finding['reason']})" if finding.get("reason") else ""
+        )
+        self._on_step(last)
+        found = finding["answer"] in (CONFIRMED, REFUTED)
+        if found and not item.get("finding"):
+            item["finding"] = finding
+        elif found:
+            item.setdefault("extra_findings", []).append(finding)
+        return {
+            "items": items,
+            "steps": steps,
+            "pending": None,
+            "checks": s.get("checks", 0) + 1,
+            "empty": 0 if found else s.get("empty", 0) + 1,
+        }
+
+    # code checks of a finding
+    def verify(self, item: dict, reply: dict, pending: dict) -> dict:
+        """A finding as code accepts it, or {"answer": "not_found", "reason": ...}."""
+        answer = reply.get("answer")
+        if answer not in (CONFIRMED, REFUTED):
+            return {"answer": NOT_FOUND, "reason": "the checker found no answer"}
+        allowed = {src["source_id"] for src in pending["sources"]}
+        sid = reply.get("source_id")
+        if sid not in allowed and len(allowed) == 1:
+            sid = next(iter(allowed))
+        if sid not in allowed:
+            return {"answer": NOT_FOUND, "reason": "cited a source that was not read"}
+        text = self.sources().get(sid, "")
+        nums = [n for n in reply.get("sentences") or [] if isinstance(n, int)]
+        parts, why = cited_quote(text, nums)
+        if parts is None:
+            return {"answer": NOT_FOUND, "reason": f"quote check failed ({why})"}
+        quote = QUOTE_JOIN.join(parts)
+        value = str(reply.get("value") or "").strip()[:300]
+        base = {
+            "answer": answer,
+            "item": item["id"],
+            "kind": item["kind"],
+            "source_id": sid,
+            "sentences": sorted(set(nums)),
+            "quote": quote,
+            "quote_parts": parts,
+            "value": value,
+            "url": pending.get("url"),
+        }
+        if item["channel"] == WEB:
+            ident = reply.get("identity_sentence")
+            ident_parts, _ = cited_quote(text, [ident]) if isinstance(ident, int) else (None, None)
+            identity = " ".join(ident_parts or []) or quote
+            ok, how = company_check(
+                self.org,
+                pending.get("url") or "",
+                identity,
+                str(reply.get("identity_anchor") or ""),
+                self.public_texts,
+            )
+            if not ok:
+                return {"answer": NOT_FOUND, "reason": f"company check failed: {how}"}
+            base["company_check"] = how
+        return getattr(self, f"_verify_{item['kind']}")(item, reply, base, pending)
+
+    def _dated(self, reply, base, pending) -> dict | None:
+        """The finding's date: the event date if the cited text states it, else the page's
+        publish date. None when undated."""
+        event = str(reply.get("event_date") or "").strip()
+        status, _ = _parse(event or None)
+        if status == "dated" and event in base["quote"]:
+            return {"date": event, "date_source": "event date in the cited text"}
+        if pending.get("published"):
+            return {
+                "date": pending["published"],
+                "date_source": f"publish date ({pending.get('published_from')})",
+            }
+        return None
+
+    def _verify_timing(self, item, reply, base, pending) -> dict:
+        if base["answer"] == REFUTED:
+            return base
+        dated = self._dated(reply, base, pending)
+        if dated is None:
+            return {"answer": NOT_FOUND, "reason": "undated; cannot confirm timing"}
+        if not within_window(dated["date"], self.today, self.window_months):
+            return {"answer": NOT_FOUND, "reason": f"dated {dated['date']}, outside the window"}
+        return base | dated | {"statement": base["value"] or "a dated signal"}
+
+    def _verify_size(self, item, reply, base, pending) -> dict:
+        if base["answer"] != CONFIRMED or headcount(base["value"], base["quote"]) is None:
+            return {"answer": NOT_FOUND, "reason": "no headcount stated in the cited text"}
+        return base
+
+    def _verify_distress(self, item, reply, base, pending) -> dict:
+        if base["answer"] == REFUTED:
+            return base
+        dated = self._dated(reply, base, pending)
+        if dated is None:
+            return {"answer": NOT_FOUND, "reason": "distress without a date proves nothing"}
+        return base | dated
+
+    def _verify_regulation(self, item, reply, base, pending) -> dict:
+        if base["answer"] == REFUTED:
+            return base
+        stated = _norm(base["value"])
+        if not stated or stated not in _norm(base["quote"]):
+            return {"answer": NOT_FOUND, "reason": "the regulation is not in the cited text"}
+        return base
+
+    def _verify_requirement(self, item, reply, base, pending) -> dict:
+        kind = reply.get("credential")
+        if kind not in ("held", "not_held", "planned"):
+            return {"answer": NOT_FOUND, "reason": "no credential kind given"}
+        if base["source_id"].split(":", 1)[0] != "principal_doc":
+            return {"answer": NOT_FOUND, "reason": "not from the seller's documents"}
+        if item.get("about") and not names_standard(item["about"], base["quote"]):
+            return {"answer": NOT_FOUND, "reason": f"the cited text does not name {item['about']}"}
+        return base | {
+            "answer": CONFIRMED if kind == "held" else REFUTED,
+            "credential": kind,
+        }
+
+    def _verify_need(self, item, reply, base, pending) -> dict:
+        label = reply.get("label")
+        if base["answer"] != CONFIRMED or label not in ("Direct", "Partial"):
+            return {"answer": NOT_FOUND, "reason": "no covering service found"}
+        if base["source_id"].split(":", 1)[0] != "principal_doc":
+            return {"answer": NOT_FOUND, "reason": "not from the seller's documents"}
+        return base | {"label": label}
+
+    def _finalise(self, s: ResearchState) -> dict:
+        items = copy.deepcopy(s["items"])
+        for i in items:
+            f = i.get("finding")
+            if not i["tried"]:
+                i["status"], i["note"] = NOT_FOUND, "not tried"
+            elif f is None:
+                i["status"], i["note"] = NOT_FOUND, "nothing verified"
+            elif i["channel"] == WEB and not all(i["searches"][d] for d in DIRECTIONS):
+                missing = [d for d in DIRECTIONS if not i["searches"][d]]
+                i["status"] = NOT_FOUND
+                i["note"] = f"no {' or '.join(missing)} search ran, so the finding does not count"
+                i["held_back"], i["finding"] = f, None
+            else:
+                i["status"], i["note"] = f["answer"], None
+        return {"items": items, "finished": self.stop_reason(s) or "stopped"}
+
+
+# ── merging verified findings ────────────────────────────────────────────────
+
+
+def _next_id(prefix: str, rows: list[dict]) -> str:
+    taken = {r.get("id") for r in rows}
+    n = 1
+    while f"{prefix}{n}" in taken:
+        n += 1
+    return f"{prefix}{n}"
+
+
+def apply_findings(
+    matrix: dict, items: list[dict], today: date, window_months: int
+) -> tuple[dict, list[dict]]:
+    """(new matrix, what was added). Only findings that change a fact the rules read are
+    merged; each is marked found_by: researcher. Refuted timing, size, distress and
+    regulation findings are recorded on the item but change nothing."""
+    m = copy.deepcopy(matrix or {})
+    added: list[dict] = []
+    for it in items:
+        f = it.get("finding")
+        if not f or it.get("status") not in (CONFIRMED, REFUTED):
+            continue
+        cite = {
+            "source_id": f["source_id"],
+            "sentences": f["sentences"],
+            "quote": f["quote"],
+            "quote_parts": f["quote_parts"],
+            "found_by": NODE,
+        }
+        kind = it["kind"]
+        if kind == "timing" and it["status"] == CONFIRMED:
+            timing = m.setdefault("timing", {"window_months": window_months, "signals": []})
+            signals = timing.setdefault("signals", [])
+            signals.append(
+                cite
+                | {
+                    "statement": f.get("statement") or f.get("value"),
+                    "date": f["date"],
+                    "date_status": "dated",
+                    "date_read_by": "source"
+                    if f["date_source"].startswith("event")
+                    else "publish_date",
+                    "date_source": f["date_source"],
+                    "url": f.get("url"),
+                    "within_window": within_window(f["date"], today, window_months),
+                }
+            )
+            timing["in_window"] = sum(bool(x.get("within_window")) for x in signals)
+            added.append({"item": it["id"], "what": f"timing:{len(signals) - 1}"})
+        elif kind in ("size", "distress", "regulation") and it["status"] == CONFIRMED:
+            fact_kind = {"size": "employees", "distress": "financial_distress"}.get(kind, kind)
+            m.setdefault("facts", []).append(
+                cite
+                | {
+                    "kind": fact_kind,
+                    "value": f["value"],
+                    "date": f.get("date"),
+                    "url": f.get("url"),
+                }
+            )
+            added.append({"item": it["id"], "what": f"fact:{fact_kind}"})
+        elif kind == "requirement":
+            creds = m.setdefault("credentials", [])
+            cid = _next_id("K", creds)
+            creds.append(
+                cite
+                | {
+                    "id": cid,
+                    "statement": f["value"],
+                    "kind": f["credential"],
+                    "basis": SELF_DECLARED,
+                }
+            )
+            for r in m.get("requirements") or []:
+                if r.get("id") == it["id"] and r.get("status") == "unknown":
+                    met = f["credential"] == "held"
+                    r.update(
+                        status="met" if met else "not_met",
+                        plan=f["credential"] == "planned",
+                        credential_id=cid,
+                        credential_source_id=f["source_id"],
+                        credential_kind=f["credential"],
+                        credential_quote_parts=f["quote_parts"],
+                        basis=SELF_DECLARED,
+                        reason="Found by the Researcher in the seller's documents.",
+                        checked_by=NODE,
+                    )
+            added.append({"item": it["id"], "what": f"credential:{cid}"})
+        elif kind == "need" and it["status"] == CONFIRMED:
+            services = m.setdefault("services", [])
+            sid = _next_id("S", services)
+            services.append(cite | {"id": sid, "statement": f["value"]})
+            for n in m.get("needs") or []:
+                if n.get("id") == it["id"]:
+                    n["match"] = {
+                        "label": f["label"],
+                        "reason": "Found by the Researcher in the seller's documents.",
+                        "service_id": sid,
+                        "service_quote_parts": f["quote_parts"],
+                        "matched_by": NODE,
+                    }
+            m["counts"] = {
+                lbl.lower(): sum(
+                    (n.get("match") or {}).get("label") == lbl for n in m.get("needs") or []
+                )
+                for lbl in ("Direct", "Partial", "None", "Unknown")
+            }
+            added.append({"item": it["id"], "what": f"service:{sid}"})
+    return m, added
+
+
+# ── the pipeline step ────────────────────────────────────────────────────────
+
+# Gemini calls the run still needs after research: the approver note, the report and the
+# outreach draft, with one retry.
+RESERVE_AFTER = 4
+
+
+def _public_item(i: dict) -> dict:
+    keep = ("id", "kind", "channel", "question", "status", "note")
+    out = {k: i.get(k) for k in keep}
+    f = i.get("finding") or i.get("held_back")
+    if f:
+        out["finding"] = {
+            k: f.get(k)
+            for k in (
+                "answer", "value", "source_id", "sentences", "quote", "quote_parts", "url",
+                "date", "date_source", "label", "credential", "company_check",
+            )
+            if f.get(k) is not None
+        }  # fmt: skip
+    out["searches"] = i.get("searches") if i.get("channel") == WEB else None
+    return out
+
+
+def research_step(
+    *,
+    enabled: bool,
+    repo,
+    run_id: str,
+    org: str,
+    matrix: dict,
+    outcome: dict,
+    ask,
+    budget,
+    tools: Tools | Callable[[], Tools],
+    today: date | None = None,
+    caps: Caps | None = None,
+    on_step=None,
+    monotonic=time.monotonic,
+) -> tuple[dict, dict | None]:
+    """(the `research` artifact, the merged matrix or None when nothing was added).
+
+    The artifact's status is completed, skipped (with the reason) or failed (with the
+    reason); it never raises, so a failed loop leaves the decision as it was (owner,
+    2026-12-26)."""
+    from edge.search import RESEARCH_MIN_CREDITS, credits_left
+
+    caps = caps or Caps()
+    today = today or date.today()
+    base = {
+        "agent": "Researcher",
+        "caps": {
+            "items": caps.items,
+            "searches": caps.searches,
+            "page_reads": caps.page_reads,
+            "llm_calls": caps.llm_calls,
+            "seconds": caps.seconds,
+        },
+        "outcome_before": {"outcome": outcome.get("outcome"), "rule": outcome.get("rule")},
+    }
+    if not enabled:
+        return base | {"status": "skipped", "reason": "Turned off (EDGE_RESEARCH=off)."}, None
+    try:
+        items = eligible_items(outcome, matrix, org, today)
+        if not items:
+            return base | {
+                "status": "skipped",
+                "reason": "No open item the Researcher can work on.",
+            }, None
+        left = credits_left(repo)
+        if left < RESEARCH_MIN_CREDITS:
+            return base | {
+                "status": "skipped",
+                "reason": f"Only {left} Serper credits are left (the Researcher needs "
+                f"{RESEARCH_MIN_CREDITS} or more).",
+            }, None
+        room = budget.remaining() - budget.config.safety_margin
+        if room < caps.llm_calls + RESERVE_AFTER:
+            return base | {
+                "status": "skipped",
+                "reason": f"Today's Gemini budget has {max(room, 0)} calls left; the Researcher "
+                f"needs up to {caps.llm_calls} plus {RESERVE_AFTER} for the rest of the run.",
+            }, None
+        if not isinstance(tools, Tools):
+            tools = tools()  # built here, so a failing client is a failed step, not a failed run
+        sources = repo.list_sources(run_id)
+        window = int(((matrix or {}).get("timing") or {}).get("window_months") or 6)
+        researcher = Researcher(
+            ask,
+            tools,
+            lambda: repo.list_sources(run_id),
+            org,
+            client_texts=[t for sid, t in sources.items() if sid.startswith("client_doc:")],
+            public_texts=[t for sid, t in sources.items() if sid.split(":", 1)[0] in PUBLIC_KINDS],
+            today=today,
+            window_months=window,
+            caps=caps,
+            monotonic=monotonic,
+            on_step=on_step,
+        )
+        final = researcher.run(items)
+        merged, added = apply_findings(matrix, final["items"], today, window)
+        artifact = base | {
+            "status": "completed",
+            "reason": final.get("finished"),
+            "plan": final.get("plan") or [],
+            "steps": final.get("steps") or [],
+            "items": [_public_item(i) for i in final["items"]],
+            "added": added,
+            "usage": {
+                "llm_calls": 1 + final.get("turns", 0) + final.get("checks", 0),
+                "searches": final.get("searches", 0),
+                "page_reads": final.get("page_reads", 0),
+            },
+        }
+        return artifact, (merged if added else None)
+    except Exception as e:  # recorded as failed; the decision stands
+        return base | {
+            "status": "failed",
+            "reason": f"The Researcher failed: {type(e).__name__}. The outcome stands as it was.",
+        }, None
