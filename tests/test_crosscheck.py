@@ -498,3 +498,16 @@ def test_unknown_reply_ids_are_ignored_and_the_reply_is_quoted():
     r = run(lambda s, u, t, schema=None: reply)
     assert r.verdicts == [] and r.check_status == NOT_CHECKED
     assert 'reply began: "{"verdicts": [{"id": "N1:match"' in r.failures[0]
+
+
+def test_a_challenge_is_judged_as_the_finding_being_wrong():
+    """Live runs 6747ebb4 and 6507cde5: the Skeptic's reason agreed with the timing signal
+    it challenged; the claim now asks whether the text shows the finding is wrong."""
+    claim = build_claims(matrix(), outcome(), REVIEW, SOURCES)[-1].claim
+    need = next(n for n in matrix()["needs"] if n["id"] == "N2")
+    assert claim.startswith("The quoted text shows this finding is wrong: the client need")
+    assert f'"{need["statement"]}" is matched None by the principal' in claim
+    assert claim.endswith("The challenger argues: Bread meets the budget need")
+    timing = dict(REVIEW, accepted=[dict(REVIEW["accepted"][0], item="timing:0")])
+    claim = build_claims(matrix(), outcome(), timing, SOURCES)[-1].claim
+    assert "is a current project, tender, expansion or leadership change." in claim

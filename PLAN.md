@@ -140,16 +140,13 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
 - [x] **What could change the outcome** (2026-12-25; tests with fakes, not yet run live). `could_change` in `edge/outcome.py`: each open item (dispute, Unknown or Partial need, Direct passing mention, unknown check, missing headcount, unconfirmed item, undated or missing timing signal) settled one way at a time, the same rules re-applied, and only changes to the outcome listed. A settled item counts as confirmed (a person checked it). Items are not combined. Shown in the outcome, the approver note's inputs, `remote_run`, the export and the Zoho Description; no LLM call.
 - [x] **First-call questions** (2026-12-25; tests with fakes, not yet run live). The Outreach Strategist gets the open items (what could change the outcome first, then the gaps) as Q1..Qn, wrapped as derived data, and writes up to 5 questions in the same call (no extra LLM call). Code keeps only one question per listed item and counts the rest as dropped (`edge/outreach.py`). Outreach is still drafted only for Pursue and Qualify Further.
 - [x] **Override** (2026-12-25; tests with fakes, not yet run live). `approve` takes `override_outcome` and a required `override_reason`; the `override` artifact keeps the original beside it with the actor and cross-check status; the decision records the final outcome; the audit entry records the cross-check status and the override; Zoho gets the final outcome, with the approver's reason first in the Description. Reject cannot override; rubric v1 runs cannot.
-- [ ] **Synthetic prospects.**
-  - About six made-up prospects (labelled synthetic), each designed to trigger one rule; the owner approves the intended outcomes.
-  - Three of them are rerun three times with the LLM cache off and search cached: about 15 runs, about 180 Gemini calls (of 500 a day), 60–90 Groq requests (of 100 a day) and about 54 Serper credits once. About an hour of script time in one day, with `EDGE_DAILY_RUN_CAP` raised to 15 for that day (else 5 runs a day over 3 days). If Groq's daily limit runs out, the script pauses and continues the next day.
-  - Report: fixture matched or not, and how often outcomes changed between reruns. No accuracy claims.
+- [ ] **Synthetic prospects** (lighter version, owner 2026-12-26). Six fictional prospects in `inputs/synthetic/` (each labelled synthetic in its first line), one per outcome rule against the FlameX principal; the owner approved the intended outcomes (`inputs/synthetic/prospects.json`). Each is run once with `remote_run` (6 runs, inside `EDGE_DAILY_RUN_CAP` 10): every rule seen live at least once. The reruns for stability were dropped for now (about 12 to 15 runs; can be added later if the competition asks). Report: each fixture matched or not, with calls and check status. No accuracy claims.
 - [ ] **Conditional: hybrid search.** Combined keyword (BM25) and meaning-based search with rank fusion (RRF), only if the reruns show document sentences still being missed.
 
 **Accept:**
 - Tests with fakes, including the Groq outage.
 - One live run with the cross-check, recording Groq calls per run.
-- The synthetic-prospect results recorded in `docs/` as measured facts.
+- The six synthetic-prospect results recorded in `docs/` as measured facts (matched or not).
 
 ### Phase F — Corporate UI (`phase-f-ui`)
 - [ ] **Design system:** the `CLAUDE.md` tokens, light and dark themes, self-hosted IBM Plex Sans and Source Serif 4, shadcn/ui on Tailwind, an 8-px grid, one page-header pattern, numbers right-aligned in tabular figures, no gradients. The owner's logos (`frontend/public/brand`) are used here, and the palette matches them (owner, 2026-12-23): logo orange accent, logo ink text, tokens in `CLAUDE.md`.

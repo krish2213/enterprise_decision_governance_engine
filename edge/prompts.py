@@ -90,5 +90,7 @@ SKEPTIC_SYSTEM = (
 
 REVIEW_TASK = (
     "Review the findings above against the sources. Challenge only what a cited sentence "
-    "directly contradicts. Output JSON only."
+    "directly contradicts: each reason must say why the finding is wrong. If the sentences "
+    "agree with a finding, do not challenge it; an empty challenge list is a good answer "
+    "when nothing is wrong. Output JSON only."
 )

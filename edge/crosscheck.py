@@ -143,6 +143,26 @@ def _parts(item: dict) -> list[str]:
     return list(item.get("quote_parts") or ([item["quote"]] if item.get("quote") else []))
 
 
+def _finding(m: dict, o: dict, item: str | None) -> str:
+    """The finding a challenge is aimed at, in words."""
+    for n in m.get("needs") or []:
+        if n.get("id") == item:
+            label = (n.get("match") or {}).get("label")
+            return f'the client need "{n.get("statement")}" is matched {label} by the principal'
+    if item and item.startswith("timing:") and item[7:].isdigit():
+        signals = (m.get("timing") or {}).get("signals") or []
+        if int(item[7:]) < len(signals):
+            s = signals[int(item[7:])]
+            return (
+                f'"{s.get("statement")}" is a current project, tender, expansion or '
+                "leadership change"
+            )
+    check = (o.get("deal_breakers") or {}).get(item or "")
+    if check:
+        return f"the {item} deal-breaker check is {check.get('status')}"
+    return f"the finding on {item}"
+
+
 def build_claims(
     matrix: dict, outcome: dict, review: dict | None, sources: dict[str, str]
 ) -> list[Claim]:
@@ -238,12 +258,18 @@ def build_claims(
                 )
             )
     for i, c in enumerate((review or {}).get("accepted") or []):
+        # Judged as "the text shows the finding is wrong": in live runs 6747ebb4 and
+        # 6507cde5 the Skeptic's reason agreed with the timing signal it challenged, and a
+        # claim worded only as the reason was then "supported".
         claims.append(
             Claim(
                 id=f"challenge:{i}",
                 item=c.get("item") or "?",
                 kind="challenge",
-                claim=f"Against the finding on {c.get('item')}: {c.get('reason')}",
+                claim=(
+                    f"The quoted text shows this finding is wrong: {_finding(m, o, c.get('item'))}. "
+                    f"The challenger argues: {c.get('reason')}"
+                ),
                 evidence=[_evidence(sources, c.get("source_id"), _parts(c))],
             )
         )
