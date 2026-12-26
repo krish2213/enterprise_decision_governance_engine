@@ -8,9 +8,13 @@ MAX_QUESTIONS = 5
 
 def open_items(outcome: dict) -> list[dict]:
     """The outcome's open items, numbered Q1..Qn: first what could change the outcome,
-    then the other gaps (failed verification is about EDGE's evidence, not the client,
+    then the other gaps, each naming what it is about (failed verification is about EDGE's evidence, not the client,
     so it is left out)."""
-    texts: list[str] = [c["text"] for c in outcome.get("could_change") or [] if c.get("text")]
+    texts: list[str] = [
+        c["text"] + (f" ({c['item']}: {c['subject']})" if c.get("subject") else "")
+        for c in outcome.get("could_change") or []
+        if c.get("text")
+    ]
     texts += [
         g["text"]
         for g in outcome.get("gaps") or []

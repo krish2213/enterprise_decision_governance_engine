@@ -1188,7 +1188,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         f"Up to {MAX_QUESTIONS} questions, at most one per item, earlier items "
                         'first. Each is {"about": "<item id, e.g. Q1>", "question": '
                         '"<one plain question to ask the client on a first call that would '
-                        "settle it>\"}. Ask about the client's situation, never about EDGE, "
+                        "settle it>\"}. The question must be about that item's own subject (the "
+                        "need, signal or check it names), not a neighbouring item. Ask about "
+                        "the client's situation, never about EDGE, "
                         "rules or the cross-check. No open items: an empty list.\n"
                         f"OPEN ITEMS:\n{wrap(json.dumps(items, ensure_ascii=False), 'derived_findings')}\n\n"
                         "ABSOLUTE RULES:\n"
