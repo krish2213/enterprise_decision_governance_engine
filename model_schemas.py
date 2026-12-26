@@ -74,6 +74,9 @@ class OutreachEmail(BaseModel):
     body: str
     email_type: str  # "intro" | "follow_up" | "soft_close"
     email_number: int  # 1, 2, or 3
+    # The EVIDENCE ids the email rests on ("N1", "S2", "K1", "F1", "timing:0"); code rejects
+    # an unknown id (owner, 2026-12-26).
+    based_on: list[str] = Field(default_factory=list)
 
 
 class DecisionMakerOutreach(BaseModel):

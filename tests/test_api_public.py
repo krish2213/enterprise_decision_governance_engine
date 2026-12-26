@@ -34,6 +34,7 @@ PROTECTED = [
     ("POST", "/api/runs/x/crm/connect", {}),
     ("GET", "/api/download/report_Acme.json", {}),
     ("GET", "/api/outreach/Acme", {}),
+    ("GET", "/api/runs/x/outreach", {}),
     ("POST", "/api/access/verify", {}),
 ]
 

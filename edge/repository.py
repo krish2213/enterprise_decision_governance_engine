@@ -511,10 +511,17 @@ class SqlRunRepository:
             row = s.get(ApiCache, key)
             return row.created_at if row else None
 
-    def cache_put(self, key: str, provider: str, request: Any, response: Any) -> None:
+    def cache_put(
+        self, key: str, provider: str, request: Any, response: Any, replace: bool = False
+    ) -> None:
+        """Store a response once; with replace, an existing entry gets the new response
+        and a new creation time (a refreshed search, owner 2026-12-26)."""
         with self._session() as s, s.begin():
             row = s.get(ApiCache, key)
-            if row is None:
+            if row is not None and replace:
+                row.response_json = _dumps(response)
+                row.created_at = utcnow()
+            elif row is None:
                 s.add(
                     ApiCache(
                         key=key,

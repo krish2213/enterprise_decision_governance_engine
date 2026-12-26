@@ -1477,6 +1477,19 @@ def added_items(added: list[dict]) -> set[str]:
     return out
 
 
+def unconfirmed_needs(
+    unconfirmed: set[str], verdicts: list[dict], need_ids: set[str]
+) -> tuple[set[str], set[str]]:
+    """Of the Researcher's unconfirmed items, (left out, match only). A need is left out
+    of the rules only when the cross-check rejected or did not judge the need claim
+    itself; when it confirmed the need and rejected only its match, the need is kept and
+    counts as proven, and its match stays disputed (owner, 2026-12-26, run 9e8f54a9).
+    Items that are not needs are unchanged."""
+    supported = {v.get("id") for v in verdicts or [] if v.get("supported") is True}
+    match_only = {i for i in unconfirmed if i in need_ids and i in supported}
+    return set(unconfirmed) - match_only, match_only
+
+
 def refutations(items: list[dict]) -> list[dict]:
     """Refuted items the current outcome rests on, as challenges in the review's shape:
     the caller disputes them and the cross-check judges them like any challenge. A refuted

@@ -467,7 +467,7 @@ def test_show_prints_first_call_questions(capsys):
     }
     http = FakeHttp([(200, view), (200, outreach)])
     assert remote_run.show(http, "r9") == 0
-    assert http.sent[1]["path"] == "/api/outreach/Acme%20Foods"
+    assert http.sent[1]["path"] == "/api/runs/r9/outreach"  # this run's, not the org's latest
     out = capsys.readouterr().out
     assert "first-call questions: 1 (dropped 1)" in out and "Q1: Is a tender planned?" in out
 

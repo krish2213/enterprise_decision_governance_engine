@@ -623,11 +623,23 @@ def check_principal():
 @app.route("/api/outreach/<path:org_name>", methods=["GET"])
 @require_access
 def get_outreach(org_name):
-    """Outreach JSON from the org's latest run, if it was drafted."""
+    """Outreach JSON from the org's latest run, if it was drafted. Kept for older clients;
+    use /api/runs/<run_id>/outreach for a specific run."""
     run = _repo().latest_run_for_org(org_name)
     data = _repo().get_artifact(run["run_id"], "outreach") if run else None
     if data is None:
         return jsonify({"error": f"No outreach found for '{org_name}'."}), 404
+    return jsonify(data)
+
+
+@app.route("/api/runs/<run_id>/outreach", methods=["GET"])
+@require_access
+def get_run_outreach(run_id):
+    """Outreach JSON of this run, if it was drafted. Approval and the UI use this, never
+    the company's latest run (owner, 2026-12-26)."""
+    data = _repo().get_artifact(run_id, "outreach") if _repo().get_run(run_id) else None
+    if data is None:
+        return jsonify({"error": "No outreach found for this run."}), 404
     return jsonify(data)
 
 

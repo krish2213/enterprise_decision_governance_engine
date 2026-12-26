@@ -430,12 +430,12 @@ def _wait_for_memory(http, run_id, view, sleep, tries=6):
 
 def _question_lines(http, view: dict) -> list[str]:
     """First-call questions from the run's outreach (drafted only for Pursue and
-    Qualify Further); the outreach endpoint serves the org's latest run."""
+    Qualify Further), fetched for this run by its id."""
     if (view.get("outcome") or {}).get("outcome") not in ("Pursue", "Qualify Further"):
         return []
-    org = urllib.parse.quote(view.get("org_name") or "", safe="")
+    run = urllib.parse.quote(view.get("run_id") or "", safe="")
     try:
-        status, body = http.request("GET", f"/api/outreach/{org}")
+        status, body = http.request("GET", f"/api/runs/{run}/outreach")
     except OSError as e:
         return [f"first-call questions: not fetched ({type(e).__name__})"]
     if status != 200:

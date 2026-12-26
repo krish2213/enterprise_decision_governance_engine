@@ -119,7 +119,8 @@ Live scripts (they use quota):
 | `POST` | `/api/runs/{run_id}/crm/connect` | yes | Retry the Zoho login for an approved run |
 | `GET` | `/api/crm/zoho/callback` | — | OAuth return; pushes the lead once |
 | `POST` | `/api/access/verify` | — | Check an access code (rate limited) |
-| `GET` | `/api/status/{org}`, `/api/outreach/{org}`, `/api/download/{file}`, `/api/check/principal` | mixed | Older endpoints still used by the current UI |
+| `GET` | `/api/runs/{run_id}/outreach` | yes | This run's outreach draft (approval uses the run's own) |
+| `GET` | `/api/status/{org}`, `/api/outreach/{org}`, `/api/download/{file}`, `/api/check/principal` | mixed | Older endpoints; `/api/outreach/{org}` serves the company's latest run |
 | `GET` | `/healthz`, `/api/version`, `/api/health` | no | Health and version |
 
 ---

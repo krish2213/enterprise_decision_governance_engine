@@ -64,7 +64,7 @@ Render's free service sleeps after about 15 minutes without requests. Measured c
   - up to 4 Researcher searches (1 credit each);
   - up to 2 Researcher page reads, each costing up to about 10 credits (the scrape cost varies by page: 2 for the first test read; up to about 10, owner, 2026-12-26).
 
-  So the 2,500 one-time credits last roughly 75 uncached runs at worst (about 270 when the Researcher reads nothing). Cached searches cost nothing, and the Researcher skips itself below 300 credits left.
+  So the 2,500 one-time credits last roughly 75 uncached runs at worst (about 270 when the Researcher reads nothing). Cached searches cost nothing for 24 hours; an older one is fetched again (1 credit). Page reads keep their cache. The Researcher skips itself below 300 credits left.
 
 ## 7. Storage and durability
 | Data | Store | Notes |

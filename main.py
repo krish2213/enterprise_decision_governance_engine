@@ -43,15 +43,17 @@ from edge.needs import (
 )
 from edge.outcome import PURSUE, QUALIFY, decide
 from edge.outreach import (
+    DRAFT_NOTE,
     MAX_QUESTIONS,
     NOT_GENERATED,
     keep_questions,
     open_items,
+    outreach_evidence,
     outreach_problems,
 )
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
-from edge.research import Tools, added_items, research_step
+from edge.research import Tools, added_items, research_step, unconfirmed_needs
 from edge.review import review
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
 from edge.search import SerperClient, SerperPageReader, collected_links
@@ -241,7 +243,7 @@ OUTREACH_OUTCOMES = (PURSUE, QUALIFY)
 
 
 def _build_pipeline_output(
-    org_name: str, report: dict, state: dict, outreach_result: dict = None
+    org_name: str, report: dict, state: dict, outreach_result: dict = None, run_id: str = None
 ) -> dict:
     """The run's summary at the approval step. The outcome is decided by code (decision
     0012); the CRM section says the push waits for a human decision, and edge/graph.py
@@ -343,7 +345,8 @@ def _build_pipeline_output(
             }
             if outreach_saved
             else None,
-            "fetch_url": f"/api/outreach/{org_name}" if outreach_saved else None,
+            # This run's own outreach, never the company's latest (owner, 2026-12-26).
+            "fetch_url": f"/api/runs/{run_id}/outreach" if outreach_saved and run_id else None,
         },
     }
 
@@ -1291,10 +1294,21 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     result_cc.get("confirmed") or []
                 )
                 result_cc["disputed"] = sorted(set(result_cc["disputed"]) | unconfirmed)
+                # A need the Researcher found counts only once its need claim is confirmed:
+                # otherwise it is kept and shown but left out of the rules, so it can neither
+                # support Pursue nor cause Do Not Pursue, nor lift Insufficient Evidence. A
+                # need confirmed with only its match rejected counts; the match is disputed
+                # (owner, 2026-12-26, run 9e8f54a9).
+                found = {
+                    n.get("id")
+                    for n in matrix.get("needs") or []
+                    if n.get("found_by") == "researcher"
+                }
+                unconfirmed, match_only = unconfirmed_needs(
+                    unconfirmed, result_cc.get("verdicts") or [], found
+                )
                 result_research["unconfirmed"] = sorted(unconfirmed)
-                # A need the Researcher found counts only once confirmed: unconfirmed, it is
-                # kept and shown but left out of the rules, so it can neither support Pursue
-                # nor cause Do Not Pursue, nor lift Insufficient Evidence (owner, 2026-12-26).
+                result_research["match_disputed"] = sorted(match_only)
                 flagged = False
                 for n in matrix.get("needs") or []:
                     if n.get("found_by") == "researcher" and n.get("id") in unconfirmed:
@@ -1462,12 +1476,14 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     if v.get("supported") is False and v.get("id") in req_ids
                 }
                 items = open_items(outcome, matrix, client_rejected)
+                # The verified items the emails may rest on, by id (owner, 2026-12-26).
+                evidence = outreach_evidence(matrix, set(outcome.get("disputed") or []))
 
                 def _outreach_task(feedback: str = "") -> Task:
                     return Task(
                         description=(
                             f"Draft a role-specific outreach sequence for {org_name}.\n\n"
-                            "INTELLIGENCE INPUTS — use ALL four, never invent beyond them:\n"
+                            "INTELLIGENCE INPUTS — for choosing roles and the angle:\n"
                             f"  principal_company_name    : {principal_company_name}\n"
                             f"  principal_company_summary : {wrap(report['principal_company_summary'], 'derived_report')}\n"
                             f"  target_client_summary     : {wrap(report['target_client_summary'], 'derived_report')}\n"
@@ -1480,15 +1496,16 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                             "person is the right entry point for the principal's offer specifically.\n\n"
                             "STEP 2 — For each decision-maker, write exactly 3 emails:\n"
                             "  email_number=1, email_type='intro' (under 100 words):\n"
-                            "    Open with a specific pressure that role faces — from target_client_summary.\n"
+                            "    Open with a need, fact or signal from EVIDENCE.prospect that "
+                            "matters to that role.\n"
                             "    Do NOT mention the principal company in the first paragraph.\n"
                             "    End with one low-pressure question that invites a reply.\n\n"
                             "  email_number=2, email_type='follow_up' (under 120 words):\n"
-                            "    Reference the pain from Email 1. Introduce ONE capability from "
-                            "principal_company_summary that directly addresses it.\n"
+                            "    Reference the need from Email 1. Introduce ONE seller item from "
+                            "EVIDENCE.selling_points that matches it.\n"
                             "    Tailor the capability angle to what that specific role cares about — "
                             "for example, a finance role and an operations role weigh different outcomes.\n"
-                            "    End with a soft ask: a resource, a specific question, or a proof point.\n\n"
+                            "    End with one specific question.\n\n"
                             "  email_number=3, email_type='soft_close' (under 80 words):\n"
                             "    Brief and warm. Single low-friction ask.\n"
                             "    Never pitch again. Leave the door open professionally.\n\n"
@@ -1506,13 +1523,30 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                             "the client's situation, never about EDGE, "
                             "rules or the cross-check. No open items: an empty list.\n"
                             f"OPEN ITEMS:\n{wrap(json.dumps(items, ensure_ascii=False), 'derived_findings')}\n\n"
+                            "EVIDENCE (verified items with ids; seller = the principal's services "
+                            "and held credentials, prospect = the client's needs, facts, "
+                            "requirements and timing signals):\n"
+                            f"{wrap(json.dumps(evidence, ensure_ascii=False), 'derived_findings')}\n\n"
                             "ABSOLUTE RULES:\n"
+                            "- Every statement about the seller comes from an EVIDENCE.seller "
+                            "item, and every statement about the prospect from an "
+                            "EVIDENCE.prospect item. Each email lists the ids it rests on in "
+                            'based_on, e.g. ["N1", "S2"]; use only ids shown in EVIDENCE.\n'
+                            "- Pair a need with a service only as EVIDENCE.selling_points "
+                            "does; never use a pair from EVIDENCE.not_selling_points (the "
+                            "match is disputed).\n"
+                            "- Never offer a case study, demo, deck, guide, strategies, a "
+                            "pilot or any other material unless an EVIDENCE.seller item "
+                            "mentions it.\n"
+                            "- Never guess what the reader thinks, feels or is doing (no 'you "
+                            "have a busy pipeline', 'I imagine', 'on your mind').\n"
                             "- Never name a person: no names in greetings, roles or text. Address "
                             "the role, or write '[first name]' for the rep to fill in.\n"
                             "- No placeholder text such as 'Test' or 'TBD': every field is real, "
                             "finished content.\n"
                             "- Never open any email with 'I hope this email finds you well'.\n"
-                            "- Every claim must trace to one of the four intelligence inputs above.\n"
+                            "- Use the four intelligence inputs above only to choose roles and "
+                            "the angle; claims come from EVIDENCE.\n"
                             "- Two decision-makers, three emails each — exactly 6 emails total.\n"
                             f"- Use org_name='{org_name}', principal_company_name='{principal_company_name}', "
                             f"generated_at='{_now_utc()}'.\n\n"
@@ -1526,7 +1560,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                             "first_call_questions (list of {about, question}), "
                             "and decision_makers (list of 2 DecisionMakerOutreach objects, each with "
                             "role_title, role_rationale, and emails list of 3 OutreachEmail objects "
-                            "with subject, body, email_type, email_number)."
+                            "with subject, body, email_type, email_number and based_on)."
                         ),
                         output_pydantic=OutreachReport,
                         agent=outreach_agent,
@@ -1570,7 +1604,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         log_error("outreach_parse", "outreach_strategist", ex, _err_ctx)
                         outreach_result_json = None
                     problems = (
-                        outreach_problems(outreach_result_json, items)
+                        outreach_problems(outreach_result_json, items, evidence)
                         if outreach_result_json
                         else ["the reply could not be read as an outreach draft"]
                     )
@@ -1608,10 +1642,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     )
                     outreach_payload["first_call_questions"] = kept
                     outreach_payload["first_call_questions_dropped"] = dropped
-                    outreach_payload["_note"] = (
-                        "DRAFT — Review and personalise all emails before sending. "
-                        "All claims are grounded in the compatibility intelligence report."
-                    )
+                    outreach_payload["_note"] = DRAFT_NOTE
                 repo.save_artifact(run_id, "outreach", outreach_payload)
 
                 _emit(
@@ -1619,7 +1650,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "outreach_generation",
                     outreach_payload["message"]
                     if problems
-                    else "Outreach sequence saved — available via /api/outreach endpoint",
+                    else f"Outreach sequence saved — available at /api/runs/{run_id}/outreach",
                     "error" if problems else "milestone",
                 )
                 _current_stage = "stage3_complete"
@@ -1648,7 +1679,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             if resolved:
                 logger.info("%d earlier errors in run %s marked recovered", resolved, run_id)
 
-            pipeline_output = _build_pipeline_output(org_name, report, _state, outreach_result_json)
+            pipeline_output = _build_pipeline_output(
+                org_name, report, _state, outreach_result_json, run_id=run_id
+            )
             pipeline_output["run_id"] = run_id
             repo.save_artifact(run_id, "pipeline", pipeline_output)
 

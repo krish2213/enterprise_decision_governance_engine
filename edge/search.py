@@ -43,6 +43,9 @@ class SearchClient(Protocol):
 
 
 FETCHED_AT = "_fetched_at"
+# A cached search older than this is fetched again (owner, 2026-12-26): news and pages
+# change, and a stale result would hide them. Page scrapes keep their own cache.
+SEARCH_CACHE_HOURS = 24
 
 
 def _now_iso() -> str:
@@ -57,7 +60,14 @@ def cache_key(provider: str, payload: dict) -> str:
 
 
 class SerperClient:
-    def __init__(self, api_key: str | None = None, http=None, repo=None, run_id: str | None = None):
+    def __init__(
+        self,
+        api_key: str | None = None,
+        http=None,
+        repo=None,
+        run_id: str | None = None,
+        now=None,
+    ):
         self.api_key = api_key if api_key is not None else os.getenv("SERPER_API_KEY", "")
         if http is None:
             import requests
@@ -69,6 +79,18 @@ class SerperClient:
             repo = get_repository()
         self.http, self.repo = http, repo
         self.run_id = run_id if run_id is not None else os.getenv("EDGE_RUN_ID")
+        self.now = now or (lambda: datetime.fromisoformat(_now_iso()))
+
+    def _stale(self, fetched: str | None) -> bool:
+        """Whether a cached search is older than SEARCH_CACHE_HOURS. A stored time without
+        a zone is UTC (SQLite drops the zone); an unreadable one counts as stale."""
+        try:
+            when = datetime.fromisoformat(str(fetched))
+        except ValueError:
+            return True
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return (self.now() - when).total_seconds() > SEARCH_CACHE_HOURS * 3600
 
     def search(self, query: str, kind: str = "search", num: int = 5, node: str = "search") -> dict:
         if kind not in SERPER_ENDPOINTS:
@@ -76,11 +98,12 @@ class SerperClient:
         payload = {"kind": kind, "q": query, "num": num}
         key = cache_key("serper", payload)
         cached = self.repo.cache_get(key)
-        if cached is not None:
+        if cached is not None and FETCHED_AT not in cached:
+            # stored before fetch times were recorded
+            stored = self.repo.cache_created_at(key)
+            cached = {**cached, FETCHED_AT: stored.isoformat() if stored else _now_iso()}
+        if cached is not None and not self._stale(cached[FETCHED_AT]):
             self.repo.record_usage(self.run_id, "serper", node, kind, 0, cached=True)
-            if FETCHED_AT not in cached:  # stored before fetch times were recorded
-                stored = self.repo.cache_created_at(key)
-                cached = {**cached, FETCHED_AT: stored.isoformat() if stored else _now_iso()}
             return cached
         if not self.api_key:
             raise SearchConfigError("SERPER_API_KEY is not set.")
@@ -92,8 +115,8 @@ class SerperClient:
         )
         resp.raise_for_status()
         # When it was fetched, so relative dates ("3 days ago") stay right on cache hits.
-        data = {**resp.json(), FETCHED_AT: _now_iso()}
-        self.repo.cache_put(key, "serper", payload, data)
+        data = {**resp.json(), FETCHED_AT: self.now().isoformat()}
+        self.repo.cache_put(key, "serper", payload, data, replace=cached is not None)
         self.repo.record_usage(self.run_id, "serper", node, kind, CREDITS_PER_REQUEST, cached=False)
         return data
 
