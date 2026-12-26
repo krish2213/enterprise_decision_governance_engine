@@ -41,7 +41,8 @@ Settings: [docs/configuration.md](docs/configuration.md). API: [docs/api.md](doc
 
 ## Measured facts
 There is no labelled evaluation, so there are no accuracy claims. From live runs on the free hosts (details and run ids in [docs/live-runs.md](docs/live-runs.md)):
-- Gemini calls per complete run since the outcome rules (decision 0012): 9 to 13. The Researcher's cost when it reads pages is not measured yet.
+- Gemini calls per complete run since the outcome rules (decision 0012): 9 to 13 in the runs with recorded figures.
+- The Researcher has read pages live: in runs 9e8f54a9 and f36ea40d it read 2 pages each and confirmed a finding. In f36ea40d the outcome moved from Insufficient Evidence to Qualify Further (using cached answers). Its calls and credits in those runs are not recorded in the docs yet.
 - Cited items that passed verification: every one since numbered-sentence citations (2026-12-24), for example 23 of 23 and 17 of 17; before that 12 of 13 and 11 of 12.
 - Run time, start to awaiting approval: 61 to 405 s (the long ones wait on Groq's tokens-per-minute limit). Program memory peak: 325 to 384 MB of 512 MB.
 - Backend cold start: 18 s (one measurement).

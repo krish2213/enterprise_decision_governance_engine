@@ -77,9 +77,11 @@ The full narrative of each finding is in git history (PLAN.md before 2026-12-26)
 | `9c59d500` | 2026-12-26 | Qualify Further (rule 4); Cross-checked, 16 of 16 claims in 3 Groq requests; 11 Gemini calls, 223 s, 383.6 MB | Open items name their subject; restaurant and store counts no longer count as employees. |
 | `51beccdd` | 2026-12-26 | 11 Gemini calls; the Researcher skipped itself | The Researcher may look for the company's own stated priorities; unreadable agent replies are never cached. |
 | `565270c5` | 2026-12-26 | Figures not recorded in the docs | Today's date and source-type queries; result domains and snippets shown; collected links readable. |
+| `9e8f54a9` | 2026-12-26 | The Researcher read 2 pages and confirmed a finding | Researcher page reads seen live. |
+| `f36ea40d` | — | The Researcher read 2 pages and confirmed a finding; the outcome moved from Insufficient Evidence to Qualify Further (cached answers) | First live run where research changed the outcome. |
 | `a6654743`, `f10b479e` | 2026-12-26 | Figures not recorded in the docs | Requirements matched per named standard; cross-check sends shared evidence once, counts real tokens, stops after 2 minutes; outreach placeholders rejected. |
 
-Not measured yet: a Researcher run's full Gemini, Serper and scrape-credit cost with page reads (PLAN.md, Phase E4), the cold start through Vercel, and the first real Zoho push.
+Not recorded yet: the Gemini calls, Serper and scrape credits and memory of the Researcher runs above (9e8f54a9, f36ea40d), the cold start through Vercel, and the first real Zoho push.
 
 ## Synthetic prospects (E3, 2026-12-26)
 

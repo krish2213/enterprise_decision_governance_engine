@@ -30,7 +30,8 @@ Read `CLAUDE.md` first. Hosting: `DEPLOYMENT.md`. Why things are as they are: `d
 ## Not built yet
 ### Phase E4 leftovers
 - [ ] Cap on embedding calls per run (counted today, not capped).
-- [ ] One live run with the Researcher reading pages: report Gemini calls, Serper credits (scrape cost, BLOCKERS B18) and peak memory.
+- [x] Live runs with the Researcher reading pages: 9e8f54a9 and f36ea40d each read 2 pages and confirmed a finding; in f36ea40d the outcome moved from Insufficient Evidence to Qualify Further (cached answers).
+- [ ] Record those runs' Gemini calls, Serper credits (scrape cost, BLOCKERS B18) and peak memory in `docs/live-runs.md`.
 - [ ] Small evaluation of the Researcher (about 10 saved cases). Needs owner labels for "wrong flip"; never invented.
 
 ### Phase F — UI screens
