@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import sys
+import time
 from datetime import datetime
 
 from crewai import LLM, Agent, Crew, Process, Task
@@ -11,24 +12,50 @@ from mcp import StdioServerParameters
 from config import (
     ConfigError,
     check_required,
+    crew_verbose,
     gemini_api_key,
     gemini_model,
     groq_settings,
+    research_enabled,
     review_debate_enabled,
 )
-from edge.crosscheck import CHECKED, NOT_CHECKED, cross_check
+from edge.crosscheck import CHECKED, CROSS_CHECK_SECONDS, NOT_CHECKED, cross_check
 from edge.db import database_url
 from edge.groq import GroqAsk, VerdictCache
-from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
+from edge.llm_budget import (
+    BudgetExceeded,
+    LlmBudget,
+    UnreadableReply,
+    budgeted_ask,
+    is_json_object,
+    json_object,
+    readable_guardrail,
+    wrap_llm,
+)
 from edge.mcp_tools import McpToolServer
-from edge.needs import build_need_matrix, counts_text, evidence_summary, make_need_retry
+from edge.needs import (
+    build_need_matrix,
+    counts_text,
+    drop_items,
+    evidence_summary,
+    label_needs,
+    make_need_retry,
+)
 from edge.outcome import PURSUE, QUALIFY, decide
-from edge.outreach import MAX_QUESTIONS, keep_questions, open_items
+from edge.outreach import (
+    MAX_QUESTIONS,
+    NOT_GENERATED,
+    keep_questions,
+    open_items,
+    outreach_problems,
+)
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
+from edge.research import Tools, added_items, research_step
 from edge.review import review
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
-from edge.sources import document_block
+from edge.search import SerperClient, SerperPageReader, collected_links
+from edge.sources import document_block, register_sources
 from edge.tool_env import tool_server_env
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
@@ -176,6 +203,17 @@ def _node_for(agent) -> str:
     return _ROLE_TO_ID.get(getattr(agent, "role", "") or "", "unknown")
 
 
+# Each structured agent's output model: a reply that does not hold it is never cached.
+_OUTPUT_MODELS = {
+    "company_analyst": CompanyContext,
+    "client_synthesizer": ClientContext,
+    "scorer": NeedMatchResult,
+    "auditor": ApproverNote,
+    "reporter": ExecutiveReport,
+    "outreach_strategist": OutreachReport,
+}
+
+
 def llm(budget: LlmBudget = None) -> LLM:
     """One provider, one key. Model name comes from GEMINI_MODEL (no hard-coded default).
     With a budget, every call is counted per node and run, cached, retried with
@@ -185,7 +223,9 @@ def llm(budget: LlmBudget = None) -> LLM:
     repeatable between live calls. Repeatability comes only from the response cache
     (same model, prompt and input) and from recomputing scores in Python."""
     instance = _gemini_llm()
-    return wrap_llm(instance, budget, _node_for) if budget is not None else instance
+    if budget is None:
+        return instance
+    return wrap_llm(instance, budget, _node_for, models=_OUTPUT_MODELS)
 
 
 def _gemini_llm() -> LLM:
@@ -209,6 +249,8 @@ def _build_pipeline_output(
     outcome = state.get("outcome") or {}
     name = outcome.get("outcome")
     outreach_saved = outreach_result is not None and bool(outreach_result)
+    # Drafting was tried but every draft was rejected: shown as such, never as skipped.
+    outreach_error = None if outreach_saved else state.get("outreach_error")
     counts = outcome.get("counts") or {}
     badges = [
         {"label": name or "No outcome", "type": "outcome"},
@@ -224,8 +266,10 @@ def _build_pipeline_output(
         },
         {"label": "Awaiting approval", "type": "warning"},
         {
-            "label": "Outreach Drafted" if outreach_saved else "Outreach Skipped",
-            "type": "success" if outreach_saved else "neutral",
+            "label": "Outreach Drafted"
+            if outreach_saved
+            else ("Outreach could not be generated" if outreach_error else "Outreach Skipped"),
+            "type": "success" if outreach_saved else ("warning" if outreach_error else "neutral"),
         },
     ]
     if outcome.get("disputed"):
@@ -280,9 +324,11 @@ def _build_pipeline_output(
         },
         "outreach": {
             "drafted": outreach_saved,
-            "skipped": not outreach_saved,
+            "skipped": not outreach_saved and not outreach_error,
+            "failed": bool(outreach_error),
+            "error": outreach_error,
             "skip_reason": None
-            if outreach_saved
+            if outreach_saved or outreach_error
             else f"Outcome is {name}: outreach is drafted only for {' or '.join(OUTREACH_OUTCOMES)}",
             "preview": {
                 "decision_makers": [
@@ -342,19 +388,28 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
     sc = _step_fallback if not HOOKS_AVAILABLE else None
     _contexts: dict = {}
 
-    def _output_dict(output, stage: str) -> dict:
+    def _output_dict(output, stage: str, agent: str | None = None) -> dict:
+        """The task's output as a dict. An unreadable one is logged and recorded in
+        `_state["unreadable"]`, so the run stops after the stage instead of going on with
+        empty data (owner, 2026-12-26)."""
         if output is None:  # the task produced nothing; the caller fails the stage
             return {}
         try:
             if getattr(output, "pydantic", None):
                 return output.pydantic.model_dump(mode="json")
-            return json.loads(getattr(output, "raw", str(output)))
+            data = json_object(getattr(output, "raw", str(output)))
+            if data is None:
+                raise ValueError("the reply holds no JSON object")
+            return data
         except Exception as ex:
             log_error(stage, "pipeline", ex, _err_ctx)
+            _state.setdefault("unreadable", agent or stage)
             return {}
 
     def _on_company_done(output):
-        _contexts["company"] = _output_dict(output, "company_context_parse")
+        _contexts["company"] = _output_dict(
+            output, "company_context_parse", "Principal Company Analyst"
+        )
         # The scoring tool reads this stored copy; it never takes contexts from an agent.
         repo.save_artifact(run_id, "company_context", _contexts["company"])
         _emit(
@@ -379,7 +434,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         _log_stage("Client Context Synthesis — Started")
 
     def _on_client_synth_done(output):
-        _contexts["client"] = _output_dict(output, "client_context_parse")
+        _contexts["client"] = _output_dict(
+            output, "client_context_parse", "Client Context Synthesizer"
+        )
         repo.save_artifact(run_id, "client_context", _contexts["client"])
         _emit(
             "client_synthesizer",
@@ -414,7 +471,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             confirmed=confirmed,
         )
 
-    def _cross_check(matrix: dict, result_review: dict) -> dict:
+    def _cross_check(
+        matrix: dict, result_review: dict, outcome: dict | None = None, previous: dict | None = None
+    ) -> dict:
         settings, unavailable = None, None
         try:
             settings = groq_settings()
@@ -423,11 +482,14 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         if settings is None and unavailable is None:
             missing = [n for n in ("GROQ_API_KEY", "GROQ_MODEL") if not os.getenv(n, "").strip()]
             unavailable = f"{' and '.join(missing)} not set on the server."
-        ask = GroqAsk(settings, repo, run_id) if settings else None
+        # Each pass has CROSS_CHECK_SECONDS; claims not judged by then stay unchecked, and
+        # an unchecked claim is never confirmed (owner, 2026-12-26).
+        deadline = time.monotonic() + CROSS_CHECK_SECONDS
+        ask = GroqAsk(settings, repo, run_id, deadline=deadline) if settings else None
         try:
             return cross_check(
                 matrix,
-                _state["outcome"],
+                outcome or _state["outcome"],
                 result_review,
                 repo.list_sources(run_id),
                 model=settings.model if settings else None,
@@ -435,17 +497,62 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 prompt_tokens=ask.prompt_tokens if ask else 0,
                 cache=VerdictCache(repo),
                 unavailable=unavailable,
+                previous=previous,
+                org=org_name,
+                seconds_left=lambda: deadline - time.monotonic(),
             ).model_dump()
         except Exception as ex:  # a bug here must still read as not cross-checked
             log_error("cross_check", "pipeline", ex, _err_ctx)
             return {
                 "check_status": NOT_CHECKED,
                 "reason": f"The cross-check raised an error: {type(ex).__name__}.",
-                "rejected_items": [],
+                "rejected_items": list((previous or {}).get("rejected_items") or []),
                 "dropped_challenges": [],
-                "disputed": list(result_review.get("disputed") or []),
+                "dropped_items": [],
+                "disputed": sorted(
+                    set(result_review.get("disputed") or [])
+                    | set((previous or {}).get("rejected_items") or [])
+                ),
                 "confirmed": [],
             }
+
+    def _drop_not_about_company(matrix: dict, result_cc: dict) -> dict:
+        """Requirements and regulations from a public page that the cross-check rejected
+        are not this company's: left out of the rules and recorded as dropped (owner,
+        2026-12-26). The matrix is saved again when anything is dropped."""
+        if not result_cc.get("dropped_items"):
+            return matrix
+        matrix = drop_items(matrix, result_cc["dropped_items"])
+        repo.save_artifact(run_id, "need_matrix", matrix)
+        _state["need_matrix"] = matrix
+        _state["evidence"] = evidence_summary(matrix)
+        return matrix
+
+    def _research_tools() -> Tools:
+        searcher = SerperClient(repo=repo, run_id=run_id)
+        reader = SerperPageReader(repo=repo, run_id=run_id)
+
+        def read_docs(query: str) -> list[dict]:
+            texts = retrieve_context(query, repo=repo)
+            unique = list(dict.fromkeys(t.replace("\n", " ") for t in texts))
+            return register_sources("principal_doc", unique, run_id, repo)
+
+        return Tools(
+            search=lambda q, kind, num: searcher.search(q, kind=kind, num=num, node="researcher"),
+            read_page=lambda url: reader.read(url, node="researcher"),
+            read_docs=read_docs,
+            store_page=lambda text: register_sources("research_page", [text], run_id, repo)[0],
+            collected=lambda: collected_links(repo, run_id),
+        )
+
+    def _on_research_step(step: dict) -> None:
+        what = step.get("query") or step.get("url") or step.get("reason") or ""
+        detail = f"Step {step.get('n')}: {step.get('action')} [{step.get('item')}] {what}"
+        if step.get("rejected"):
+            detail += f" (rejected: {step['rejected']})"
+        elif step.get("summary"):
+            detail += f" ({step['summary']})"
+        _emit("researcher", step.get("action") or "step", detail[:400], "tool")
 
     def _store_outcome(result: dict) -> None:
         repo.save_artifact(run_id, "outcome", result)
@@ -461,13 +568,18 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
     def _on_match_done(output):
         nonlocal _current_stage
         _current_stage = "matching_done"
+        if _state.get("unreadable"):
+            return  # no outcome from unreadable context; the run stops after stage 1
         try:
             # Code verifies every cited need, service, fact, limit and timing signal and
             # the Scorer's labels, then decides the outcome; agents never set it.
             matrix = build_need_matrix(
                 _contexts.get("company", {}),
                 _contexts.get("client", {}),
-                (scored := _output_dict(output, "scorer_output_parse")).get("need_matches") or [],
+                (scored := _output_dict(output, "scorer_output_parse", "Lead Scoring Model")).get(
+                    "need_matches"
+                )
+                or [],
                 repo.list_sources(run_id),
                 requirement_checks=scored.get("requirement_checks") or [],
             )
@@ -508,7 +620,17 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         # tool, so it never depends on a model choosing to call it (live run 819f9348).
         # Advocate and Skeptic calls go through the same budget as the agents.
         review_debate = review_debate_enabled()
-        review_ask = budgeted_ask(_gemini_llm(), budget) if review_debate else None
+        # Replies that are not a JSON object are never cached (independent review).
+        review_ask = (
+            budgeted_ask(_gemini_llm(), budget, valid=is_json_object) if review_debate else None
+        )
+        # The Researcher (decision 0014): same key, same budget, its own node names.
+        research_on = research_enabled()
+        # CrewAI's verbose output prints prompts and client details: off unless asked for.
+        verbose = crew_verbose()
+        research_ask = (
+            budgeted_ask(_gemini_llm(), budget, valid=is_json_object) if research_on else None
+        )
         print(
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
@@ -572,7 +694,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     + UNTRUSTED_NOTICE
                 ),
                 tools=[],
-                verbose=True,
+                verbose=verbose,
                 allow_delegation=False,
                 step_callback=sc,
             )
@@ -606,7 +728,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 ),
                 llm=llm(budget),
                 tools=tools,
-                verbose=True,
+                verbose=verbose,
                 allow_delegation=False,
                 step_callback=sc,
             )
@@ -648,7 +770,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 ),
                 llm=llm(budget),
                 tools=[],
-                verbose=True,
+                verbose=verbose,
                 allow_delegation=False,
                 step_callback=sc,
             )
@@ -669,7 +791,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 ),
                 llm=llm(budget),
                 tools=[],
-                verbose=True,
+                verbose=verbose,
                 allow_delegation=False,
                 step_callback=sc,
             )
@@ -691,7 +813,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     + UNTRUSTED_NOTICE
                 ),
                 tools=[],
-                verbose=True,
+                verbose=verbose,
                 allow_delegation=False,
                 step_callback=sc,
             )
@@ -734,7 +856,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "Output ONE valid JSON object with exactly the 4 narrative keys. "
                     "No backticks. START WITH { END WITH }" + "\n\n" + UNTRUSTED_NOTICE
                 ),
-                verbose=True,
+                verbose=verbose,
                 allow_delegation=False,
                 step_callback=sc,
             )
@@ -792,7 +914,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     + "\n\n"
                     + UNTRUSTED_NOTICE
                 ),
-                verbose=True,
+                verbose=verbose,
                 allow_delegation=False,
                 step_callback=sc,
             )
@@ -845,6 +967,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 output_pydantic=CompanyContext,
                 agent=company_agent,
                 callback=_on_company_done,
+                guardrail=readable_guardrail(CompanyContext, "Principal Company Analyst"),
+                guardrail_max_retries=1,
             )
 
             task_client_collect = Task(
@@ -918,9 +1042,14 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agent=target_client_synthesizer,
                 context=[task_client_collect],
                 callback=_on_client_synth_done,
-                # Asked once more when client sources yield no verified need (decision 0012).
-                guardrail=make_need_retry(lambda: repo.list_sources(run_id), _on_need_retry),
-                guardrail_max_retries=1,
+                # Asked once more if the reply cannot be read, and once more when client
+                # sources yield no verified need (decision 0012).
+                guardrail=readable_guardrail(
+                    ClientContext,
+                    "Client Context Synthesizer",
+                    then=make_need_retry(lambda: repo.list_sources(run_id), _on_need_retry),
+                ),
+                guardrail_max_retries=2,
             )
 
             task_compatibility = Task(
@@ -943,6 +1072,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agent=compatibility_scorer,
                 context=[task_company, task_client_synthesize],
                 callback=_on_match_done,
+                guardrail=readable_guardrail(NeedMatchResult, "Lead Scoring Model"),
+                guardrail_max_retries=1,
             )
 
             _current_stage = "stage1_running"
@@ -965,12 +1096,16 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     task_compatibility,
                 ],
                 process=Process.sequential,
-                verbose=True,
+                verbose=verbose,
             )
             stage1.kickoff()
             # Only stage 1 uses tools. A timed-out tool fails the run with its own message.
             if _state.get("tool_failure"):
                 raise StageCriticalError(f"{_state['tool_failure']} The run was stopped.")
+            if _state.get("unreadable"):
+                raise UnreadableReply(
+                    f"The {_state['unreadable']}'s reply could not be read. The run was stopped."
+                )
             _current_stage = "stage1_complete"
 
             if _state.get("outcome") is None:
@@ -1016,8 +1151,16 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             # without seeing the outcome. Rejected claims become disputed; rejected review
             # challenges stop disputing their item. Never fails the run: if it cannot run,
             # the outcome stands and reads "Not cross-checked" (decision 0012).
+            _set_agent("cross_check")
             _log_stage("Cross-check — Started")
+            _emit(
+                "cross_check",
+                "cross_check",
+                f"Cross-checking the quoted claims (at most {int(CROSS_CHECK_SECONDS)} s)",
+                "tool_start",
+            )
             result_cc = _cross_check(matrix, result_review)
+            matrix = _drop_not_about_company(matrix, result_cc)
             repo.save_artifact(run_id, "cross_check", result_cc)
             _state["check_status"] = result_cc["check_status"]
             _state["check_reason"] = result_cc["reason"]
@@ -1027,12 +1170,157 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 _decide(matrix, set(result_cc["disputed"]), set(result_cc.get("confirmed") or []))
             )
             _emit(
-                "auditor",
+                "cross_check",
                 "cross_check",
                 f"{result_cc['check_status']}: {result_cc['reason']}",
                 "milestone" if result_cc["check_status"] == CHECKED else "warning",
             )
             _log_stage("Cross-check — Complete")
+
+            def _score_new_needs(matrix: dict, ids: list[str]) -> dict:
+                """The Scorer labels the needs the Researcher found, in one call, against
+                the principal's services; code checks the labels as in stage 1. The
+                Researcher never labels a need (owner, 2026-12-26)."""
+                listed = {
+                    "needs": [
+                        {"id": n["id"], "statement": n["statement"], "kind": n["kind"]}
+                        for n in matrix.get("needs") or []
+                        if n.get("id") in ids
+                    ],
+                    "services": [
+                        {"id": sv.get("id"), "statement": sv.get("statement")}
+                        for sv in matrix.get("services") or []
+                    ],
+                }
+                held: dict = {}
+                task_new_needs = Task(
+                    description=(
+                        "Label each client need below against the principal's services. The "
+                        "needs and services are given here instead of the ClientContext and "
+                        "CompanyContext; there are no requirements to check. Call no tool.\n\n"
+                        + wrap(json.dumps(listed, ensure_ascii=False), "new_needs")
+                        + "\n\n"
+                        + NEED_MATCH_RULES
+                        + "Output ONLY a JSON object with the keys 'need_matches' (one per need "
+                        "above) and 'requirement_checks' (an empty list). No backticks. No prose."
+                    ),
+                    expected_output=(
+                        "A JSON object matching NeedMatchResult: 'need_matches', one object per "
+                        "need with need_id, service_id, label and reason; 'requirement_checks' "
+                        "empty."
+                    ),
+                    output_pydantic=NeedMatchResult,
+                    agent=compatibility_scorer,
+                    callback=lambda out: held.__setitem__("out", out),
+                    guardrail=readable_guardrail(NeedMatchResult, "Lead Scoring Model"),
+                    guardrail_max_retries=1,
+                )
+                budget.check("scorer")
+                Crew(
+                    agents=[compatibility_scorer],
+                    tasks=[task_new_needs],
+                    process=Process.sequential,
+                    verbose=verbose,
+                ).kickoff()
+                scored = _output_dict(held.get("out"), "new_needs_parse", "Lead Scoring Model")
+                if _state.get("unreadable"):
+                    raise UnreadableReply(
+                        f"The {_state['unreadable']}'s reply could not be read. The run was "
+                        "stopped."
+                    )
+                return label_needs(matrix, ids, scored.get("need_matches") or [])
+
+            # ── Research (the Researcher, decision 0014): a bounded loop over the open
+            # items that could change the outcome. Verified findings are merged, then the
+            # cross-check and the six rules run again. Never fails the run: skipped or
+            # failed, the outcome stands and the artifact says why.
+            _set_agent("researcher")
+            _log_stage("Research — Started")
+            result_research, merged = research_step(
+                enabled=research_on,
+                repo=repo,
+                run_id=run_id,
+                org=org_name,
+                matrix=matrix,
+                outcome=_state["outcome"],
+                ask=research_ask,
+                budget=budget,
+                tools=_research_tools,
+                on_step=_on_research_step,
+            )
+            disputes = result_research.get("disputes") or []
+            if disputes:
+                # A refuted item the outcome rested on is disputed like a review challenge,
+                # and the cross-check judges the refutation (owner, 2026-12-26).
+                result_review = {
+                    **result_review,
+                    "accepted": [*(result_review.get("accepted") or []), *disputes],
+                    "disputed": sorted(
+                        set(result_review.get("disputed") or []) | {d["item"] for d in disputes}
+                    ),
+                }
+            if merged is not None or disputes:
+                if merged is not None:
+                    matrix = merged
+                    # Needs found on fetched pages go to the Scorer first (owner, 2026-12-26).
+                    new_needs = [
+                        a["what"][5:]
+                        for a in result_research.get("added") or []
+                        if str(a.get("what") or "").startswith("need:")
+                    ]
+                    if new_needs:
+                        matrix = _score_new_needs(matrix, new_needs)
+                        result_research["usage"]["scorer_calls"] = 1
+                    repo.save_artifact(run_id, "need_matrix", matrix)
+                    _state["need_matrix"] = matrix
+                    _state["evidence"] = evidence_summary(matrix)
+                # Judged again on the outcome as it now stands, so every finding the
+                # Researcher added has its claim; earlier rejections are kept.
+                first_cc = result_cc
+                provisional = _decide(
+                    matrix,
+                    set(first_cc["disputed"]) | set(result_review.get("disputed") or []),
+                    set(first_cc.get("confirmed") or []),
+                )
+                result_cc = _cross_check(matrix, result_review, provisional, first_cc)
+                matrix = _drop_not_about_company(matrix, result_cc)
+                # A Researcher finding counts only once the cross-check confirms it: one
+                # it rejected or could not judge is disputed, so a new deal-breaker without
+                # a verdict gives Qualify Further, never Do Not Pursue.
+                unconfirmed = added_items(result_research.get("added") or []) - set(
+                    result_cc.get("confirmed") or []
+                )
+                result_cc["disputed"] = sorted(set(result_cc["disputed"]) | unconfirmed)
+                result_research["unconfirmed"] = sorted(unconfirmed)
+                # A need the Researcher found counts only once confirmed: unconfirmed, it is
+                # kept and shown but left out of the rules, so it can neither support Pursue
+                # nor cause Do Not Pursue, nor lift Insufficient Evidence (owner, 2026-12-26).
+                flagged = False
+                for n in matrix.get("needs") or []:
+                    if n.get("found_by") == "researcher" and n.get("id") in unconfirmed:
+                        n["unconfirmed"] = flagged = True
+                if flagged:
+                    repo.save_artifact(run_id, "need_matrix", matrix)
+                repo.save_artifact(run_id, "cross_check", result_cc)
+                _state["check_status"] = result_cc["check_status"]
+                _state["check_reason"] = result_cc["reason"]
+                _store_outcome(
+                    _decide(
+                        matrix, set(result_cc["disputed"]), set(result_cc.get("confirmed") or [])
+                    )
+                )
+            result_research["outcome_after"] = {
+                "outcome": _state["outcome"]["outcome"],
+                "rule": _state["outcome"]["rule"],
+            }
+            repo.save_artifact(run_id, "research", result_research)
+            _emit(
+                "researcher",
+                "research",
+                f"Research {result_research['status']}: {result_research.get('reason')}",
+                "warning" if result_research["status"] == "failed" else "milestone",
+            )
+            _log_stage(f"Research — {result_research['status'].capitalize()}")
 
             # ── Stage 2 — the Auditor's approver note and the Reporter's short report.
             # Both explain the code-decided outcome; neither can change it.
@@ -1087,6 +1375,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 output_pydantic=ApproverNote,
                 agent=auditor_agent,
                 callback=lambda out: stage2_out.__setitem__("note", out),
+                guardrail=readable_guardrail(ApproverNote, "Senior Compatibility Auditor"),
+                guardrail_max_retries=1,
             )
             task_report = Task(
                 description=(
@@ -1113,6 +1403,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agent=reporting_agent,
                 context=[task_company, task_client_synthesize],
                 callback=lambda out: stage2_out.__setitem__("report", out),
+                guardrail=readable_guardrail(ExecutiveReport, "Final Report Presenter"),
+                guardrail_max_retries=1,
             )
 
             budget.check("reporter")
@@ -1122,7 +1414,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agents=[auditor_agent, reporting_agent],
                 tasks=[task_audit, task_report],
                 process=Process.sequential,
-                verbose=True,
+                verbose=verbose,
             )
             stage2.kickoff()
             note = _output_dict(stage2_out.get("note"), "approver_note_parse")
@@ -1161,129 +1453,174 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "tool_start",
                 )
 
-                items = open_items(outcome)
-                task_outreach = Task(
-                    description=(
-                        f"Draft a role-specific outreach sequence for {org_name}.\n\n"
-                        "INTELLIGENCE INPUTS — use ALL four, never invent beyond them:\n"
-                        f"  principal_company_name    : {principal_company_name}\n"
-                        f"  principal_company_summary : {wrap(report['principal_company_summary'], 'derived_report')}\n"
-                        f"  target_client_summary     : {wrap(report['target_client_summary'], 'derived_report')}\n"
-                        f"  suitability_statement     : {wrap(report['suitability_statement'], 'derived_report')}\n"
-                        f"  positioning_note          : {wrap(report['positioning_note'], 'derived_report')}\n\n"
-                        "STEP 1 — Identify exactly 2 decision-maker roles at this organisation.\n"
-                        "Choose the roles most likely to feel the pain the principal solves.\n"
-                        "Base your choice on the target_client_summary and suitability_statement.\n"
-                        "For each role, write a role_rationale (1 sentence) explaining why this "
-                        "person is the right entry point for the principal's offer specifically.\n\n"
-                        "STEP 2 — For each decision-maker, write exactly 3 emails:\n"
-                        "  email_number=1, email_type='intro' (under 100 words):\n"
-                        "    Open with a specific pressure that role faces — from target_client_summary.\n"
-                        "    Do NOT mention the principal company in the first paragraph.\n"
-                        "    End with one low-pressure question that invites a reply.\n\n"
-                        "  email_number=2, email_type='follow_up' (under 120 words):\n"
-                        "    Reference the pain from Email 1. Introduce ONE capability from "
-                        "principal_company_summary that directly addresses it.\n"
-                        "    Tailor the capability angle to what that specific role cares about — "
-                        "for example, a finance role and an operations role weigh different outcomes.\n"
-                        "    End with a soft ask: a resource, a specific question, or a proof point.\n\n"
-                        "  email_number=3, email_type='soft_close' (under 80 words):\n"
-                        "    Brief and warm. Single low-friction ask.\n"
-                        "    Never pitch again. Leave the door open professionally.\n\n"
-                        "STEP 3 — Write outreach_strategy: 1-2 sentences for the sales team "
-                        "explaining the overall approach — which role to contact first and why, "
-                        "and what the key commercial angle is for this specific account.\n\n"
-                        "STEP 4 — Write first_call_questions from the OPEN ITEMS below (facts "
-                        "the evidence does not settle; the first ones could change the outcome). "
-                        f"Up to {MAX_QUESTIONS} questions, at most one per item, earlier items "
-                        'first. Each is {"about": "<item id, e.g. Q1>", "question": '
-                        '"<one plain question to ask the client on a first call that would '
-                        "settle it>\"}. The question must be about that item's own subject (the "
-                        "need, signal or check it names), not a neighbouring item. Ask about "
-                        "the client's situation, never about EDGE, "
-                        "rules or the cross-check. No open items: an empty list.\n"
-                        f"OPEN ITEMS:\n{wrap(json.dumps(items, ensure_ascii=False), 'derived_findings')}\n\n"
-                        "ABSOLUTE RULES:\n"
-                        "- Never open any email with 'I hope this email finds you well'.\n"
-                        "- Every claim must trace to one of the four intelligence inputs above.\n"
-                        "- Two decision-makers, three emails each — exactly 6 emails total.\n"
-                        f"- Use org_name='{org_name}', principal_company_name='{principal_company_name}', "
-                        f"generated_at='{_now_utc()}'.\n\n"
-                        "Output ONE valid JSON object matching the OutreachReport schema exactly.\n"
-                        "No backticks. No prose outside the JSON. START WITH { END WITH }"
-                    ),
-                    expected_output=(
-                        "A single valid JSON object matching OutreachReport schema: "
-                        "org_name, principal_company_name, generated_at, outreach_strategy, "
-                        "first_call_questions (list of {about, question}), "
-                        "and decision_makers (list of 2 DecisionMakerOutreach objects, each with "
-                        "role_title, role_rationale, and emails list of 3 OutreachEmail objects "
-                        "with subject, body, email_type, email_number)."
-                    ),
-                    output_pydantic=OutreachReport,
-                    agent=outreach_agent,
-                    callback=_on_outreach_done,
-                )
+                # Requirements whose client-side claim the cross-check rejected: the first
+                # call asks whether the client requires them (owner, 2026-12-26).
+                req_ids = {r.get("id") for r in matrix.get("requirements") or []}
+                client_rejected = {
+                    v.get("id")
+                    for v in result_cc.get("verdicts") or []
+                    if v.get("supported") is False and v.get("id") in req_ids
+                }
+                items = open_items(outcome, matrix, client_rejected)
 
-                budget.check("outreach_strategist")
-                stage3 = Crew(
-                    agents=[outreach_agent],
-                    tasks=[task_outreach],
-                    process=Process.sequential,
-                    verbose=True,
-                )
-                outreach_crew_result = stage3.kickoff()
+                def _outreach_task(feedback: str = "") -> Task:
+                    return Task(
+                        description=(
+                            f"Draft a role-specific outreach sequence for {org_name}.\n\n"
+                            "INTELLIGENCE INPUTS — use ALL four, never invent beyond them:\n"
+                            f"  principal_company_name    : {principal_company_name}\n"
+                            f"  principal_company_summary : {wrap(report['principal_company_summary'], 'derived_report')}\n"
+                            f"  target_client_summary     : {wrap(report['target_client_summary'], 'derived_report')}\n"
+                            f"  suitability_statement     : {wrap(report['suitability_statement'], 'derived_report')}\n"
+                            f"  positioning_note          : {wrap(report['positioning_note'], 'derived_report')}\n\n"
+                            "STEP 1 — Identify exactly 2 decision-maker roles at this organisation.\n"
+                            "Choose the roles most likely to feel the pain the principal solves.\n"
+                            "Base your choice on the target_client_summary and suitability_statement.\n"
+                            "For each role, write a role_rationale (1 sentence) explaining why this "
+                            "person is the right entry point for the principal's offer specifically.\n\n"
+                            "STEP 2 — For each decision-maker, write exactly 3 emails:\n"
+                            "  email_number=1, email_type='intro' (under 100 words):\n"
+                            "    Open with a specific pressure that role faces — from target_client_summary.\n"
+                            "    Do NOT mention the principal company in the first paragraph.\n"
+                            "    End with one low-pressure question that invites a reply.\n\n"
+                            "  email_number=2, email_type='follow_up' (under 120 words):\n"
+                            "    Reference the pain from Email 1. Introduce ONE capability from "
+                            "principal_company_summary that directly addresses it.\n"
+                            "    Tailor the capability angle to what that specific role cares about — "
+                            "for example, a finance role and an operations role weigh different outcomes.\n"
+                            "    End with a soft ask: a resource, a specific question, or a proof point.\n\n"
+                            "  email_number=3, email_type='soft_close' (under 80 words):\n"
+                            "    Brief and warm. Single low-friction ask.\n"
+                            "    Never pitch again. Leave the door open professionally.\n\n"
+                            "STEP 3 — Write outreach_strategy: 1-2 sentences for the sales team "
+                            "explaining the overall approach — which role to contact first and why, "
+                            "and what the key commercial angle is for this specific account.\n\n"
+                            "STEP 4 — Write first_call_questions from the OPEN ITEMS below (facts "
+                            "the evidence does not settle, in order: first what blocks the outcome, then what "
+                            "could change it, then other gaps). "
+                            f"One question for each of the first {MAX_QUESTIONS} items, earlier items "
+                            'first. Each is {"about": "<item id, e.g. Q1>", "question": '
+                            '"<one plain question to ask the client on a first call that would '
+                            "settle it>\"}. The question must be about that item's own subject (the "
+                            "need, signal or check it names), not a neighbouring item. Ask about "
+                            "the client's situation, never about EDGE, "
+                            "rules or the cross-check. No open items: an empty list.\n"
+                            f"OPEN ITEMS:\n{wrap(json.dumps(items, ensure_ascii=False), 'derived_findings')}\n\n"
+                            "ABSOLUTE RULES:\n"
+                            "- Never name a person: no names in greetings, roles or text. Address "
+                            "the role, or write '[first name]' for the rep to fill in.\n"
+                            "- No placeholder text such as 'Test' or 'TBD': every field is real, "
+                            "finished content.\n"
+                            "- Never open any email with 'I hope this email finds you well'.\n"
+                            "- Every claim must trace to one of the four intelligence inputs above.\n"
+                            "- Two decision-makers, three emails each — exactly 6 emails total.\n"
+                            f"- Use org_name='{org_name}', principal_company_name='{principal_company_name}', "
+                            f"generated_at='{_now_utc()}'.\n\n"
+                            "Output ONE valid JSON object matching the OutreachReport schema exactly.\n"
+                            "No backticks. No prose outside the JSON. START WITH { END WITH }"
+                            + feedback
+                        ),
+                        expected_output=(
+                            "A single valid JSON object matching OutreachReport schema: "
+                            "org_name, principal_company_name, generated_at, outreach_strategy, "
+                            "first_call_questions (list of {about, question}), "
+                            "and decision_makers (list of 2 DecisionMakerOutreach objects, each with "
+                            "role_title, role_rationale, and emails list of 3 OutreachEmail objects "
+                            "with subject, body, email_type, email_number)."
+                        ),
+                        output_pydantic=OutreachReport,
+                        agent=outreach_agent,
+                        callback=_on_outreach_done,
+                        guardrail=readable_guardrail(OutreachReport, "Outreach Strategist"),
+                        guardrail_max_retries=1,
+                    )
 
-                # Parse OutreachReport — prefer pydantic output, fall back to raw JSON
-                try:
-                    if hasattr(outreach_crew_result, "pydantic") and outreach_crew_result.pydantic:
-                        outreach_report: OutreachReport = outreach_crew_result.pydantic
-                        outreach_result_json = outreach_report.model_dump()
-                    else:
-                        raw_outreach = getattr(
-                            outreach_crew_result, "raw", str(outreach_crew_result)
-                        )
-                        start = raw_outreach.find("{")
-                        end = raw_outreach.rfind("}") + 1
-                        parsed = json.loads(raw_outreach[start:end]) if start != -1 else None
-                        # Validate against schema
-                        outreach_report = OutreachReport(**parsed) if parsed else None
-                        outreach_result_json = (
-                            outreach_report.model_dump() if outreach_report else None
-                        )
-                except Exception as ex:
-                    log_error("outreach_parse", "outreach_strategist", ex, _err_ctx)
+                def _draft(task) -> dict | None:
+                    budget.check("outreach_strategist")
+                    result = Crew(
+                        agents=[outreach_agent],
+                        tasks=[task],
+                        process=Process.sequential,
+                        verbose=verbose,
+                    ).kickoff()
+                    if getattr(result, "pydantic", None):
+                        return result.pydantic.model_dump()
+                    raw = getattr(result, "raw", str(result))
+                    start, end = raw.find("{"), raw.rfind("}") + 1
+                    parsed = json.loads(raw[start:end]) if start != -1 else None
+                    return OutreachReport(**parsed).model_dump() if parsed else None
+
+                # A placeholder or empty draft is asked for once more with the problems
+                # named; a second bad draft is shown as not generated, and the run goes on
+                # (owner, 2026-12-26: live run f10b479e drafted "Test" and no emails).
+                problems: list[str] = []
+                for attempt in (1, 2):
+                    feedback = (
+                        "\n\nYOUR PREVIOUS DRAFT WAS REJECTED: "
+                        + "; ".join(problems)
+                        + ". Write the full outreach again."
+                        if problems
+                        else ""
+                    )
+                    try:
+                        outreach_result_json = _draft(_outreach_task(feedback))
+                    except BudgetExceeded:
+                        raise
+                    except Exception as ex:
+                        log_error("outreach_parse", "outreach_strategist", ex, _err_ctx)
+                        outreach_result_json = None
+                    problems = (
+                        outreach_problems(outreach_result_json, items)
+                        if outreach_result_json
+                        else ["the reply could not be read as an outreach draft"]
+                    )
+                    if not problems:
+                        break
+                    _emit(
+                        "outreach_strategist",
+                        "outreach_generation",
+                        f"Outreach draft {attempt} rejected: {'; '.join(problems)}"[:400],
+                        "warning",
+                    )
+                if problems:
                     outreach_result_json = None
-
-                outreach_payload = (
-                    outreach_result_json
-                    if outreach_result_json
-                    else {
+                    outreach_payload = {
                         "org_name": org_name,
                         "principal_company_name": principal_company_name,
                         "generated_at": _now_utc(),
+                        "status": "not_generated",
+                        "message": f"{NOT_GENERATED}: {'; '.join(problems)}",
                         "decision_makers": [],
-                        "outreach_strategy": "Outreach report could not be parsed — retry the pipeline.",
+                        "first_call_questions": [],
                     }
-                )
-                # Only questions about a listed open item are kept (code check).
-                kept, dropped = keep_questions(
-                    outreach_payload.get("first_call_questions") or [], items
-                )
-                outreach_payload["first_call_questions"] = kept
-                outreach_payload["first_call_questions_dropped"] = dropped
-                # Always stamp a note so the UI can surface it
-                outreach_payload["_note"] = (
-                    "DRAFT — Review and personalise all emails before sending. "
-                    "All claims are grounded in the compatibility intelligence report."
-                )
+                    _state["outreach_error"] = outreach_payload["message"]
+                    log_error(
+                        "outreach",
+                        "outreach_strategist",
+                        RuntimeError(outreach_payload["message"]),
+                        _err_ctx,
+                    )
+                else:
+                    outreach_payload = outreach_result_json
+                    # Only questions about a listed open item are kept (code check).
+                    kept, dropped = keep_questions(
+                        outreach_payload.get("first_call_questions") or [], items
+                    )
+                    outreach_payload["first_call_questions"] = kept
+                    outreach_payload["first_call_questions_dropped"] = dropped
+                    outreach_payload["_note"] = (
+                        "DRAFT — Review and personalise all emails before sending. "
+                        "All claims are grounded in the compatibility intelligence report."
+                    )
                 repo.save_artifact(run_id, "outreach", outreach_payload)
 
                 _emit(
                     "outreach_strategist",
                     "outreach_generation",
-                    "Outreach sequence saved — available via /api/outreach endpoint",
-                    "milestone",
+                    outreach_payload["message"]
+                    if problems
+                    else "Outreach sequence saved — available via /api/outreach endpoint",
+                    "error" if problems else "milestone",
                 )
                 _current_stage = "stage3_complete"
 

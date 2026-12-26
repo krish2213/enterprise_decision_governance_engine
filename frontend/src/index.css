@@ -1,169 +1,136 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/source-serif-4/400.css";
+@import "@fontsource/source-serif-4/400-italic.css";
+@import "@fontsource/source-serif-4/600.css";
+@import "@fortawesome/fontawesome-svg-core/styles.css";
+
+/* EDGE "research dossier" palette (contrast checked, WCAG AA, 2026-12-26):
+   ink #14121F and orange #FF4D2E come from the logo. Light: every text colour is at least
+   5.0:1 on paper; the orange mark (3.1:1) is used only for the logo, focus rings and
+   rules, never for text. Dark: every text colour at least 5.5:1 on the dark surface. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Source Serif 4", ui-serif, Georgia, serif;
+
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-mark: var(--mark);
+  --color-highlight: var(--highlight);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-fail: var(--fail);
+}
 
 :root {
-  --amber-primary: #f59e0b;
-  --amber-deep: #d97706;
-  --amber-dark: #92400e;
-  --amber-light: #fef3c7;
-  --amber-glow: rgba(245, 158, 11, 0.12);
-  --surface: #0c0b08;
-  --surface-2: #161410;
-  --surface-3: #201d14;
-  --surface-4: #2a261a;
-  --text-primary: #faf6ed;
-  --text-secondary: #c4b896;
-  --text-muted: #7a7060;
-  --border: rgba(245, 158, 11, 0.18);
-  --border-strong: rgba(245, 158, 11, 0.4);
-  --success: #22c55e;
-  --danger: #ef4444;
-  --warning: #f59e0b;
-  --info: #60a5fa;
+  --paper: #f7f6f2;
+  --surface: #ffffff;
+  --sunken: #efede6;
+  --ink: #14121f;
+  --ink-2: #474354;
+  --ink-3: #696476;
+  --rule: #e4e1d8;
+  --rule-strong: #cfcbc0;
+  --accent: #c2361a;
+  --on-accent: #ffffff;
+  --mark: #ff4d2e;
+  --highlight: #ffe58a;
+  --ok: #1e7148;
+  --warn: #8a5300;
+  --fail: #b3263e;
+  color-scheme: light;
 }
 
-* { box-sizing: border-box; margin: 0; padding: 0; }
-
-body {
-  background-color: var(--surface);
-  color: var(--text-primary);
-  font-family: 'DM Sans', sans-serif;
-  font-weight: 400;
-  -webkit-font-smoothing: antialiased;
-  min-height: 100vh;
-  overflow-x: hidden;
+[data-theme="dark"] {
+  --paper: #0f0d15;
+  --surface: #17141f;
+  --sunken: #1d1927;
+  --ink: #eceaf2;
+  --ink-2: #bdb9c9;
+  --ink-3: #928da3;
+  --rule: #2a2635;
+  --rule-strong: #3b3649;
+  --accent: #ff6a4d;
+  --on-accent: #0f0d15;
+  --mark: #ff4d2e;
+  --highlight: #4a3f12;
+  --ok: #5ccb93;
+  --warn: #e6b24a;
+  --fail: #f2708a;
+  color-scheme: dark;
 }
 
-/* Scrollbar */
-::-webkit-scrollbar { width: 5px; height: 5px; }
-::-webkit-scrollbar-track { background: var(--surface-2); }
-::-webkit-scrollbar-thumb { background: var(--amber-dark); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: var(--amber-primary); }
-
-/* Gradient text */
-.gradient-text {
-  background: linear-gradient(135deg, #fbbf24, var(--amber-primary), var(--amber-deep));
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
+@layer base {
+  html {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    min-height: 100vh;
+  }
+  /* Visible focus everywhere, in the logo orange. */
+  :focus-visible {
+    outline: 2px solid var(--mark);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  ::selection {
+    background: var(--highlight);
+    color: var(--ink);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 }
 
-/* Cards */
-.glass-card {
-  background: rgba(22, 20, 16, 0.85);
-  backdrop-filter: blur(12px);
-  border: 1px solid var(--border);
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  /* The small uppercase label that opens each page and section, like a dossier tab. */
+  .eyebrow {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .quote-mark {
+    background: var(--highlight);
+    color: var(--ink);
+    padding: 0 0.125rem;
+    border-radius: 1px;
+  }
 }
 
-.amber-glow { box-shadow: 0 0 24px var(--amber-glow), 0 0 48px rgba(245,158,11,0.04); }
-.amber-border { border: 1px solid var(--border); }
-.amber-border-strong { border: 1px solid var(--border-strong); }
-
-/* Drop zone */
-.drop-zone {
-  border: 2px dashed var(--border);
-  transition: all 0.3s ease;
+/* Skeleton shimmer only while loading; stopped for reduced motion above. */
+@keyframes edge-pulse {
+  50% {
+    opacity: 0.55;
+  }
 }
-.drop-zone:hover, .drop-zone.dragover {
-  border-color: var(--amber-primary);
-  background: var(--amber-glow);
-}
-
-/* Animations */
-@keyframes float-in {
-  from { opacity: 0; transform: translateY(16px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes slide-right {
-  from { opacity: 0; transform: translateX(-12px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-@keyframes pulse-ring {
-  0% { box-shadow: 0 0 0 0 rgba(245,158,11,0.5); }
-  70% { box-shadow: 0 0 0 8px rgba(245,158,11,0); }
-  100% { box-shadow: 0 0 0 0 rgba(245,158,11,0); }
-}
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
-@keyframes shimmer {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(100%); }
-}
-@keyframes progress-stripes {
-  0% { background-position: 0 0; }
-  100% { background-position: 40px 0; }
-}
-@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-@keyframes stream-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes dot-pulse {
-  0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
-  40% { transform: scale(1); opacity: 1; }
-}
-
-.animate-float-in { animation: float-in 0.5s ease-out forwards; }
-.animate-slide-right { animation: slide-right 0.4s ease-out forwards; }
-.animate-pulse-ring { animation: pulse-ring 2s ease-out infinite; }
-.animate-blink { animation: blink 1.4s ease-in-out infinite; }
-.animate-stream-in { animation: stream-in 0.3s ease-out forwards; }
-
-/* Loading skeleton */
 .skeleton {
-  background: linear-gradient(90deg, var(--surface-3) 25%, var(--surface-4) 50%, var(--surface-3) 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s infinite;
-}
-
-/* Shimmer overlay for buttons */
-.btn-shimmer {
-  position: relative;
-  overflow: hidden;
-}
-.btn-shimmer::after {
-  content: '';
-  position: absolute;
-  top: 0; left: -100%; width: 100%; height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.08), transparent);
-  animation: shimmer 2s infinite;
-}
-
-/* Live dot */
-.live-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: var(--success);
-  animation: pulse-ring 1.5s ease-out infinite;
-}
-
-/* Streaming log line */
-.log-line {
-  animation: stream-in 0.25s ease-out forwards;
-}
-
-/* Typing dots */
-.typing-dot {
-  display: inline-block;
-  width: 5px; height: 5px; border-radius: 50%;
-  background: var(--amber-primary);
-  margin: 0 2px;
-}
-.typing-dot:nth-child(1) { animation: dot-pulse 1.2s ease-in-out 0s infinite; }
-.typing-dot:nth-child(2) { animation: dot-pulse 1.2s ease-in-out 0.2s infinite; }
-.typing-dot:nth-child(3) { animation: dot-pulse 1.2s ease-in-out 0.4s infinite; }
-
-/* Progress bar animated stripes */
-.progress-animated {
-  background-image: repeating-linear-gradient(
-    45deg,
-    transparent,
-    transparent 10px,
-    rgba(255,255,255,0.05) 10px,
-    rgba(255,255,255,0.05) 20px
-  );
-  background-size: 40px 40px;
-  animation: progress-stripes 1s linear infinite;
+  background: var(--sunken);
+  border-radius: 2px;
+  animation: edge-pulse 1.6s ease-in-out infinite;
 }

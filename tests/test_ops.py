@@ -109,3 +109,19 @@ def test_version_matches_pyproject():
 
     text = (pathlib.Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
     assert re.search(r'^version = "([^"]+)"', text, re.M).group(1) == edge.__version__
+
+
+def test_version_reads_renders_commit_when_edge_git_sha_is_unset(repo, monkeypatch):
+    """Live check 2026-12-26: /api/version showed git_sha None on Render."""
+    import api
+
+    monkeypatch.delenv("EDGE_GIT_SHA", raising=False)
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "e2fc373683daf11b3405012d65278810d9c51205")
+    api.app.config["EDGE_REPO"] = repo
+    try:
+        v = api.app.test_client().get("/api/version").get_json()
+        assert v["git_sha"] == "e2fc373683daf11b3405012d65278810d9c51205"
+        monkeypatch.setenv("EDGE_GIT_SHA", "abc1234")  # an explicit value still wins
+        assert api.app.test_client().get("/api/version").get_json()["git_sha"] == "abc1234"
+    finally:
+        api.app.config.pop("EDGE_REPO", None)

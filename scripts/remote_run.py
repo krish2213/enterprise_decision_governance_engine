@@ -123,10 +123,21 @@ def report(run: dict, seconds: float) -> list[str]:
         f"wall time:     {seconds:.0f} s (from start request to final status)"
         if seconds == seconds
         else "wall time:     n/a (show)",
-        f"Gemini calls:  {gemini.get('calls', 0)} ({gemini.get('cache_hits', 0)} cache hits)",
+        f"Gemini calls:  {gemini.get('calls', 0)} fresh (count against the daily quota), "
+        f"{gemini.get('cache_hits', 0)} cached (free)",
         f"  per node:    {_stage_line(gemini.get('by_node', {}))}",
     ]
-    for provider in sorted(set(usage) - {"gemini"}):
+    serper, groq = usage.get("serper"), usage.get("groq")
+    if serper:
+        out.append(
+            f"Serper:        {serper.get('units', 0)} credits in {serper.get('calls', 0)} "
+            f"requests, {serper.get('cache_hits', 0)} cached"
+            f" | per node: {_stage_line(serper.get('by_node', {}))}"
+        )
+    if groq:
+        tokens = (usage.get("groq_tokens") or {}).get("units", 0)
+        out.append(f"Groq:          {groq.get('calls', 0)} requests, {tokens} tokens")
+    for provider in sorted(set(usage) - {"gemini", "serper", "groq", "groq_tokens"}):
         p = usage[provider]
         out.append(f"{provider}:  {p.get('units', 0)} units in {p.get('calls', 0)} calls")
     review = run.get("review") or {}
@@ -150,6 +161,7 @@ def report(run: dict, seconds: float) -> list[str]:
     out += _claim_lines(run.get("evidence") or {})
     out += _outcome_lines(run.get("outcome"))
     out += _cross_check_lines(run.get("cross_check"))
+    out += _research_lines(run.get("research"))
     out += _need_lines(run.get("need_matrix"))
     out += _step_lines(run.get("steps") or [])
     mem = run.get("resources") or {}
@@ -163,13 +175,19 @@ def report(run: dict, seconds: float) -> list[str]:
         "limit_mb",
     )
     out.append(
-        "memory (MB):   program memory peak {container_anon_peak_mb} (now "
+        "memory (MB):   program memory peak {container_anon_peak_mb} (app plus MCP child, "
+        "whole container, sampled each second during the run; now "
         "{container_anon_now_mb}, plus file cache {container_file_now_mb}); container "
         "peak incl. cache {container_peak_mb}; API process peak {process_peak_mb}; "
-        "tool server peak {tool_server_peak_mb}; limit {limit_mb}".format(
+        "tool server (MCP child) peak {tool_server_peak_mb}; limit {limit_mb}".format(
             **{k: mem.get(k) for k in keys}
         )
     )
+    if mem.get("container_anon_peak_mb") is None:
+        out.append(
+            "               program memory not recorded: read it in Render, service "
+            "edge-api > Metrics > Memory, around this run's time"
+        )
     for e in run.get("errors") or []:
         out.append(
             f"open error:    {e.get('stage')}/{e.get('agent')}: {e.get('error_type')}: "
@@ -227,6 +245,52 @@ def _cross_check_lines(cc: dict | None) -> list[str]:
         out.append(f"  failure:     {_short(f, 160)}")
     if cc.get("requests") is not None:
         out.append(f"  requests:    {cc['requests']} (retries included)")
+    return out
+
+
+def _research_lines(r: dict | None) -> list[str]:
+    """The Researcher (decision 0014): status, outcome before and after, each item's
+    result, the plan and every step, rejected ones included."""
+    if not r:
+        return []
+    before = r.get("outcome_before") or {}
+    after = r.get("outcome_after") or {}
+    u = r.get("usage") or {}
+    out = [
+        f"research:      {r.get('status')}: {_short(r.get('reason'), 110)}",
+        f"  outcome:     {before.get('outcome')} (rule {before.get('rule')}) -> "
+        f"{after.get('outcome')} (rule {after.get('rule')})",
+    ]
+    if u:
+        out.append(
+            f"  used:        {u.get('llm_calls')} Gemini calls, {u.get('searches')} searches, "
+            f"{u.get('page_reads')} page reads"
+        )
+    for p in r.get("plan") or []:
+        out.append(f"  plan:        [{p.get('item')}] {_short(p.get('why'), 90)}")
+    for st in r.get("steps") or []:
+        what = st.get("query") or st.get("url") or st.get("reason") or ""
+        tail = st.get("rejected") and f"REJECTED: {st['rejected']}" or st.get("summary") or ""
+        if st.get("error"):
+            tail = f"ERROR: {st['error']}"
+        direction = f" {st['direction']}" if st.get("direction") else ""
+        out.append(
+            f"  step {st.get('n')}:{' ' * (7 - len(str(st.get('n'))))}{st.get('action')}{direction} "
+            f"[{st.get('item')}] {_short(what, 70)} | {_short(tail, 80)}"
+        )
+        if (st.get("check") or {}).get("reason"):
+            out.append(f"               check: {_short(st['check']['reason'], 100)}")
+    for i in r.get("items") or []:
+        f = i.get("finding") or {}
+        detail = f" | {_short(f.get('value'), 60)}" if f.get("value") else ""
+        if f.get("date"):
+            detail += f" | {f['date']} ({f.get('date_source')})"
+        if f.get("url"):
+            detail += f" | {f['url']}"
+        note = f" ({i['note']})" if i.get("note") else ""
+        out.append(f"  item {i.get('id')}: {i.get('status')}{note}{detail}")
+    for a in r.get("added") or []:
+        out.append(f"  added:       {a.get('item')} -> {a.get('what')}")
     return out
 
 

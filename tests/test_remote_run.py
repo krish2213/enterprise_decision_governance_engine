@@ -101,7 +101,7 @@ def test_run_names_its_upload_and_reports(tmp_path, capsys):
     assert remote_run.run(http, "Acme", "P", doc, clock=clock, sleep=clock.sleep) == 0
     assert http.sent[1]["body"]["upload_ids"] == ["u1"]
     out = capsys.readouterr().out
-    assert "Gemini calls:  19" in out and "serper:  6 units" in out
+    assert "Gemini calls:  19 fresh" in out and "Serper:        6 credits" in out
     assert "11 verified, 0 failed" in out and "container peak incl. cache 380.5" in out
 
 
@@ -307,7 +307,8 @@ def test_report_shows_program_memory_and_the_tool_servers_peak():
         },
     }
     text = "\n".join(remote_run.report(view, 1.0))
-    assert "program memory peak 431.2" in text and "tool server peak 98.4" in text
+    assert "program memory peak 431.2 (app plus MCP child" in text
+    assert "tool server (MCP child) peak 98.4" in text and "not recorded" not in text
     assert "children" not in text
 
 
@@ -476,3 +477,46 @@ def test_no_questions_fetched_without_outreach(capsys):
     http = FakeHttp([(200, view)])
     assert remote_run.show(http, "r9") == 0
     assert len(http.sent) == 1
+
+
+def test_report_prints_the_researchers_steps_and_results():
+    from scripts.remote_run import report
+
+    research = {
+        "status": "completed",
+        "reason": "the Researcher finished: done",
+        "outcome_before": {"outcome": "Monitor", "rule": 5},
+        "outcome_after": {"outcome": "Pursue", "rule": 6},
+        "usage": {"llm_calls": 6, "searches": 2, "page_reads": 1},
+        "plan": [{"item": "timing", "why": "look for a tender"}],
+        "steps": [
+            {"n": 1, "action": "search", "direction": "support", "item": "timing", "query": "Acme tender", "summary": "3 new result(s)"},
+            {"n": 2, "action": "search", "direction": "oppose", "item": "timing", "query": "Acme tender", "rejected": "duplicate query"},
+            {"n": 3, "action": "read_page", "item": "timing", "url": "https://x.example/a", "summary": "checked: not_found", "check": {"reason": "company check failed: no domain"}},
+        ],
+        "items": [{"id": "timing", "status": "not_found", "note": "nothing verified"}],
+        "added": [],
+    }  # fmt: skip
+    text = "\n".join(report({"research": research}, 1.0))
+    assert "research:      completed" in text
+    assert "Monitor (rule 5) -> Pursue (rule 6)" in text
+    assert "6 Gemini calls, 2 searches, 1 page reads" in text
+    assert "REJECTED: duplicate query" in text and "check: company check failed" in text
+    assert "item timing: not_found (nothing verified)" in text
+
+
+def test_report_separates_fresh_and_cached_calls_credits_and_groq():
+    from scripts.remote_run import report
+
+    usage = {
+        "gemini": {"calls": 21, "cache_hits": 3, "by_node": {"researcher": 7}},
+        "serper": {"units": 12, "calls": 6, "cache_hits": 2, "by_node": {"researcher": 6}},
+        "groq": {"calls": 3, "units": 3},
+        "groq_tokens": {"units": 7526, "calls": 3},
+    }
+    text = "\n".join(report({"usage": usage}, 300.0))
+    assert "21 fresh (count against the daily quota), 3 cached (free)" in text
+    assert "Serper:        12 credits in 6 requests, 2 cached" in text
+    assert "Groq:          3 requests, 7526 tokens" in text
+    assert "wall time:     300 s" in text
+    assert "program memory not recorded: read it in Render" in text

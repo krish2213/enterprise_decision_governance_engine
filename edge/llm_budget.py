@@ -16,6 +16,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 PROVIDER = "gemini"
@@ -49,8 +50,10 @@ class BudgetConfig:
     # About 13 for a full run (11 measured in four live runs, 2026-12-25, plus outreach
     # and a Synthesizer retry) plus a margin of 3.
     min_calls_per_run: int = 16
-    max_retries: int = 3
-    base_delay: float = 2.0
+    # Backoff 5, 10, 20 and 40 s: 75 s in all, so a per-minute 429 is outlasted
+    # (independent review, 2026-12-26).
+    max_retries: int = 4
+    base_delay: float = 5.0
     # Requests per minute for the model (15 for gemini-3.5-flash-lite on this project,
     # AI Studio, 2026-12-21). 0 turns the limiter off.
     rpm_limit: int = 15
@@ -97,6 +100,19 @@ def _retryable(e: Exception) -> bool:
     return any(s in msg for s in _RETRYABLE)
 
 
+# One per-minute window for every Gemini call in this process, whichever run or step
+# makes it (the CrewAI agents, the review, the Researcher): the limit is per project and
+# model, not per run (independent review, 2026-12-26).
+_RECENT: collections.deque[float] = collections.deque()
+_RATE_LOCK = threading.Lock()
+
+
+def reset_rate_limiter() -> None:
+    """Empty the shared window (tests)."""
+    with _RATE_LOCK:
+        _RECENT.clear()
+
+
 class LlmBudget:
     def __init__(
         self,
@@ -112,8 +128,6 @@ class LlmBudget:
         self._sleep = sleep
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._monotonic = monotonic
-        self._recent: collections.deque[float] = collections.deque()  # request times
-        self._rate_lock = threading.Lock()
         self.abort_reason: str | None = None
 
     def abort(self, reason: str) -> None:
@@ -174,26 +188,31 @@ class LlmBudget:
         limit = self.config.rpm_limit
         if limit <= 0:
             return
-        with self._rate_lock:
+        with _RATE_LOCK:
             now = self._monotonic()
-            while self._recent and now - self._recent[0] >= 60:
-                self._recent.popleft()
-            if len(self._recent) >= limit:
-                wait = 60 - (now - self._recent[0])
+            while _RECENT and now - _RECENT[0] >= 60:
+                _RECENT.popleft()
+            if len(_RECENT) >= limit:
+                wait = 60 - (now - _RECENT[0])
                 self._sleep(wait)
                 now += wait
-                while self._recent and now - self._recent[0] >= 60:
-                    self._recent.popleft()
-            self._recent.append(now)
+                while _RECENT and now - _RECENT[0] >= 60:
+                    _RECENT.popleft()
+            _RECENT.append(now)
 
     # ── calls ───────────────────────────────────────────────────────────────
-    def call(self, node: str, model: str, prompt: str, input_text: str, fn, cacheable=True):
+    def call(
+        self, node: str, model: str, prompt: str, input_text: str, fn, cacheable=True, valid=None
+    ):
+        """`valid(reply) -> bool`: a reply that fails it (malformed JSON, say) is returned but
+        never cached, and a cached reply that fails it is ignored (independent review,
+        2026-12-26)."""
         if self.abort_reason:
             raise RunAborted(self.abort_reason)
         key = llm_cache_key(model, prompt, input_text)
         if cacheable:
             hit = self.repo.cache_get(key)
-            if hit is not None:
+            if hit is not None and _passes(valid, hit):
                 self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 0, cached=True)
                 return hit
         attempt = 0
@@ -210,15 +229,93 @@ class LlmBudget:
                 attempt += 1
                 continue
             self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 1, cached=False)
-            if cacheable and isinstance(result, str):
+            if cacheable and isinstance(result, str) and _passes(valid, result):
                 self.repo.cache_put(key, PROVIDER, {"model": model, "node": node}, result)
             return result
 
 
-def wrap_llm(llm, budget: LlmBudget, node_for):
+def _passes(valid, reply) -> bool:
+    if valid is None:
+        return True
+    try:
+        return bool(valid(reply))
+    except Exception:
+        return False
+
+
+def json_object(text) -> dict | None:
+    """The JSON object in a reply (first "{" to last "}"), or None."""
+    text = str(text or "")
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        value = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def is_json_object(text) -> bool:
+    return json_object(text) is not None
+
+
+def _fits(response_model):
+    """A check that a reply parses as the response model."""
+    return lambda reply: readable(SimpleNamespace(raw=reply), response_model)
+
+
+class UnreadableReply(RuntimeError):
+    """An agent's reply could not be read as its output model, even after one retry."""
+
+
+def readable(output, model) -> bool:
+    """True when a CrewAI task output holds `model`: typed already, or a JSON object in
+    the raw reply that validates."""
+    if isinstance(getattr(output, "pydantic", None), model):
+        return True
+    data = json_object(getattr(output, "raw", None) or "")
+    if data is None:
+        return False
+    try:
+        model.model_validate(data)
+    except Exception:
+        return False
+    return True
+
+
+def readable_guardrail(model, label: str, then=None):
+    """A CrewAI guardrail: an unreadable reply is asked for once more (that call misses
+    the cache, since an unreadable reply is never cached); a second unreadable reply
+    raises UnreadableReply, which stops the run with a clear message, never empty data
+    (owner, 2026-12-26). A readable output goes on to `then`, another guardrail, if any.
+    Use with guardrail_max_retries of 1, plus what `then` needs."""
+    state = {"unreadable": 0}
+
+    # No return annotation: CrewAI checks it, and postponed annotations would fail that check.
+    def guardrail(output):
+        if readable(output, model):
+            return then(output) if then else (True, output)
+        state["unreadable"] += 1
+        if state["unreadable"] > 1:
+            raise UnreadableReply(
+                f"The {label}'s reply could not be read, even after one retry without the "
+                "cache. The run was stopped."
+            )
+        return False, (
+            "Your reply could not be read as the required JSON object. Reply again with "
+            "only that JSON object and no other text."
+        )
+
+    return guardrail
+
+
+def wrap_llm(llm, budget: LlmBudget, node_for, models: dict | None = None):
     """Route an LLM instance's `call` through the budget. Calls that carry tools or
     functions are counted but never cached (a cached answer would skip tool side
-    effects, such as storing this run's sources)."""
+    effects, such as storing this run's sources). A reply that does not hold its
+    agent's output model (`models`: node -> model) or the call's `response_model` is
+    never cached, and such a cached reply is ignored."""
     original = llm.call
     model = str(getattr(llm, "model", "unknown"))
 
@@ -236,6 +333,7 @@ def wrap_llm(llm, budget: LlmBudget, node_for):
         prompt = json.dumps(messages, ensure_ascii=False, default=str)
         schema = getattr(response_model, "__name__", "") if response_model else ""
         cacheable = not tools and not available_functions
+        expected = response_model or (models or {}).get(node)
         return budget.call(
             node,
             model,
@@ -252,21 +350,23 @@ def wrap_llm(llm, budget: LlmBudget, node_for):
                 **kw,
             ),
             cacheable=cacheable,
+            valid=_fits(expected) if hasattr(expected, "model_validate") else None,
         )
 
     llm.call = call
     return llm
 
 
-def budgeted_ask(llm, budget: LlmBudget):
+def budgeted_ask(llm, budget: LlmBudget, valid=None):
     """A plain text call for roles that are not CrewAI agents (the review's Advocate
-    and Skeptic): (node, system, user) -> reply. Goes through the same budget as the
-    agents, so it is counted per node and run, cached, retried and stopped."""
+    and Skeptic, the Researcher): (node, system, user) -> reply. Goes through the same
+    budget as the agents, so it is counted per node and run, cached, retried and stopped.
+    `valid`: replies that fail it are never cached."""
     model = str(getattr(llm, "model", "unknown"))
 
     def ask(node: str, system: str, user: str) -> str:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         prompt = json.dumps(messages, ensure_ascii=False)
-        return budget.call(node, model, prompt, "", lambda: str(llm.call(messages)))
+        return budget.call(node, model, prompt, "", lambda: str(llm.call(messages)), valid=valid)
 
     return ask

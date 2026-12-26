@@ -16,12 +16,13 @@ Status, phase by phase: [PLAN.md](PLAN.md). Hosting: [DEPLOYMENT.md](DEPLOYMENT.
 |---|---|---|
 | 1 | Code | Reads the principal's documents and this run's uploaded client documents (whole when short, retrieval when long) and stores every source as numbered sentences. |
 | 2 | Company Analyst (agent) | Lists the principal's services and quoted limits, each citing source sentences. |
-| 3 | Client Collector (agent) | Fetches web and news results through the MCP tool server (Serper, cached). |
-| 4 | Client Synthesizer (agent) | Lists client needs (stated priority or passing mention), facts (headcount, regulation, financial distress) and dated timing signals, each citing sentences. Asked once more if no need verifies. |
+| 3 | Client Collector (agent) | Fetches web search and news results through the MCP tool server (Serper, cached). This first evidence is **search-result snippets and headlines only**: no page is opened at this step. |
+| 4 | Client Synthesizer (agent) | Lists client needs (stated priority or passing mention; only current priorities, plans or problems: never a result already achieved, legal or tax wording, or standard supplier terms, which code also drops when the quote plainly is one), facts (headcount, regulation, financial distress) and dated timing signals, each citing sentences. Asked once more if no need verifies. |
 | 5 | Scorer (agent) | Labels every need against the services: Direct, Partial, None or Unknown, with a one-line reason. |
 | 6 | Code | Verifies every citation (the quote is copied from the cited sentences, never typed by an agent) and applies six ordered rules: **Pursue, Qualify Further, Monitor, Do Not Pursue or Insufficient Evidence**, with the rule that fired and the open gaps. Agents never set the outcome. ([decision 0012](docs/decisions/0012-qualification-outcome.md)) |
 | 7 | Advocate and Skeptic (review) | Challenge need labels, timing signals and deal-breaker findings, each challenge citing sentences; an accepted challenge marks its item disputed and code decides again. |
-| 8 | Code + Groq (cross-check) | A second model judges each quoted claim and each challenge with its surrounding sentences, without seeing the outcome. A rejected claim is disputed; a rejected challenge is dropped. **Pursue needs a Direct match and a timing signal the cross-check confirmed.** If Groq cannot run, the run reads "Not cross-checked", never passed. |
+| 8 | Code + Groq (cross-check) | A second model judges each quoted claim and each challenge with its surrounding sentences, without seeing the outcome. A rejected claim is disputed; a rejected challenge is dropped. **Pursue needs a Direct match and a timing signal the cross-check confirmed, so without Groq no run reaches Pursue:** a run that would have been Pursue ends in Qualify Further. If Groq cannot run, the run reads "Not cross-checked", never passed. Each pass stops after 2 minutes; claims not judged by then stay unchecked and are never confirmed. A requirement or regulation quoted from a public page that the cross-check rejects is dropped as not about this company; one from the client's own document stays disputed. |
+| 8b | Researcher (agent, LangGraph loop) | Works on at most 2 open items that could change the outcome, or that it rests on: plans, searches (a supporting and an opposing query per item), reads at most 2 whole pages a search returned, or reads the seller's documents, and stops on its own or at its caps (10 Gemini calls, 4 searches, 3 minutes). When no need has an undisputed Direct match on a stated priority, or no need is verified, it may look for the company's own stated priorities (its second search looks for plans that are finished or out of date) and add at most 2 needs from fetched pages; the Scorer labels them, never the Researcher. It is told today's date, aims short queries at a source type (annual report, investor relations, press release, CEO interview), sees each result's domain, title, date and snippet, and may also open public news and web links the run already collected. Code checks each finding's quote, company and date, then the cross-check and the rules run again; a finding the cross-check does not confirm is disputed, and a need it found that is not confirmed is left out of the rules. Skipped below 300 Serper credits or with `EDGE_RESEARCH=off`. ([decision 0014](docs/decisions/0014-researcher-agent.md)) |
 | 9 | Auditor and Reporter (agents) | Write the approver note and a short executive report. They explain the outcome; they cannot change it. |
 | 10 | Outreach Strategist (agent) | Drafts a role-specific email sequence, for Pursue and Qualify Further only. |
 | 11 | Human | Approves or rejects in the Approval step (LangGraph interrupt, checkpointed). On approval, a per-push Zoho OAuth login (India data centre) pushes the lead; the token is used once and revoked. |
@@ -36,7 +37,7 @@ There is no labelled evaluation, so this README makes no accuracy or agreement c
 
 | Fact | Value | Runs |
 |---|---|---|
-| Gemini calls per complete run | 11 in each run (9ec1f60a included outreach; the report took 2 calls in the others) | 6c121557, 95c6e06e, e6775060, 9ec1f60a |
+| Gemini calls per complete run | 11 in each run (9ec1f60a included outreach; the report took 2 calls in the others), before the Researcher existed; 11 in 51beccdd, where the Researcher skipped itself. The Researcher adds up to 10, and the Scorer 1 more when the Researcher finds needs: not yet measured live | 6c121557, 95c6e06e, e6775060, 9ec1f60a; 51beccdd |
 | Wall time, start to awaiting approval | 89–94 s without Groq; 224 s with Groq (mostly waiting for the 8,000 tokens-a-minute limit) | same |
 | Cited items that passed verification | 12/12, 15/15, 18/18, 21/21 | same |
 | Groq cross-check | 4 requests, 8,404 tokens; 11 of 19 claims judged, 2 rejected (before the retry fix) | 9ec1f60a |
@@ -53,14 +54,14 @@ Four runs on one synthetic prospect (`inputs/burger_king.txt`, labelled syntheti
 |---|---|
 | API | Flask 3.1 behind waitress (`python -m edge.serve`), JSON logs with request IDs |
 | Workflow | LangGraph 1.3 (approval interrupt, checkpoints in the run database) |
-| Agents | CrewAI 1.15.54, seven agents; tools over MCP 1.30 (stdio) via `mcpadapt` 0.1.20 |
+| Agents | CrewAI 1.15.54, seven agents; tools over MCP 1.30 (stdio) via `mcpadapt` 0.1.20. An eighth, the Researcher, is a bounded LangGraph loop (decision 0014) |
 | Main LLM | Gemini free tier, model from `GEMINI_MODEL` (a Flash-Lite model) |
 | Cross-check | Groq free tier, `openai/gpt-oss-120b` (from `GROQ_MODEL`), plain HTTPS through `requests` |
 | Embeddings | Gemini embedding API (`GEMINI_EMBED_MODEL`, 768 dimensions), for long documents only |
 | Search and news | Serper (web and news), cached in the database |
 | Storage | SQLAlchemy 2.0 + Alembic; SQLite locally, Postgres (Neon) in production |
 | CRM | Zoho CRM, India data centre, per-push OAuth |
-| Frontend | React 18 + Vite 5 + Tailwind 3 (the v1-style UI until Phase F replaces it) |
+| Frontend | React 19.3, Vite 8.4, Tailwind 4.3 (Phase F in progress: the shell and the runs list are built; the other screens are not) |
 
 Every Gemini and Groq call is counted per node and per run and capped per minute and per day. Gemini responses are cached by a hash of model and input and retried with backoff; Groq verdicts are cached per claim and model, and unjudged claims are retried once. The limits live in configuration ([docs/configuration.md](docs/configuration.md)).
 
@@ -127,7 +128,7 @@ Live scripts (they use quota):
 
 - Free tiers only: the backend sleeps when idle and has 512 MB of memory; Gemini, Groq and Serper quotas cap how many runs fit in a day (`EDGE_DAILY_RUN_CAP`, default 5).
 - Untrusted text (web, news, uploads) is wrapped in delimiters and agents are told to treat it as data; this is a mitigation, not a guarantee, and has not been tested against real injection attempts.
-- Agents do not always follow their instructions (for example timing signals that are really promotions); the citation check, the review and the cross-check exist for that, and each can still miss.
+- Agents do not always follow their instructions (for example timing signals that are really promotions; code now drops plain promotions, menu items and traffic news, but only by word lists); the citation check, the review and the cross-check exist for that, and each can still miss.
 - The results above come from one synthetic prospect.
 
 Licence: [MIT](LICENSE).

@@ -166,7 +166,8 @@ def _requirement_states(m: dict, disputed: set[str], assume: dict[str, str]) -> 
             gating = "deal_breaker"
         else:
             gating = "open"
-        keep = ("id", "statement", "standard", "level", "scope", "basis", "credential_id")
+        keep = ("id", "statement", "standard", "level", "scope", "basis", "credential_id",
+                "scope_confirmed")  # fmt: skip
         out.append({k: r.get(k) for k in keep} | {"status": status, "plan": plan, "gating": gating})
     return out
 
@@ -228,8 +229,9 @@ def _decide(
     open_reqs = [r for r in requirements if r["gating"] == "open"]
 
     # A disputed need is still a verified need (rule 2), but its label is uncertain: it
-    # cannot count towards Pursue (rule 4) and cannot make every need None (rule 3).
-    needs = list(m.get("needs") or [])
+    # cannot count towards Pursue (rule 4) and cannot make every need None (rule 3). A need
+    # the Researcher found that the cross-check did not confirm is left out entirely.
+    needs = [n for n in m.get("needs") or [] if not n.get("unconfirmed")]
     undisputed = [n for n in needs if n.get("id") not in disputed]
     services = m.get("services") or []
     labels = [(n.get("match") or {}).get("label") for n in needs]
@@ -354,6 +356,16 @@ def _requirement_gaps(requirements: list[dict]) -> list[dict]:
     preferred ones are shown only."""
     gaps = []
     for r in requirements:
+        if r["status"] == "met" and r.get("scope_confirmed") is False:
+            gaps.append(
+                {
+                    "kind": "requirement",
+                    "id": r["id"],
+                    "text": f"{r['id']} (met, self-declared; region or scope not confirmed by "
+                    f"the seller's text; does not gate): {r['statement']}",
+                }
+            )
+            continue
         if r["status"] == "met" or r["status"] == "disputed":
             continue  # met: nothing missing; disputed: listed with the disputes
         if r["level"] == "mandatory":
@@ -389,7 +401,7 @@ def _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed
             {
                 "kind": "disputed",
                 "id": item,
-                "text": f"{item} is disputed (by the review or the cross-check)."
+                "text": f"{item} is disputed (by the review, the cross-check or the Researcher)."
                 + (f" {item}: {about}" if about else ""),
             }
         )

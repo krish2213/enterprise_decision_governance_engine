@@ -268,3 +268,10 @@ def test_run_view_returns_the_stored_outcome(client, repo):
     run_id = repo.create_run("Acme")
     repo.save_artifact(run_id, "outcome", {"outcome": "Monitor", "rule": 5})
     assert client.get(f"/api/runs/{run_id}").get_json()["outcome"]["rule"] == 5
+
+
+def test_run_view_returns_the_research_record(client, repo):
+    run_id = repo.create_run("Acme")
+    research = {"status": "completed", "steps": [{"n": 1, "action": "search"}], "items": []}
+    repo.save_artifact(run_id, "research", research)
+    assert client.get(f"/api/runs/{run_id}").get_json()["research"] == research

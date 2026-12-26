@@ -409,3 +409,92 @@ def test_evidence_summary_counts_every_cited_item():
     assert (e["verified"], e["dropped"], e["total"]) == (2, 1, 3)  # 1 service + 1 need
     assert e["failure_rate"] == round(1 / 3, 4)
     assert evidence_summary({})["failure_rate"] is None
+
+
+# ── what is not a need (owner, 2026-12-26, live run 51beccdd) ───────────────
+
+# N1 and N2 of that run, as the Synthesizer cited them: a result already achieved, and
+# legal and tax wording from standard supplier terms. Both were listed as stated priorities.
+JOLLIBEE_N1 = (
+    "See how Jollibee achieved an 88% procurement efficiency gain using low-code automation "
+    "to improve compliance, agility, and user experience."
+)
+JOLLIBEE_N2 = (
+    "Payments to Supplier may be subject to withholding taxes as required by applicable laws, "
+    "which the Buyer may withhold in accordance with the applicable laws."
+)
+
+
+@pytest.mark.parametrize(
+    "quote,why",
+    [
+        (JOLLIBEE_N1, "a result already achieved"),
+        (JOLLIBEE_N2, "legal, tax or supplier terms"),
+        ("Our priority is cutting waste.", None),
+        ("We reduced costs by 5% last year and now plan to cut waste further.", None),
+        ("The company aims to open 300 stores in Europe by 2027.", None),
+        # Owner, 2026-12-26 (live run 565270c5): a stated or launched plan is a need; a past
+        # opening or launch alone is not.
+        ("The chain launches its U.S. expansion strategy with its first franchised store.", None),
+        ("Upcoming store openings will strengthen the chain's presence in North America.", None),
+        ("The company launched a strategy to double its stores by 2028.", None),
+        ("The company opened its first store in Toronto.", "a result already achieved"),
+        ("The chain launched a new chicken sandwich in March.", "a result already achieved"),
+    ],
+)
+def test_not_a_need(quote, why):
+    from edge.needs import not_a_need
+
+    assert not_a_need(quote) == why
+
+
+def test_achieved_results_and_legal_terms_are_dropped_from_the_matrix():
+    sources = {
+        "web_technology_environment:t": JOLLIBEE_N1,
+        "web_enterprise_procurement_context:p": JOLLIBEE_N2,
+        "principal_doc:bbb": PRINCIPAL_DOC,
+    }
+    client = {
+        "needs": [
+            {"id": "N1", "statement": "Achieve procurement efficiency gains",
+             "kind": "stated_priority", "source_id": "web_technology_environment:t", "sentences": [1]},
+            {"id": "N2", "statement": "Withhold payments to suppliers",
+             "kind": "stated_priority", "source_id": "web_enterprise_procurement_context:p", "sentences": [1]},
+        ]
+    }  # fmt: skip
+    m = build_need_matrix({}, client, [], sources, today=date(2026, 12, 26), window_months=6)
+    assert m["needs"] == []
+    assert [(d["id"], d["reason"]) for d in m["dropped"] if d["item"] == "need"] == [
+        ("N1", "not_a_need: a result already achieved"),
+        ("N2", "not_a_need: legal, tax or supplier terms"),
+    ]
+
+
+def test_label_needs_labels_only_the_new_needs_and_keeps_none():
+    from edge.needs import label_needs
+
+    m = {
+        "services": [{"id": "S1", "statement": "Forecasting", "quote_parts": ["We forecast."]}],
+        "needs": [
+            {"id": "N1", "statement": "Cut waste", "kind": "stated_priority",
+             "match": {"label": "Partial", "service_id": "S1", "matched_by": "scorer"}},
+            {"id": "N2", "statement": "Replace ordering", "kind": "stated_priority",
+             "match": {"label": "Unknown", "service_id": None, "matched_by": "code"}},
+            {"id": "N3", "statement": "Open in Spain", "kind": "stated_priority",
+             "match": {"label": "Unknown", "service_id": None, "matched_by": "code"}},
+        ],
+        "dropped": [],
+    }  # fmt: skip
+    raw = [
+        {"need_id": "N1", "service_id": None, "label": "None", "reason": "not asked"},
+        {"need_id": "N2", "service_id": None, "label": "None", "reason": "nothing fits"},
+        {"need_id": "N3", "service_id": "S9", "label": "Direct", "reason": "bad id"},
+    ]
+    out = label_needs(m, ["N2", "N3"], raw)
+    by_id = {n["id"]: n["match"] for n in out["needs"]}
+    assert by_id["N1"]["label"] == "Partial"  # not one of the new needs: untouched
+    assert (by_id["N2"]["label"], by_id["N2"]["matched_by"]) == ("None", "scorer")
+    assert (by_id["N3"]["label"], by_id["N3"]["matched_by"]) == ("Unknown", "code")
+    assert out["counts"] == {"direct": 0, "partial": 1, "none": 1, "unknown": 1}
+    assert {"item": "match", "id": "N3", "reason": "unknown_service"} in out["dropped"]
+    assert m["needs"][1]["match"]["label"] == "Unknown"  # the input is not changed

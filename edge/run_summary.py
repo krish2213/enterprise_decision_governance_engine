@@ -10,6 +10,9 @@ STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("company_analyst", "client_collector", "client_synthesizer", "scorer"),
     ),
     ("review and approver note", ("advocate", "skeptic", "auditor")),
+    # Groq's calls (provider "groq", node "cross_check"); shown as its own stage.
+    ("cross-check", ("cross_check",)),
+    ("research", ("researcher", "researcher_check")),
     ("report", ("reporter",)),
     ("outreach", ("outreach_strategist",)),
 )

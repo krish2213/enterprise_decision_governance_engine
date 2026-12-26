@@ -149,6 +149,17 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
 - [x] One live run with the cross-check, recording Groq calls per run: 9c59d500, Cross-checked, 3 requests (7,526 tokens); the synthetic runs used 1 to 2 requests each.
 - [x] The six synthetic-prospect results recorded in `docs/synthetic-prospects.md` as measured facts (matched or not).
 
+### Phase E4 — The Researcher (on `phase-f-ui`; owner, 2026-12-26; decision 0014)
+- [x] **Loop and tests with fakes** (2026-12-26). `edge/research.py`: a LangGraph subgraph (plan, decide, act, check, finalise) after the cross-check. Same Gemini key and budget. At most 2 items, 4 searches, 2 page reads, 10 Gemini calls and 3 minutes per run; it stops after 2 empty steps. Supporting and opposing searches per web item, neutral questions, only URLs a search returned, page text only, company and date checks by code, no client document text in prompts or queries, no CRM tool. Findings merged, cross-check and rules re-run; `research` artifact in `GET /api/runs/<id>`. `EDGE_RESEARCH` on/off; skips below 300 Serper credits; a failed loop leaves the decision as it was.
+- [x] **Independent review fixes** (2026-12-26; tests with fakes): second cross-check on the post-research outcome, unconfirmed findings disputed, rejections kept across passes, date formats and strict dating, whole-name company check, refused actions and `not_tried`, event-specific refutation, one shared per-minute limiter with 75 s of 429 backoff, malformed replies never cached, README and CLAUDE.md claims corrected. B18 settled with one real page read.
+- [x] **After live run 51beccdd** (2026-12-26; tests with fakes): the Researcher's `priorities` web item (at most 2 needs from fetched pages, labelled by the Scorer, judged by the cross-check, left out of the rules unless confirmed); the Synthesizer keeps only current priorities, plans or problems, and code drops results already achieved and legal, tax or supplier wording; unreadable agent replies are never cached, asked once more, then stop the run; `/api/version` reads Render's `RENDER_GIT_COMMIT`.
+- [x] **After live run 565270c5** (2026-12-26; tests with fakes; caps unchanged): today's date and source-type queries, each result's domain and snippet shown with the company's own site marked, a second search before a weak page, collected news and web links readable, a stated or launched plan counts as a need while a past opening does not.
+- [x] **After live runs a6654743 and f10b479e** (2026-12-26; tests with fakes; caps unchanged): requirements matched to credentials by each standard named (scope recorded as unconfirmed); the open items behind the fired rule are eligible; the cross-check sends shared evidence once, counts Groq's real token use, stops after 2 minutes per pass, runs as its own stage, sends section headings, words Partial as covering part, and drops a rejected public-page requirement; outreach placeholders are rejected, retried once, then shown as not generated; timing excludes promotions, menu items and traffic news; the company check accepts "the Company" and legal names; the last page read waits for a search; CrewAI verbose output is off; dropped needs keep their text.
+- [ ] **Before the demo** (owner, 2026-12-26): cached searches expire after 24 hours; embedding calls are capped.
+- [ ] **One live run:** report the real Gemini calls, Serper credits (including the scrape endpoint's real cost, BLOCKERS B18) and peak memory. Then stop and show the owner.
+- [ ] **UI timeline** of the plan and steps (in Phase F's Run and Review screens).
+- [ ] **Small evaluation** (owner, 2026-12-26): about 10 saved cases, comparing no loop, fixed follow-up queries and the Researcher; report items resolved and wrong flips. What counts as a wrong flip needs the owner's labels (never invented). Then the README.
+
 ### Phase F — Corporate UI (`phase-f-ui`)
 - [ ] **Design system:** the `CLAUDE.md` tokens, light and dark themes, self-hosted IBM Plex Sans and Source Serif 4, shadcn/ui on Tailwind, an 8-px grid, one page-header pattern, numbers right-aligned in tabular figures, no gradients. The owner's logos (`frontend/public/brand`) are used here, and the palette matches them (owner, 2026-12-23): logo orange accent, logo ink text, tokens in `CLAUDE.md`.
 - [ ] **Wake-up experience:** the shell renders at once; the backend is pinged on first load; a calm status strip shows elapsed time and a skeleton of the real page while the free server starts; actions stay disabled, with the reason, until it is ready.
@@ -174,7 +185,7 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - Groq key in Render.
 - [ ] **Claude:**
   - `frontend/vercel.json`.
-  - `render.yaml` maps Render's commit variable to `git_sha`.
+  - ~~`render.yaml` maps Render's commit variable to `git_sha`~~: done in code instead; `/api/version` reads `RENDER_GIT_COMMIT` (2026-12-26).
   - `EDGE_TRUSTED_PROXIES` set for Vercel → Render, confirmed with `proxy-check`.
   - The runbook (deploy, roll back, rotate keys, tear down).
 - [ ] **Smoke on the live URLs:**

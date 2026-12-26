@@ -378,7 +378,8 @@ def test_groq_call_sends_the_strict_reply_schema_without_reasoning_text(repo):
 
 def test_groq_spaces_requests_to_the_token_minute_limit(repo):
     clock = Clock()
-    ask = groq(repo, FakeHttp(), clock)
+    # The first request really used 4,500 tokens (Groq's count replaces the reservation).
+    ask = groq(repo, FakeHttp(tokens=4500), clock)
     ask("s", "u", 3000)  # 4,500 with room for the reply
     ask("s", "u", 3000)  # another 4,500 would pass 8,000 in the minute: wait
     assert clock.slept and clock.slept[0] >= 60
@@ -510,4 +511,74 @@ def test_a_challenge_is_judged_as_the_finding_being_wrong():
     assert claim.endswith("The challenger argues: Bread meets the budget need")
     timing = dict(REVIEW, accepted=[dict(REVIEW["accepted"][0], item="timing:0")])
     claim = build_claims(matrix(), outcome(), timing, SOURCES)[-1].claim
-    assert "is a current project, tender, expansion or leadership change." in claim
+    assert "is a current project, tender, expansion, investment, leadership change, " in claim
+    assert "(not a promotion, menu item or sales or traffic news)" in claim
+
+
+def test_match_claims_use_the_scorers_definitions():
+    """Live run 539b8de5: "fully meets" was judged as needing the text to state full
+    fulfilment; Direct and Partial are now worded as the Scorer defines them."""
+    m = matrix()
+    claims = {c.id: c.claim for c in build_claims(m, outcome(), None, SOURCES)}
+    label = next(n for n in m["needs"] if n["id"] == "N1")["match"]["label"]
+    expected = (
+        "as stated: it covers everything the need names, including any stated figure."
+        if label == "Direct"
+        else "addresses part, but not all, of the client need"
+    )
+    assert expected in claims["N1:match"] and "fully" not in claims["N1:match"]
+
+
+def test_a_signal_dated_by_its_page_says_so_in_the_claim():
+    from edge.crosscheck import build_claims
+
+    m = {
+        "timing": {
+            "signals": [
+                {"statement": "Opened a tender", "date": "2026-11-02", "within_window": True,
+                 "date_read_by": "publish_date", "source_id": "research_page:x", "quote": "q"}
+            ]
+        }
+    }  # fmt: skip
+    [c] = build_claims(m, {}, None, {"research_page:x": "q"})
+    assert c.claim.endswith("(dated 2026-11-02, the page's publish date).")
+
+
+# ── rejections kept across passes (independent review, 2026-12-26) ──────────
+
+
+def _second_pass(ask, previous, review=REVIEW):
+    disputed = (review or {}).get("disputed") or []
+    return cross_check(
+        matrix(), outcome(disputed), review, SOURCES, model="m" if ask else None, ask=ask,
+        prompt_tokens=3500, previous=previous,
+    )  # fmt: skip
+
+
+def test_a_rejection_stays_when_the_quote_is_the_same_even_if_the_wording_changed():
+    first = run(FakeAsk(reject={"N1:match"})).model_dump()
+    for c in first["claims"]:  # the claim's wording differed in the first pass
+        if c["id"] == "N1:match":
+            c["claim"] = "an older wording of the same claim"
+    second = _second_pass(FakeAsk(), first)  # this pass would call it supported
+    assert second.rejected_items == ["N1"] and "N1" in second.disputed
+    assert "N1" not in second.confirmed
+
+
+def test_a_rejection_is_judged_again_when_the_quote_is_different():
+    first = run(FakeAsk(reject={"N1:match"})).model_dump()
+    for c in first["claims"]:
+        if c["id"] == "N1:match":
+            c["evidence"][1]["quote"] = "a different service quote"
+    second = _second_pass(FakeAsk(), first)
+    assert second.rejected_items == [] and "N1" in second.confirmed
+
+
+def test_rejections_and_dropped_challenges_stay_when_groq_is_unavailable():
+    first = run(FakeAsk(reject={"N1:match", "challenge:0"})).model_dump()
+    second = _second_pass(None, first)
+    assert second.check_status == "Not cross-checked"
+    assert second.rejected_items == ["N1"] and second.disputed == [
+        "N1"
+    ]  # N2's challenge stays dropped
+    assert "earlier rejection" in second.reason

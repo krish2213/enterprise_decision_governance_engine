@@ -63,3 +63,32 @@ def test_need_rules_exclude_descriptions():
 
     assert "is a description, not a need" in NEED_RULES
     assert "gives an empty needs list" in NEED_RULES
+
+
+def test_need_rules_keep_only_current_priorities_plans_and_problems():
+    """Live run 51beccdd (Jollibee): "achieved an 88% procurement efficiency gain" and
+    supplier withholding-tax terms were listed as stated priorities."""
+    from edge.prompts import NEED_RULES
+
+    for phrase in (
+        "a current priority, plan or problem of the company",
+        "a result it has already achieved",
+        "legal or tax wording",
+        "standard supplier or contract terms",
+    ):
+        assert phrase in NEED_RULES, phrase
+
+
+def test_need_rules_say_a_stated_or_launched_plan_is_a_need():
+    """Live run 565270c5: "launches its U.S. expansion strategy" and "upcoming store
+    openings" were listed only as timing signals, and no need was found."""
+    from edge.prompts import NEED_RULES
+
+    for phrase in (
+        "plans, aims or has launched a strategy",
+        "is a current plan",
+        "quote it as stated",
+        "add no need it does not mention",
+        "A past opening or launch alone is not a plan",
+    ):
+        assert phrase in NEED_RULES, phrase
