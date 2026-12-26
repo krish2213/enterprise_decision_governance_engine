@@ -58,6 +58,33 @@ def crm_mode() -> str:
     return mode
 
 
+def crm_status() -> dict:
+    """What approving a run will do, for the Approval screen (owner, 2026-12-26): the
+    mode, whether a lead is really sent, and a plain message. No setting values beyond
+    the mode name. A mode the server does not know is shown as invalid, never as off."""
+    try:
+        mode = crm_mode()
+    except CrmConfigError:
+        return {
+            "mode": "invalid",
+            "sends": False,
+            "message": "The CRM setting (EDGE_CRM_MODE) is not valid; approving will fail "
+            "until it is fixed.",
+        }
+    if mode == "zoho":
+        return {
+            "mode": "zoho",
+            "sends": True,
+            "message": "Approving asks the approver to log in to Zoho CRM (India), then "
+            "sends this lead to Zoho.",
+        }
+    return {
+        "mode": "off",
+        "sends": False,
+        "message": "CRM push is off: approving records the decision and sends nothing.",
+    }
+
+
 def custom_fields_enabled() -> bool:
     return (os.getenv("ZOHO_CUSTOM_FIELDS") or "off").strip().lower() == "on"
 

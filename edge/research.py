@@ -22,7 +22,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, TypedDict
 from urllib.parse import urlparse
 
@@ -602,6 +602,7 @@ class Researcher:
         caps: Caps | None = None,
         monotonic=time.monotonic,
         on_step: Callable[[dict], None] | None = None,
+        now: Callable[[], datetime] | None = None,
     ):
         self.ask, self.tools, self.sources = ask, tools, sources
         self.org, self.client_texts, self.public_texts = org, client_texts, public_texts
@@ -609,6 +610,11 @@ class Researcher:
         self.window_months = window_months
         self.caps = caps or Caps()
         self._monotonic = monotonic
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        # When the current turn began (wall time, monotonic): each step's started_at and
+        # duration_ms run from its decision to the end of its action, and of its check
+        # when it has one (owner, 2026-12-26).
+        self._turn: tuple[str, float] | None = None
         self._on_step = on_step or (lambda step: None)
         self._started = 0.0
         self.graph = self._build()
@@ -792,6 +798,7 @@ class Researcher:
         return {"plan": plan}
 
     def _decide(self, s: ResearchState) -> dict:
+        self._turn = (self._now().isoformat(), self._monotonic())
         user = (
             f"Company: {self.org}\nToday's date: {self.today.isoformat()}\nItems:\n"
             + json.dumps(self._items_view(s), ensure_ascii=False, indent=1)
@@ -943,10 +950,17 @@ class Researcher:
         b = self._budget(s)
         return b["turns_left"] > 0 and (b["searches_left"] > 0 or b["document_reads_left"] > 0)
 
+    def _time(self, step: dict) -> None:
+        """The step's start (ISO, UTC) and its duration so far, in whole milliseconds."""
+        started, mono = self._turn or (self._now().isoformat(), self._monotonic())
+        step["started_at"] = started
+        step["duration_ms"] = max(0, round((self._monotonic() - mono) * 1000))
+
     def _record(self, s, step, update, items, empty: bool | None) -> dict:
         """empty: True adds to the run of empty steps, False ends it, None (a refused
         action) leaves it as it was."""
         step["budget_left"] = self._budget({**s, **update, "items": items})
+        self._time(step)
         self._on_step(step)
         streak = s.get("empty", 0)
         if empty is not None:
@@ -1070,6 +1084,7 @@ class Researcher:
         last["summary"] = f"checked: {finding['answer']}" + (
             f" ({finding['reason']})" if finding.get("reason") else ""
         )
+        self._time(last)  # the step's duration now includes its check
         self._on_step(last)
         found = finding["answer"] in (CONFIRMED, REFUTED)
         if found and not item.get("finding"):
@@ -1475,6 +1490,19 @@ def added_items(added: list[dict]) -> set[str]:
         elif a.get("item"):
             out.add(a["item"])
     return out
+
+
+def unconfirmed_needs(
+    unconfirmed: set[str], verdicts: list[dict], need_ids: set[str]
+) -> tuple[set[str], set[str]]:
+    """Of the Researcher's unconfirmed items, (left out, match only). A need is left out
+    of the rules only when the cross-check rejected or did not judge the need claim
+    itself; when it confirmed the need and rejected only its match, the need is kept and
+    counts as proven, and its match stays disputed (owner, 2026-12-26, run 9e8f54a9).
+    Items that are not needs are unchanged."""
+    supported = {v.get("id") for v in verdicts or [] if v.get("supported") is True}
+    match_only = {i for i in unconfirmed if i in need_ids and i in supported}
+    return set(unconfirmed) - match_only, match_only
 
 
 def refutations(items: list[dict]) -> list[dict]:

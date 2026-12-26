@@ -88,6 +88,7 @@ def test_run_view_shows_resources(repo, monkeypatch):
     import api
 
     run_id = repo.create_run("Acme", "Principal")
+    repo.set_public_sample(run_id, True)  # opened without the code
     repo.save_artifact(run_id, "resources", {"container_peak_mb": 321.0})
     api.app.config["EDGE_REPO"] = repo
     try:

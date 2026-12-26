@@ -113,14 +113,18 @@ Live scripts (they use quota):
 |---|---|---|---|
 | `POST` | `/api/upload/principal`, `/api/upload/client` | yes | Upload a PDF or TXT (type and size checked) |
 | `POST` | `/api/run` | yes | Start a run (one at a time, daily cap) |
-| `GET` | `/api/runs` | no | Past runs, newest first |
-| `GET` | `/api/runs/{run_id}` | no (redacted without it) | Run record: outcome, need matrix, review, cross-check, evidence, usage, memory |
+| `GET` | `/api/runs` | no | Past runs, newest first: all with the code, public samples only without it |
+| `GET` | `/api/runs/{run_id}` | no for a public sample (redacted), yes otherwise | Run record: outcome, need matrix, review, cross-check, evidence, usage, memory, CRM mode. A private run answers 404 without the code, like a missing one |
+| `POST` | `/api/runs/{run_id}/public` | yes | Turn the run's public-sample setting on or off (`{"public": true}`); runs are private by default |
 | `POST` | `/api/runs/{run_id}/approve`, `/reject` | yes | Human decision; approve starts the Zoho login when CRM is on |
 | `POST` | `/api/runs/{run_id}/crm/connect` | yes | Retry the Zoho login for an approved run |
 | `GET` | `/api/crm/zoho/callback` | — | OAuth return; pushes the lead once |
 | `POST` | `/api/access/verify` | — | Check an access code (rate limited) |
-| `GET` | `/api/status/{org}`, `/api/outreach/{org}`, `/api/download/{file}`, `/api/check/principal` | mixed | Older endpoints still used by the current UI |
-| `GET` | `/healthz`, `/api/version`, `/api/health` | no | Health and version |
+| `GET` | `/api/runs/{run_id}/outreach` | no for a public sample, yes otherwise | This run's outreach draft (approval uses the run's own) |
+| `GET` | `/api/status/{org}` | no for public samples, yes otherwise | Older: the org's latest run (without the code, its latest public sample; otherwise the same answer as an unknown org) |
+| `GET` | `/api/outreach/{org}`, `/api/download/{file}` | yes | Older: outreach of the org's latest run; stored run files |
+| `GET` | `/api/check/principal` | no | Whether principal documents are indexed (a count only) |
+| `GET` | `/healthz`, `/api/version`, `/api/health` | no | Health and version; `/api/health` names the company being analysed only with the code |
 
 ---
 

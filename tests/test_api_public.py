@@ -115,8 +115,9 @@ def _finished_run(repo):
     return run_id
 
 
-def test_run_list_is_public(client, repo):
+def test_run_list_shows_public_samples_to_visitors(client, repo):
     run_id = _finished_run(repo)
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     body = client.get("/api/runs").get_json()
     [row] = body["runs"]
     assert row["run_id"] == run_id and row["reviewed_score"] == 0.76
@@ -126,6 +127,7 @@ def test_run_list_is_public(client, repo):
 
 def test_public_run_view_is_redacted_and_has_evidence_excerpts(client, repo):
     run_id = _finished_run(repo)
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     body = client.get(f"/api/runs/{run_id}").get_json()
     text = str(body)
     assert "owner@example.com" not in text and "C:/x" not in text
@@ -141,6 +143,7 @@ def test_public_run_view_is_redacted_and_has_evidence_excerpts(client, repo):
 
 def test_run_view_counts_sources_by_kind_without_their_text(client, repo):
     run_id = _finished_run(repo)
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     repo.add_source(run_id, "web:1", "web", "secret web text")
     repo.add_source(run_id, "web:2", "web", "more web text")
     ev = client.get(f"/api/runs/{run_id}").get_json()["evidence"]
@@ -166,6 +169,7 @@ def test_excerpt_is_bounded():
 
 def test_run_view_has_the_scoring_breakdown(client, repo):
     run_id = repo.create_run("Acme", "FlameX")
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     repo.save_artifact(
         run_id,
         "scoring",
@@ -214,6 +218,7 @@ def test_run_view_has_the_scoring_breakdown(client, repo):
 
 def test_run_view_scoring_is_null_before_scoring(client, repo):
     run_id = repo.create_run("Acme", "FlameX")
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     assert client.get(f"/api/runs/{run_id}").get_json()["scoring"] is None
 
 
@@ -227,6 +232,7 @@ def test_excerpt_of_a_joined_quote_highlights_its_first_part():
 
 def test_each_cited_part_has_its_own_excerpt_for_the_review_screen(client, repo):
     run_id = repo.create_run("Acme", "P")
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     source = "Alpha one. Beta two. Gamma three. Delta four."
     repo.add_source(run_id, "client_doc:x", "client_doc", source)
     claim = {
@@ -251,27 +257,32 @@ def test_each_cited_part_has_its_own_excerpt_for_the_review_screen(client, repo)
 
 def test_older_claims_have_one_part_from_their_quote(client, repo):
     run_id = _finished_run(repo)
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     [c] = client.get(f"/api/runs/{run_id}").get_json()["evidence"]["verified"]
     assert len(c["parts"]) == 1 and c["parts"][0]["excerpt"] == c["excerpt"]
 
 
 def test_run_view_returns_the_stored_need_matrix(client, repo):
     run_id = repo.create_run("Acme")
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     matrix = {"counts": {"direct": 1, "partial": 0, "none": 0, "unknown": 0}, "needs": []}
     repo.save_artifact(run_id, "need_matrix", matrix)
     assert client.get(f"/api/runs/{run_id}").get_json()["need_matrix"] == matrix
     other = repo.create_run("Beta")
+    repo.set_public_sample(other, True)  # visitors see public samples only
     assert client.get(f"/api/runs/{other}").get_json()["need_matrix"] is None
 
 
 def test_run_view_returns_the_stored_outcome(client, repo):
     run_id = repo.create_run("Acme")
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     repo.save_artifact(run_id, "outcome", {"outcome": "Monitor", "rule": 5})
     assert client.get(f"/api/runs/{run_id}").get_json()["outcome"]["rule"] == 5
 
 
 def test_run_view_returns_the_research_record(client, repo):
     run_id = repo.create_run("Acme")
+    repo.set_public_sample(run_id, True)  # visitors see public samples only
     research = {"status": "completed", "steps": [{"n": 1, "action": "search"}], "items": []}
     repo.save_artifact(run_id, "research", research)
     assert client.get(f"/api/runs/{run_id}").get_json()["research"] == research

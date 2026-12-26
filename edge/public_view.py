@@ -1,4 +1,5 @@
-"""What visitors without the access code may see: real past runs, redacted.
+"""What visitors without the access code may see: real past runs the owner marked as
+public samples, redacted. Every other run is private (owner, 2026-12-26).
 
 No keys (logs and messages are already redacted), no error contexts, no approver
 email, and no full source documents: only a short excerpt around each quoted claim,
@@ -156,9 +157,29 @@ def scoring(repo, run_id: str) -> dict | None:
     }
 
 
+APPROVER = "Approver"  # what visitors see in place of an approver's name or email
+
+
+def _hide_actors(detail: dict) -> dict:
+    out = {}
+    for k, v in detail.items():
+        if k == "zoho_user" and v:
+            out[k] = {"verified": True}
+        elif ("actor" in k or "email" in k) and v:
+            out[k] = APPROVER
+        else:
+            out[k] = v
+    return out
+
+
 def redact_status(payload: dict) -> dict:
-    """A status payload as visitors see it."""
+    """A status payload as visitors see it: no error context, and no approver's name or
+    email anywhere (decision, override, audit)."""
     out = dict(payload)
+    if out.get("decision"):
+        out["decision"] = _hide_actors(dict(out["decision"]))
+    if out.get("override"):
+        out["override"] = _hide_actors(dict(out["override"]))
     out["errors"] = [
         {k: v for k, v in e.items() if k != "context"} for e in out.get("errors") or []
     ]
@@ -170,14 +191,17 @@ def redact_status(payload: dict) -> dict:
         entry = dict(entry)
         detail = dict(entry.get("detail") or {})
         if detail.get("zoho_user"):
-            detail["zoho_user"] = {"verified": True}
             entry["actor"] = VERIFIED_APPROVER
-        audit.append({**entry, "detail": detail})
+        elif entry.get("actor"):
+            entry["actor"] = APPROVER
+        audit.append({**entry, "detail": _hide_actors(detail)})
     out["audit"] = audit
     return out
 
 
-def run_summary(run: dict, pipeline: dict | None, decision: dict | None) -> dict:
+def run_summary(
+    run: dict, pipeline: dict | None, decision: dict | None, public_sample: bool = False
+) -> dict:
     """One row of the runs list. New runs show their outcome; runs before decision 0012
     show their weighted score, labelled "scored with rubric v1"."""
     pipeline = pipeline or {}
@@ -190,6 +214,8 @@ def run_summary(run: dict, pipeline: dict | None, decision: dict | None) -> dict
         "status": run["status"],
         "review_status": run.get("review_status"),
         "created_at": run["created_at"],
+        # A run starts when it is created (one run at a time; a busy server refuses it).
+        "started_at": run["created_at"],
         "rubric_version": outcome.get("rubric_version") if outcome else ("1" if scores else None),
         "rubric_label": RUBRIC_V1_LABEL if scores and not outcome else None,
         "outcome": outcome.get("outcome"),
@@ -200,4 +226,5 @@ def run_summary(run: dict, pipeline: dict | None, decision: dict | None) -> dict
         "classification": pipeline.get("classification"),
         "crm_status": (pipeline.get("crm") or {}).get("status"),
         "decision": (decision or {}).get("decision"),
+        "public_sample": public_sample,
     }

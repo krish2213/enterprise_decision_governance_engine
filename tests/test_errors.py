@@ -80,6 +80,7 @@ def test_api_returns_short_error_and_logs_keep_traceback(repo, monkeypatch, tmp_
 
     monkeypatch.setattr(error_handler, "_repository", lambda: repo)
     run_id = repo.create_run("Acme")
+    repo.set_public_sample(run_id, True)  # opened without the code
     try:
         raise RuntimeError(AUTOGEN_ERROR)
     except RuntimeError as e:

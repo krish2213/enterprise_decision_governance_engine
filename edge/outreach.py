@@ -162,10 +162,139 @@ def _placeholder(value) -> bool:
     )
 
 
-def outreach_problems(report: dict, items: list[dict]) -> list[str]:
+# ── what the emails may say (owner, 2026-12-26, live run 3050f00f) ──
+# Every statement about the seller comes from a verified service or held credential, and
+# every statement about the prospect from a verified need, fact, requirement or timing
+# signal. Each email names the ids it rests on; code rejects unknown ids, a disputed match
+# used as a selling point, an offer of material the seller never mentions ("a brief case
+# study") and guesses about the reader ("you have a busy pipeline"). Code does not check
+# each sentence, so the note on a draft says exactly what was checked.
+
+DRAFT_NOTE = (
+    "DRAFT. Code checked only that each email names the verified items it rests on, and "
+    "rejected unknown item ids, disputed matches used as selling points, offers of material "
+    "the seller has not mentioned and guesses about the reader. It does not check each "
+    "sentence. Review every sentence before sending."
+)
+_SELLING = ("Direct", "Partial")
+
+# An offer: a verb of giving or showing, then within a few words a piece of material.
+_OFFER = re.compile(
+    r"\b(?:send|share|provide|offer|forward|attach|show you|walk you through|"
+    r"take you through|run you through|set up|arrange|schedule|prepare|put together)\b"
+    r"(?:\W+\w+){0,6}?\W+"
+    r"(case[ -]stud(?:y|ies)|demo(?:nstration)?s?|decks?|white ?papers?|brochures?|"
+    r"guides?|playbooks?|frameworks?|strateg(?:y|ies)|insights?|best practices|webinars?|"
+    r"trials?|pilots?|samples?|one-pagers?|presentations?|resources?|materials?|"
+    r"portfolios?|references?|benchmarks?|templates?|checklists?|roadmaps?)\b",
+    re.IGNORECASE,
+)
+# A guess about what the reader thinks, feels or is doing.
+_GUESS = re.compile(
+    r"\byou(?:'ve| have)(?: got)? (?:a |an )?(?:busy|full|packed|hectic|lot on)\b|"
+    r"\byou(?:'re| are) (?:busy|juggling|swamped|stretched|struggling|overwhelmed|"
+    r"probably|likely|no doubt|surely|thinking|wondering|worried)\b|"
+    r"\bI (?:imagine|bet|suspect|assume|know you|am sure you)\b|\bI'm sure you\b|"
+    r"\bkeeps? you up\b|\bon your mind\b|\byou must be\b|\btop of mind\b|"
+    r"\byour (?:busy|packed|full|hectic) (?:schedule|calendar|inbox|plate|week)\b|"
+    r"\byou(?:'ve| have) (?:probably|likely|surely)\b",
+    re.IGNORECASE,
+)
+
+
+def _stem(word: str) -> str:
+    w = word.casefold().replace("-", " ")
+    for end, to in (("ies", "y"), ("s", "")):
+        if w.endswith(end) and not w.endswith("ss"):
+            return w[: -len(end)] + to
+    return w
+
+
+def outreach_evidence(matrix: dict | None, disputed: set[str] | frozenset = frozenset()) -> dict:
+    """The verified items an email may rest on, each with its id: the seller's services
+    (S#) and held credentials (K#); the prospect's needs (N#, leaving out a need found by
+    the Researcher that the cross-check did not confirm), facts (F#, numbered here),
+    requirements (R#) and timing signals (timing:#). Plus the matches that may be used as
+    selling points (undisputed Direct or Partial) and those that may not (disputed)."""
+    m = matrix or {}
+    disputed = set(disputed or ())
+
+    def entry(i, text, quote):
+        return {"id": i, "text": " ".join(str(text or "").split()), "quote": quote or ""}
+
+    seller = [
+        entry(x.get("id"), x.get("statement"), x.get("quote")) for x in m.get("services") or []
+    ]
+    seller += [
+        entry(x.get("id"), x.get("statement"), x.get("quote"))
+        for x in m.get("credentials") or []
+        if x.get("kind") == "held"
+    ]
+    needs = [n for n in m.get("needs") or [] if not n.get("unconfirmed")]
+    prospect = [entry(n.get("id"), n.get("statement"), n.get("quote")) for n in needs]
+    prospect += [
+        entry(f"F{i}", f"{f.get('kind')}: {f.get('value')}", f.get("quote"))
+        for i, f in enumerate(m.get("facts") or [], 1)
+    ]
+    prospect += [
+        entry(r.get("id"), r.get("statement"), r.get("quote")) for r in m.get("requirements") or []
+    ]
+    signals = (m.get("timing") or {}).get("signals") or []
+    prospect += [
+        entry(f"timing:{i}", f"{s.get('statement')} ({s.get('date') or 'undated'})", s.get("quote"))
+        for i, s in enumerate(signals)
+    ]
+    selling, not_selling = [], []
+    for n in needs:
+        match = n.get("match") or {}
+        if match.get("label") not in _SELLING or not match.get("service_id"):
+            continue
+        if n.get("id") in disputed:
+            not_selling.append({"need": n["id"], "service": match["service_id"]})
+        else:
+            selling.append(
+                {"need": n["id"], "service": match["service_id"], "label": match["label"]}
+            )
+    return {
+        "seller": [x for x in seller if x["id"]],
+        "prospect": [x for x in prospect if x["id"]],
+        "selling_points": selling,
+        "not_selling_points": not_selling,
+    }
+
+
+def _evidence_problems(role, email: dict, evidence: dict) -> list[str]:
+    out = []
+    known = {x["id"] for x in evidence["seller"] + evidence["prospect"]}
+    ids = [str(i).strip() for i in email.get("based_on") or [] if str(i).strip()]
+    if not ids:
+        out.append(f"{role}: an email names no item ids it rests on (based_on)")
+    unknown = [i for i in ids if i not in known]
+    if unknown:
+        out.append(f"{role}: unknown item id(s) {', '.join(unknown)}; use only EVIDENCE ids")
+    for pair in evidence["not_selling_points"]:
+        if pair["need"] in ids and pair["service"] in ids:
+            out.append(
+                f"{role}: uses the disputed match {pair['need']}-{pair['service']} as a "
+                "selling point"
+            )
+    seller_text = " ".join(f"{x['text']} {x['quote']}" for x in evidence["seller"]).casefold()
+    text = f"{email.get('subject') or ''}\n{email.get('body') or ''}"
+    for m in _OFFER.finditer(text):
+        if _stem(m.group(1)) not in seller_text:
+            out.append(f"{role}: offers {m.group(0)!r}, which the seller has not mentioned")
+    for m in _GUESS.finditer(text):
+        out.append(f"{role}: guesses what the reader thinks or does ({m.group(0)!r})")
+    return out
+
+
+def outreach_problems(report: dict, items: list[dict], evidence: dict | None = None) -> list[str]:
     """What makes a drafted outreach unusable; empty when it may be shown. Placeholder or
     empty text, no decision-maker, an email too short or naming an invented person, or
-    open items without a single first-call question about one of them."""
+    open items without a single first-call question about one of them. With the run's
+    evidence (outreach_evidence), also an email without item ids or with unknown ones, a
+    disputed match used as a selling point, an unmentioned offer or a guess about the
+    reader."""
     r = report or {}
     problems: list[str] = []
     strategy = r.get("outreach_strategy")
@@ -195,6 +324,8 @@ def outreach_problems(report: dict, items: list[dict]) -> list[str]:
                 if m := _NAMED.search(str(field or "")):
                     problems.append(f"names a named person ({m.group(0)!r}); address the role")
                     break
+            if evidence is not None:
+                problems.extend(_evidence_problems(role, e, evidence))
     if items:
         kept, _ = keep_questions(r.get("first_call_questions") or [], items)
         if not kept:

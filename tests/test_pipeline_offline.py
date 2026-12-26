@@ -627,7 +627,7 @@ def full_outreach(**kw) -> dict:
     body = ("Your plan to cut waste across every kitchen caught our eye, and we wanted to ask "
             "how you are approaching it this year.")  # fmt: skip
     emails = [{"subject": f"Cutting kitchen waste {n}", "body": body,
-               "email_type": t, "email_number": n}
+               "email_type": t, "email_number": n, "based_on": ["N1"]}
               for n, t in ((1, "intro"), (2, "follow_up"), (3, "soft_close"))]  # fmt: skip
     dm = {"role_title": "Head of Operations", "role_rationale": "Owns kitchen waste.",
           "emails": emails}  # fmt: skip
@@ -693,6 +693,26 @@ def test_a_second_draft_that_passes_is_kept(pipeline, repo, monkeypatch):
     assert len(drafts) == 2 and out["outreach"]["drafted"]
     assert repo.get_artifact(run_id, "outreach")["decision_makers"]
     assert "Never name a person" in drafts[0]
+
+
+def test_a_draft_resting_on_an_unknown_item_is_rejected(pipeline, repo, monkeypatch):
+    """Owner, 2026-12-26: emails name the verified items they rest on, code rejects
+    unknown ids, the saved draft keeps the ids, and the note says only what was checked;
+    the fetch link is this run's own."""
+    from edge.outreach import DRAFT_NOTE
+
+    run_id = _qualify_further(monkeypatch, repo)
+    bad = full_outreach()
+    bad["decision_makers"][0]["emails"][0] = {
+        **bad["decision_makers"][0]["emails"][0], "based_on": ["S99"],
+    }  # fmt: skip
+    drafts = _outreach_replies(monkeypatch, [bad, full_outreach()])
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert len(drafts) == 2 and "EVIDENCE" in drafts[0] and "S99" in drafts[1]
+    saved = repo.get_artifact(run_id, "outreach")
+    assert saved["decision_makers"][0]["emails"][0]["based_on"] == ["N1"]
+    assert saved["_note"] == DRAFT_NOTE
+    assert out["outreach"]["fetch_url"] == f"/api/runs/{run_id}/outreach"
 
 
 def test_the_cross_check_runs_as_its_own_stage(pipeline, groq, repo, monkeypatch):
@@ -1172,6 +1192,25 @@ def test_a_found_need_groq_rejects_cannot_support_pursue(pipeline, groq, repo, m
     assert repo.get_artifact(run_id, "research")["unconfirmed"] == [nid]
     n = next(x for x in repo.get_artifact(run_id, "need_matrix")["needs"] if x["id"] == nid)
     assert n["unconfirmed"] is True  # kept and shown, never counted
+
+
+def test_a_found_need_whose_match_alone_groq_rejects_still_counts(
+    pipeline, groq, repo, monkeypatch
+):
+    """Run 9e8f54a9: Groq confirmed the needs and rejected only their matches, yet the
+    outcome said "0 proven client needs". The need stays in the rules; its match is
+    disputed, so it neither supports Pursue nor causes Do Not Pursue."""
+    groq.reject = {"as stated: it covers"}  # the Direct match claim only
+    run_id, nid = _priorities_run(monkeypatch, pipeline, repo, None, "Direct", needs=False)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    r = repo.get_artifact(run_id, "research")
+    assert r["outcome_before"]["outcome"] == "Insufficient Evidence"
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Qualify Further", 4) and nid in o["disputed"]
+    n = next(x for x in repo.get_artifact(run_id, "need_matrix")["needs"] if x["id"] == nid)
+    assert not n.get("unconfirmed")
+    assert r["unconfirmed"] == []
+    assert r["match_disputed"] == [nid]
 
 
 @pytest.mark.parametrize("groq_down", [False, True])
