@@ -4,6 +4,8 @@
     python scripts/remote_run.py --url ... principal          # index the principal doc
     python scripts/remote_run.py --url ... run                # one full analysis
     python scripts/remote_run.py --url ... show RUN_ID        # print a run again
+    python scripts/remote_run.py --url ... public RUN_ID      # show it to visitors
+    python scripts/remote_run.py --url ... private RUN_ID     # hide it again
     python scripts/remote_run.py --url ... proxy-check        # client-IP check (see below)
 
 The access code is asked for without echo and is never printed or stored. `run` makes LIVE Gemini and Serper calls on the server, counted against
@@ -16,6 +18,9 @@ run:          uploads the client document, starts a run, polls until it stops, t
               prints duration, LLM calls per stage, Serper credits, claims and memory.
 show RUN_ID:  prints a finished run again (scoring per dimension, review, open errors,
               memory), unredacted with the access code.
+public RUN_ID / private RUN_ID:
+              turn the run's public-sample setting on or off. Runs are private by
+              default: visitors without the code see public samples only.
 proxy-check:  sends wrong codes, each with a different made-up X-Forwarded-For, and
               reports whether the limiter still blocks this machine. Blocks your IP for
               EDGE_ACCESS_WINDOW_SECONDS (15 minutes by default) when it works.
@@ -459,6 +464,17 @@ def show(http, run_id: str) -> int:
     return 0
 
 
+def set_public(http, run_id: str, public: bool) -> int:
+    """Turn a run's public-sample setting on or off (needs the access code)."""
+    status, body = http.request("POST", f"/api/runs/{run_id}/public", {"public": public})
+    if status != 200:
+        print(f"HTTP {status} {body.get('error')}")
+        return 1
+    state = "now a public sample" if body.get("public_sample") else "now private"
+    print(f"run {body.get('run_id')}: {state}")
+    return 0
+
+
 def run(http, org, principal_name, client_doc, clock=time.monotonic, sleep=time.sleep) -> int:
     upload_ids = []
     if client_doc:
@@ -525,8 +541,10 @@ def proxy_check(http, attempts: int = 6) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--url", required=True, help="backend base URL, e.g. the onrender.com one")
-    p.add_argument("command", choices=["wake", "principal", "run", "show", "proxy-check"])
-    p.add_argument("run_id", nargs="?", help="for show: the run to print")
+    p.add_argument(
+        "command", choices=["wake", "principal", "run", "show", "public", "private", "proxy-check"]
+    )
+    p.add_argument("run_id", nargs="?", help="for show, public and private: the run")
     p.add_argument("--org", default="Burger King")
     p.add_argument("--principal", default="FlameX Foods")
     p.add_argument("--principal-doc", default=str(ROOT / "inputs" / "flamexfoods_doc.txt"))
@@ -535,11 +553,11 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     code = None
-    if args.command in ("principal", "run", "show"):
+    if args.command in ("show", "public", "private") and not args.run_id:
+        p.error(f"{args.command} needs a run id")
+    if args.command in ("principal", "run", "show", "public", "private"):
         code = getpass.getpass("Access code: ")
     http = Http(args.url, code)
-    if args.command == "show" and not args.run_id:
-        p.error("show needs a run id")
     # The free instance sleeps when idle: every command waits for it first.
     awake = wake(http)
     if awake != 0 or args.command == "wake":
@@ -558,6 +576,8 @@ def _command(http, args) -> int:
         return proxy_check(http)
     if args.command == "show":
         return show(http, args.run_id)
+    if args.command in ("public", "private"):
+        return set_public(http, args.run_id, args.command == "public")
     doc = None if args.no_client_doc else Path(args.client_doc)
     return run(http, args.org, args.principal, doc)
 

@@ -520,3 +520,41 @@ def test_report_separates_fresh_and_cached_calls_credits_and_groq():
     assert "Groq:          3 requests, 7526 tokens" in text
     assert "wall time:     300 s" in text
     assert "program memory not recorded: read it in Render" in text
+
+
+# ── public samples (owner, 2026-12-26) ──
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_set_public_sends_the_setting_and_reports_it(capsys, on):
+    http = FakeHttp([(200, {"run_id": "r1", "public_sample": on})])
+    assert remote_run.set_public(http, "r1", on) == 0
+    assert http.sent == [{"method": "POST", "path": "/api/runs/r1/public",
+                          "body": {"public": on}, "headers": None}]  # fmt: skip
+    out = capsys.readouterr().out
+    assert ("now a public sample" if on else "now private") in out
+
+
+def test_set_public_reports_a_refusal(capsys):
+    http = FakeHttp([(401, {"error": "Access code required for this action."})])
+    assert remote_run.set_public(http, "r1", True) == 1
+    assert "HTTP 401" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command,on", [("public", True), ("private", False)])
+def test_public_and_private_commands_ask_for_the_code(monkeypatch, command, on):
+    asked, calls = [], []
+    monkeypatch.setattr(
+        remote_run.getpass, "getpass", lambda p: asked.append(p) or "code-123456789"
+    )
+    monkeypatch.setattr(remote_run, "wake", lambda http: 0)
+    monkeypatch.setattr(
+        remote_run, "set_public", lambda http, rid, v: calls.append((http.code, rid, v)) or 0
+    )
+    assert remote_run.main(["--url", "https://x.invalid", command, "r1"]) == 0
+    assert asked and calls == [("code-123456789", "r1", on)]
+
+
+def test_public_needs_a_run_id():
+    with pytest.raises(SystemExit):
+        remote_run.main(["--url", "https://x.invalid", "public"])

@@ -66,7 +66,7 @@ Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed 
 
 ## Public deployment rules
 - The public site is **live**. Starting a run, uploading, setting up the principal, approving, rejecting and connecting Zoho need the access code (`EDGE_ACCESS_CODE`). Wrong-code attempts are rate limited per IP, and `EDGE_DAILY_RUN_CAP` caps runs per day.
-- Without the code, visitors get a read-only view of real past runs (no hard-coded or invented results).
+- Runs are private by default (owner, 2026-12-26, decision 0015). Without the code, visitors see only runs the owner marked as public samples, read-only and redacted (no approver names or emails, no error context, never whole uploaded files); a private run answers exactly like a missing one. No hard-coded or invented results.
 - The CRM push is **real** (Zoho, India data centre) and happens only after a human approves, through a per-push OAuth login. The mock adapter exists only as a test fake.
 - Client-document upload only with the code, tightly limited (size, type, deleted with the run's retention).
 - Cap live concurrency at one run at a time. Use a dedicated LLM project and key for the public deployment, separate from your development key, since free-tier limits are per project.

@@ -4,7 +4,8 @@ Protected actions (start a run, upload, principal setup, approve, reject, connec
 Zoho, downloads and outreach) need the header `X-Edge-Access` to match
 EDGE_ACCESS_CODE. Deny by default: with no code configured, or a code shorter than
 MIN_CODE_LENGTH, every protected action is refused. Read-only views of past runs need
-no code and are redacted (edge/public_view.py).
+no code only for runs the owner marked as public samples, and are redacted
+(edge/public_view.py); a private run answers like a run that does not exist.
 
 Wrong codes are counted per client IP; after EDGE_ACCESS_MAX_FAILURES failures in
 EDGE_ACCESS_WINDOW_SECONDS the IP is refused (429) until the window passes, even with
@@ -122,6 +123,21 @@ def check(request) -> tuple[dict, int] | None:
             "read_only": True,
         }, 401
     return None
+
+
+def is_owner(request) -> bool:
+    """For read routes: True only with the right code from an IP that is not blocked. A
+    wrong code counts towards the limit here too, so private runs cannot be found by
+    guessing codes on a read route; a missing code is just a visitor."""
+    ip = client_ip(request)
+    if limiter.blocked(ip):
+        return False
+    provided = request.headers.get(HEADER)
+    if code_matches(provided):
+        return True
+    if provided:
+        limiter.record_failure(ip)
+    return False
 
 
 def require_access(view):

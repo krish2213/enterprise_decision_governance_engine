@@ -52,10 +52,16 @@ def _dumps(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, default=str)
 
 
+VISIBILITY = "visibility"  # the run artifact holding the public-sample setting
+
+
 class RunRepository(Protocol):
     def create_run(self, org_name: str, principal_name: str = "") -> str: ...
     def get_run(self, run_id: str) -> dict | None: ...
-    def latest_run_for_org(self, org_name: str) -> dict | None: ...
+    def latest_run_for_org(self, org_name: str, run_ids: set[str] | None = None) -> dict | None: ...
+    def public_run_ids(self) -> set[str]: ...
+    def is_public_sample(self, run_id: str) -> bool: ...
+    def set_public_sample(self, run_id: str, public: bool) -> None: ...
     def has_active_run(self) -> bool: ...
     def update_run(self, run_id: str, **fields: Any) -> None: ...
     def set_state(self, run_id: str, state: dict) -> None: ...
@@ -128,23 +134,46 @@ class SqlRunRepository:
             r = s.get(Run, run_id)
             return self._run_dict(r) if r else None
 
-    def latest_run_for_org(self, org_name: str) -> dict | None:
+    def latest_run_for_org(self, org_name: str, run_ids: set[str] | None = None) -> dict | None:
+        """The org's latest run; with run_ids, the latest of those only."""
+        if run_ids is not None and not run_ids:
+            return None
         with self._session() as s:
-            r = s.scalars(
-                select(Run)
-                .where(Run.org_name == org_name)
-                .order_by(Run.created_at.desc(), Run.id.desc())
-                .limit(1)
-            ).first()
+            q = select(Run).where(Run.org_name == org_name)
+            if run_ids is not None:
+                q = q.where(Run.id.in_(run_ids))
+            r = s.scalars(q.order_by(Run.created_at.desc(), Run.id.desc()).limit(1)).first()
             return self._run_dict(r) if r else None
 
-    def list_runs(self, limit: int = 50) -> list[dict]:
-        """Most recent runs first."""
+    def list_runs(self, limit: int = 50, run_ids: set[str] | None = None) -> list[dict]:
+        """Most recent runs first; with run_ids, only those."""
+        if run_ids is not None and not run_ids:
+            return []
         with self._session() as s:
-            rows = s.scalars(
-                select(Run).order_by(Run.created_at.desc(), Run.id.desc()).limit(limit)
-            ).all()
+            q = select(Run)
+            if run_ids is not None:
+                q = q.where(Run.id.in_(run_ids))
+            rows = s.scalars(q.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit)).all()
             return [self._run_dict(r) for r in rows]
+
+    # ── public samples (owner, 2026-12-26) ──────────────────────────────────
+    # A run is private unless the owner marks it as a public sample. The setting is an
+    # artifact of kind VISIBILITY, so no schema change is needed and a run without one
+    # (every run made before this) is private.
+    def public_run_ids(self) -> set[str]:
+        with self._session() as s:
+            rows = s.execute(
+                select(RunArtifact.run_id, RunArtifact.data_json).where(
+                    RunArtifact.kind == VISIBILITY
+                )
+            ).all()
+        return {rid for rid, data in rows if (json.loads(data) or {}).get("public_sample") is True}
+
+    def is_public_sample(self, run_id: str) -> bool:
+        return (self.get_artifact(run_id, VISIBILITY) or {}).get("public_sample") is True
+
+    def set_public_sample(self, run_id: str, public: bool) -> None:
+        self.save_artifact(run_id, VISIBILITY, {"public_sample": bool(public)})
 
     def count_runs_since(self, since: datetime) -> int:
         with self._session() as s:

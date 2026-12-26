@@ -30,9 +30,10 @@ export default function Home() {
     }
   }, [])
 
+  // The list depends on the code: with it, every run; without it, public samples only.
   useEffect(() => {
     if (ready) load()
-  }, [ready, load])
+  }, [ready, load, hasCode])
 
   return (
     <div className="flex flex-col gap-8">
@@ -53,7 +54,7 @@ export default function Home() {
       />
       {!hasCode && (
         <p className="-mt-4 text-sm text-ink-3">
-          Read-only: you can open any past run. Starting an analysis needs the access code.
+          Read-only: you can open the runs shared as public samples. Other runs, and starting an analysis, need the access code.
         </p>
       )}
       {error ? (
@@ -61,11 +62,13 @@ export default function Home() {
       ) : runs === null ? (
         <RunsSkeleton />
       ) : runs.length === 0 ? (
-        <EmptyState title="No runs yet">
-          Runs appear here once an analysis has started. {hasCode ? 'Start one with New analysis.' : ''}
+        <EmptyState title={hasCode ? 'No runs yet' : 'No public samples yet'}>
+          {hasCode
+            ? 'Runs appear here once an analysis has started. Start one with New analysis.'
+            : 'Runs are private unless shared as a public sample. Enter the access code to see every run.'}
         </EmptyState>
       ) : (
-        <RunsTable runs={runs} />
+        <RunsTable runs={runs} showSharing={hasCode} />
       )}
     </div>
   )
@@ -84,7 +87,16 @@ function Outcome({ run }) {
   return <span className="text-sm text-ink-3">No outcome</span>
 }
 
-function RunsTable({ runs }) {
+// With the code, each run says whether visitors can see it.
+function Sharing({ run }) {
+  return run.public_sample ? (
+    <span className="text-xs text-ink-2">Public sample</span>
+  ) : (
+    <span className="text-xs text-ink-3">Private</span>
+  )
+}
+
+function RunsTable({ runs, showSharing }) {
   return (
     <>
       <table className="hidden w-full border-collapse text-left md:table">
@@ -107,6 +119,7 @@ function RunsTable({ runs }) {
                   {r.org_name}
                 </Link>
                 {r.principal_name && <div className="text-xs text-ink-3">for {r.principal_name}</div>}
+                {showSharing && <Sharing run={r} />}
               </td>
               <td className="py-3.5 pr-4">
                 <Outcome run={r} />
@@ -136,6 +149,7 @@ function RunsTable({ runs }) {
               <span className="flex flex-wrap gap-x-4 gap-y-1">
                 <RunStatus status={r.status} />
                 {r.outcome && <CheckStatus status={r.check_status} />}
+                {showSharing && <Sharing run={r} />}
               </span>
             </Link>
           </li>

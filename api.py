@@ -26,8 +26,7 @@ if BASE_DIR not in sys.path:
 
 import edge  # noqa: E402
 from edge import files as edge_files  # noqa: E402
-from edge.access import HEADER as ACCESS_HEADER  # noqa: E402
-from edge.access import code_matches, require_access  # noqa: E402
+from edge.access import is_owner, require_access  # noqa: E402
 from edge.crm import crm_status  # noqa: E402
 from edge.errors import public_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
@@ -371,10 +370,26 @@ def _status_payload(run: dict) -> dict:
     }
 
 
+RUN_NOT_FOUND = "Run not found."
+
+
 def _owner() -> bool:
-    """True if the request carries the right access code. Read routes use this only
-    to choose the unredacted view; they never count failures."""
-    return code_matches(request.headers.get(ACCESS_HEADER))
+    """True if the request carries the right access code (a wrong one counts towards the
+    limit). Without it, a request is a visitor's."""
+    if "edge_owner" not in g:
+        g.edge_owner = is_owner(request)
+    return g.edge_owner
+
+
+def _visible(run: dict | None) -> bool:
+    """Whether this request may see the run: always with the code; without it, only a
+    run the owner marked as a public sample (owner, 2026-12-26)."""
+    return bool(run) and (_owner() or _repo().is_public_sample(run["run_id"]))
+
+
+def _run_not_found():
+    # The same answer for a private run as for a missing one: nothing is revealed.
+    return jsonify({"error": RUN_NOT_FOUND}), 404
 
 
 def _viewer_payload(payload: dict) -> dict:
@@ -388,34 +403,42 @@ def _viewer_payload(payload: dict) -> dict:
 
 @app.route("/api/status/<path:org_name>", methods=["GET"])
 def get_status(org_name):
-    """Legacy: status of the latest run for this org."""
-    run = _repo().latest_run_for_org(org_name)
+    """Legacy: status of the latest run for this org; for visitors, the latest public
+    sample, and the unknown-org answer when there is none."""
+    repo = _repo()
+    run = repo.latest_run_for_org(org_name, None if _owner() else repo.public_run_ids())
     return jsonify(_viewer_payload(_status_payload(run) if run else dict(_EMPTY_STATUS)))
 
 
 @app.route("/api/runs", methods=["GET"])
 def list_runs():
-    """Real past runs, newest first. Public (read-only)."""
+    """Past runs, newest first: all with the code; for visitors, public samples only."""
     from edge.public_view import run_summary
 
     repo = _repo()
+    public = repo.public_run_ids()
     rows = []
-    for run in repo.list_runs(limit=50):
+    for run in repo.list_runs(limit=50, run_ids=None if _owner() else public):
         rid = run["run_id"]
-        rows.append(run_summary(run, repo.get_artifact(rid, "pipeline"), repo.get_decision(rid)))
+        rows.append(
+            run_summary(
+                run, repo.get_artifact(rid, "pipeline"), repo.get_decision(rid), rid in public
+            )
+        )
     return jsonify({"runs": rows, "read_only": not _owner()})
 
 
 @app.route("/api/runs/<run_id>", methods=["GET"])
 def get_run(run_id):
     """One run: status, timeline, scores, evidence with excerpts, review, decision,
-    audit and CRM result. Public, redacted without the access code."""
+    audit and CRM result. With the code, any run; without it, a public sample only,
+    redacted."""
     from edge.public_view import evidence, scoring
 
     repo = _repo()
     run = repo.get_run(run_id)
-    if not run:
-        return jsonify({"error": "Run not found."}), 404
+    if not _visible(run):
+        return _run_not_found()
     payload = _status_payload(run)
     payload["org_name"] = run["org_name"]
     payload["principal_name"] = run["principal_name"]
@@ -433,7 +456,25 @@ def get_run(run_id):
     payload["override"] = repo.get_artifact(run_id, "override")
     # What approving will do: whether anything is really sent to the CRM.
     payload["crm"] = crm_status()
+    payload["public_sample"] = repo.is_public_sample(run_id)
     return jsonify(_viewer_payload(payload))
+
+
+@app.route("/api/runs/<run_id>/public", methods=["POST"])
+@require_access
+def set_public_sample(run_id):
+    """Turn a run's public-sample setting on or off (access code only). Body
+    {"public": true|false}. Recorded in the audit log."""
+    data = request.get_json(silent=True)
+    public = data.get("public") if isinstance(data, dict) else None
+    if not isinstance(public, bool):
+        return jsonify({"success": False, "error": '"public" must be true or false.'}), 400
+    repo = _repo()
+    if not repo.get_run(run_id):
+        return _run_not_found()
+    repo.set_public_sample(run_id, public)
+    repo.add_audit(run_id, "visibility", "", {"public_sample": public})
+    return jsonify({"run_id": run_id, "public_sample": public})
 
 
 @app.route("/api/access/verify", methods=["POST"])
@@ -636,11 +677,14 @@ def get_outreach(org_name):
 
 
 @app.route("/api/runs/<run_id>/outreach", methods=["GET"])
-@require_access
 def get_run_outreach(run_id):
     """Outreach JSON of this run, if it was drafted. Approval and the UI use this, never
-    the company's latest run (owner, 2026-12-26)."""
-    data = _repo().get_artifact(run_id, "outreach") if _repo().get_run(run_id) else None
+    the company's latest run (owner, 2026-12-26). With the code, any run; without it, a
+    public sample only, and a private run answers like a missing one."""
+    run = _repo().get_run(run_id)
+    if not _visible(run):
+        return _run_not_found()
+    data = _repo().get_artifact(run_id, "outreach")
     if data is None:
         return jsonify({"error": "No outreach found for this run."}), 404
     return jsonify(data)
@@ -674,7 +718,8 @@ def health():
         {
             "status": "ok",
             "pipeline_running": bool(active),
-            "current_org": active["org_name"] if active else None,
+            # The company being analysed is shown only with the code.
+            "current_org": active["org_name"] if active and _owner() else None,
         }
     )
 

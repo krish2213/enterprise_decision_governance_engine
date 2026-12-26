@@ -205,6 +205,7 @@ def test_the_run_says_whether_approval_will_send_anything(client, repo, monkeypa
     else:
         monkeypatch.setenv("EDGE_CRM_MODE", mode)
     run_id = repo.create_run("Acme")
+    repo.set_public_sample(run_id, True)  # opened without the code below
     crm = client.get(f"/api/runs/{run_id}").get_json()["crm"]
     assert crm["mode"] == shown and crm["sends"] is (shown == "zoho")
     assert crm["message"]
