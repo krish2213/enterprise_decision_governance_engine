@@ -1,4 +1,4 @@
-# EDGE — Versioning and Deployment (zero cost, live MVP)
+# EDGE — Deployment (zero cost, live MVP)
 
 Free-tier terms change often. Before relying on a platform, read its current pricing and limits page and record the date in `docs/decisions/`. The figures below were checked on 2026-12-21 (sources in `docs/decisions/0005-hosting.md`).
 
@@ -17,7 +17,7 @@ Pull requests run CI. Vercel and Render deploy `main` through their Git integrat
 | Part | Host and plan | What we rely on | Watch out for |
 |---|---|---|---|
 | Frontend (React build) | **Vercel Hobby**, project `edge-business` → `edge-business.vercel.app` | Static hosting, HTTPS, preview per PR, rewrites | Hobby is for personal, non-commercial use. Python functions stop at 300 s, so no pipeline code runs here. |
-| Backend (Flask API, 7 agents, tool server) | **Render free web service**, built from GitHub on Render's servers | $0, 0.1 CPU, 512 MB RAM, HTTPS `*.onrender.com` | Spins down when idle; the next request wakes it (about a minute, measure it). No persistent disk, no SSH, no one-off jobs, no scaling. Card at the final deploy click not yet checked. |
+| Backend (Flask API, 8 agents, tool server) | **Render free web service**, built from GitHub on Render's servers | $0, 0.1 CPU, 512 MB RAM, HTTPS `*.onrender.com` | Spins down when idle; the next request wakes it (about a minute, measure it). No persistent disk, no SSH, no one-off jobs, no scaling. |
 | Database | **Neon free Postgres** | No card, 1 GB per project, never paused or deleted for inactivity | Compute scales to zero after 5 minutes idle; the first query wakes it (a second or two). Connections are closed when idle, hence `pool_pre_ping`. |
 | LLM | Gemini free tier (Flash-Lite, embedding model); Groq free tier as the claim cross-checker (Phase E3) | See section 6 | A separate Gemini key and project for the deployment; Groq limits and terms checked before first use. |
 | Search | Serper | 2,500 one-time credits | Cache every result. |
@@ -28,7 +28,7 @@ Pull requests run CI. Vercel and Render deploy `main` through their Git integrat
 ## 3. Routing
 The browser talks only to `edge-business.vercel.app`. Vercel rewrites `/api/*` to the Render backend, so API calls and the Zoho OAuth callback are same-origin: no CORS and no third-party cookies.
 
-`frontend/vercel.json` (created in Phase G; verify with a smoke test):
+`frontend/vercel.json` is **not built yet** (Phase G). Planned content, to be verified with a smoke test:
 ```
 {
   "rewrites": [
@@ -78,73 +78,28 @@ Render's free service sleeps after about 15 minutes without requests. Measured c
 
 Neon's free plan has no paid backup guarantees: `scripts/export_run.py` and a periodic `pg_dump` from the owner's machine are the backup.
 
-## 8. Checklist
-- [x] `/healthz` and `/api/version`
-- [x] Structured logs with request ids
-- [ ] `render.yaml`, `frontend/vercel.json`
-- [ ] Secrets set in Render and Vercel; Zoho API Console client registered on zoho.in
-- [x] Deploy spike (Phase E1): `docs/e1-deploy-spike.md`; results in section 9
-- [ ] Smoke after every deploy: `/healthz`, `/api/version`, one full run, approve, lead visible in Zoho
-- [ ] Runbook in `docs/`: deploy, roll back, rotate keys, tear down
-- [ ] Decision notes with the dates limits were checked
+## 8. Backend setup (done once, 2026-12-22)
+The owner does the account steps. Secrets go only into the host dashboards, never into chat, screenshots, the repo or `.env.example`. If any step asks for a payment card, stop (hard rule 1).
 
-## 9. Deploy spike results (Phase E1, 2026-12-22)
-Render free web service (Singapore, 0.1 CPU, 512 MB) and Neon free Postgres (Singapore). One full run with synthetic inputs (FlameX Foods document, Burger King document), run `8293f485`, through `scripts/remote_run.py`. These are single measurements, not averages.
+1. **Keys.** A separate Gemini project and key for the deployment (Free tier, no billing); the Serper key; a Groq key; an access code (`python -c "import secrets; print(secrets.token_urlsafe(18))"`), different from the local one.
+2. **Neon.** Project `edge`, region AWS Asia Pacific (Singapore). Under **Connect**, database `neondb`, connection pooling **off** (EDGE keeps only a few connections). Copy the string with its password straight into Render.
+3. **Render.** **New → Blueprint** from the repository, branch `main`. Render reads `render.yaml`: one free web service, `edge-api`, in Singapore. Set the values `render.yaml` leaves blank: `DATABASE_URL`, `GEMINI_API_KEY`, `SERPER_API_KEY`, `EDGE_ACCESS_CODE`, `GROQ_API_KEY`. Change other settings in `render.yaml`, not in the dashboard: a Blueprint sync overwrites dashboard edits.
+4. **Check it** from the repo folder (each command asks for the access code where needed, and prints no secrets):
+   - `python scripts/remote_run.py --url <service URL> wake`: health and version, and the cold-start time when the service was asleep.
+   - `python scripts/remote_run.py --url <service URL> principal`: uploads the synthetic principal document (once).
+   - `python scripts/remote_run.py --url <service URL> run`: one full run; prints outcome, calls, credits and memory.
+   - `python scripts/remote_run.py --url <service URL> proxy-check`: sends wrong codes from spoofed IPs; expects `OK`. It blocks your IP for 15 minutes.
+   - `python scripts/remote_run.py --url <service URL> public RUN_ID` (or `private RUN_ID`): show or hide a run to visitors.
+5. If a run runs out of memory, send the Render **Events** entry and the log lines around it; do not change settings first.
 
-| Measure | Result |
-|---|---|
-| First build | 2 min 8 s |
-| Cold start (`wake` after more than 15 min idle) | 18 s |
-| Run wall time (start request to `awaiting_approval`) | 131 s |
-| Gemini calls | 15 (Flash-Lite) + 2 embedding calls |
-| Serper credits | 9 |
-| Claims | 12 verified of 13 |
-| Memory peak (container cgroup) | 469 MB of 512 (API process peak 327 MB, tool-server peak 307 MB; shared pages counted once in the container figure) |
-| Result | `insufficient_evidence`: demand fit had no verified client claim, although the uploaded document states the client's priorities; the review was skipped as designed. Diagnosed in Phase E2 step 1: the client claim was written but its quote reworded the source ("Burger King's" for "The company's"), so verification rightly dropped it. |
+Measured results of every live run are in [docs/live-runs.md](docs/live-runs.md).
 
-- **Bugs found and fixed:**
-  - The MCP tool server starts with a cleaned environment, so on Render it had no Serper or Gemini key. The first run (`7177ec4f`) collected no evidence.
-  - Evidence-collection errors were marked "recovered" when a run finished, which hid that first failure.
-- **Not checked yet:** the client-IP check behind proxies, deferred to Phase G.
-
-### Run after E2 steps 0–3 (2026-12-24, run `1d783f89`)
-Same documents and principal, on CrewAI 1.15.54 and `mcp` 1.30.0, with numbered-sentence claims and full reads. One measurement each.
-
-| Measure | Result |
-|---|---|
-| Run wall time | 161 s (the review ran this time) |
-| Gemini calls | 18 (Flash-Lite, including Advocate and Skeptic) + 1 embedding call (full reads: no query embeddings) |
-| Serper credits | 0 (all cached from the earlier runs) |
-| Claims | 11 verified of 12; the client's priority need verified (it was dropped in `8293f485`) |
-| Result | scored 0.886, reviewed 0.949; `target_size_fit` insufficient because of the size rule (B15), not missing evidence |
-| Memory | container peak 512.0 MB including file cache; API process peak 375 MB (327 in E1) |
-
-- **The memory figures in this run are incomplete.** The container peak includes the kernel's file cache, and the "children peak" (362 MB) turned out to include the API's memory at fork time, so the tool server's real size is unknown. Fixed afterwards: program memory is sampled during the run, and the tool server records its own peak. Re-measure on the next run.
-- **Seen in this run:** CrewAI 1.15.54 raised the API process peak by about 48 MB on Render. `crewai_tools` alone adds about 42 MB on import (Windows), and EDGE uses only its MCP adapter. Proposal to the owner: use `mcpadapt` directly and remove `crewai-tools`.
-- **Rule 4's live smoke run for the upgrade:** passed (the run completed, and the review ran).
-
-### Run after the `mcpadapt` swap (2026-12-24, run `819f9348`)
-Same inputs, after decision 0013 (`crewai-tools` removed) and the memory instrumentation. Each figure is a single measurement.
-
-| Memory on Render (Linux) | Before (`1d783f89`, with `crewai-tools`) | After (`819f9348`) |
-|---|---|---|
-| API process peak | 375 MB | 300.5 MB |
-| Tool server peak (its own figure) | not measured | 97.4 MB |
-| Program memory peak (container, without file cache) | not measured | 334.7 MB of 512 |
-| Container peak including file cache | 512.0 MB | 376.5 MB |
-
-- **Evidence:** 12 of 12 claims verified, and all six dimensions scored. In `1d783f89`, size had been insufficient.
-- **Calls:** 13 Gemini calls and 1 embedding call before the failure.
-- **Failed:** "The review tool was never called". The Auditor answered without calling the review tool (1 call where earlier runs made 2). The review tool is a plain CrewAI tool in the API process and does not go through the MCP adapter. This is consistent with Flash-Lite's minimal thinking ending tool use early (BLOCKERS B12), but one run cannot prove the cause. Fixed: when the Auditor skips the tool, the pipeline runs the same review itself and records `run_by: pipeline` with a warning step. Phase E2 step 6 makes the review a code step outright.
-
-### Runs after decision 0012 (2026-12-25)
-Same synthetic inputs. Each figure is a single measurement.
-
-| Run | What it tested | Outcome | Gemini calls | Wall time | Program memory peak | Items verified |
-|---|---|---|---|---|---|---|
-| `6c121557` | E2 steps 0–7 | Do Not Pursue (rule 3); not accepted: the client upload was not read (fixed: documents read by code) | 11 | 89 s | 325.3 MB | 12/12 |
-| `95c6e06e` | E2 acceptance | Monitor (rule 5) | 11 | 94 s | 375.2 MB | 15/15 |
-| `e6775060` | E3 cross-check, `GROQ_MODEL` missing | Monitor (rule 5), "Not cross-checked" | 11 | 93 s | 333.0 MB | 18/18 |
-| `9ec1f60a` | E3 cross-check live | Pursue (rule 6, rubric 2); "Partly cross-checked", 11 of 19 claims judged, 2 rejected; 4 Groq requests, 8,404 tokens. Fixed after: failures reported in full, one retry, and Pursue now needs confirmed claims (rubric 3) | 11 | 224 s | 341.6 MB | 21/21 |
-
-Serper credits were 0 in all four (cached). The tool server peaked at 95.7–96.4 MB.
+## 9. Status
+- [x] `/healthz`, `/api/healthz`, `/api/version`; JSON logs with request ids.
+- [x] `render.yaml`; backend live on Render with Neon (2026-12-22).
+- [x] Client IP for direct calls to Render (`EDGE_TRUSTED_PROXIES=1`, `proxy-check`).
+- [ ] `frontend/vercel.json` and the Vercel project (Phase G).
+- [ ] Client IP through the Vercel rewrite (Phase G).
+- [ ] Zoho API Console client on zoho.in and the first real push (Phase G; `docs/BLOCKERS.md` B6, B16).
+- [ ] Smoke after a deploy: `/healthz`, `/api/version`, one full run from a sleeping backend, approve, lead visible in Zoho.
+- [ ] Runbook: deploy, roll back, rotate keys, tear down. Until then: roll back by redeploying the previous commit in Render; rotate a key by replacing it in Render's Environment tab.

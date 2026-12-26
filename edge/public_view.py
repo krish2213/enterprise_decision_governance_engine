@@ -238,9 +238,6 @@ def redact_audit(entries: list[dict]) -> list[dict]:
     return out
 
 
-ERROR_FIELDS = ("timestamp", "stage", "agent", "error_type", "message")
-
-
 def safe_errors(rows: list[dict]) -> list[dict]:
     """The error log: time, stage, agent, error type and a safe message only. Never the
     traceback, the context, keys, the access code or quoted document text."""

@@ -74,7 +74,7 @@ Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed 
 
 ## Commands
 - Backend install: `pip install -r requirements.txt -c constraints.txt`
-- Backend run: `python api.py` (development); `python -m edge.serve` (waitress, production; once Phase B exists)
+- Backend run: `python api.py` (development); `python -m edge.serve` (waitress, production)
 - Tests: `pytest -q`
 - Lint and format: `ruff check . && ruff format --check .`
 - Frontend: `cd frontend && npm ci && npm run build`

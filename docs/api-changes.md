@@ -1,6 +1,6 @@
-# API changes (backend v2 vs the current frontend)
+# API changes
 
-A change log, oldest first: a later row supersedes an earlier one. Since decision
+How the v2 API's fields changed, as a log, oldest first. The current endpoint list is in [api.md](api.md). Older rows were written against the v1 frontend, which has since been removed. A later row supersedes an earlier one. Since decision
 0012 (rubric 2, then 3) new runs carry an outcome, not a score; the rows about score
 fields apply only to runs scored with rubric v1. Changes are additive unless marked
 **changed**.
