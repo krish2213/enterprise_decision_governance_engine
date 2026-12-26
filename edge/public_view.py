@@ -190,6 +190,8 @@ def run_summary(run: dict, pipeline: dict | None, decision: dict | None) -> dict
         "status": run["status"],
         "review_status": run.get("review_status"),
         "created_at": run["created_at"],
+        # A run starts when it is created (one run at a time; a busy server refuses it).
+        "started_at": run["created_at"],
         "rubric_version": outcome.get("rubric_version") if outcome else ("1" if scores else None),
         "rubric_label": RUBRIC_V1_LABEL if scores and not outcome else None,
         "outcome": outcome.get("outcome"),

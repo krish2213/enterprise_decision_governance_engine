@@ -28,6 +28,7 @@ import edge  # noqa: E402
 from edge import files as edge_files  # noqa: E402
 from edge.access import HEADER as ACCESS_HEADER  # noqa: E402
 from edge.access import code_matches, require_access  # noqa: E402
+from edge.crm import crm_status  # noqa: E402
 from edge.errors import public_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
 from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
@@ -430,6 +431,8 @@ def get_run(run_id):
     # The Researcher's plan, steps, findings and outcome before and after (decision 0014).
     payload["research"] = repo.get_artifact(run_id, "research")
     payload["override"] = repo.get_artifact(run_id, "override")
+    # What approving will do: whether anything is really sent to the CRM.
+    payload["crm"] = crm_status()
     return jsonify(_viewer_payload(payload))
 
 

@@ -193,3 +193,61 @@ def test_the_crm_lead_uses_only_the_approved_runs_own_artifacts(repo):
     lead = graph.build_lead(repo, old, "Acme")
     assert set(read) == {old} and lead.run_id == old
     assert "NEWER" not in str(lead)
+
+
+# ── round 2b (owner, 2026-12-26): CRM mode, Researcher step times, run start times ──
+
+
+@pytest.mark.parametrize("mode,shown", [(None, "off"), ("off", "off"), ("zoho", "zoho")])
+def test_the_run_says_whether_approval_will_send_anything(client, repo, monkeypatch, mode, shown):  # noqa: F811
+    if mode is None:
+        monkeypatch.delenv("EDGE_CRM_MODE", raising=False)
+    else:
+        monkeypatch.setenv("EDGE_CRM_MODE", mode)
+    run_id = repo.create_run("Acme")
+    crm = client.get(f"/api/runs/{run_id}").get_json()["crm"]
+    assert crm["mode"] == shown and crm["sends"] is (shown == "zoho")
+    assert crm["message"]
+    # visitors see it too: it says nothing secret
+    client.environ_base.pop("HTTP_X_EDGE_ACCESS")
+    assert client.get(f"/api/runs/{run_id}").get_json()["crm"]["mode"] == shown
+
+
+def test_a_misconfigured_crm_mode_is_shown_as_an_error_not_as_off(client, repo, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("EDGE_CRM_MODE", "salesforce")
+    crm = client.get(f"/api/runs/{repo.create_run('Acme')}").get_json()["crm"]
+    assert crm["mode"] == "invalid" and crm["sends"] is False and "EDGE_CRM_MODE" in crm["message"]
+
+
+def test_every_researcher_step_has_a_start_time_and_duration(repo):
+    from tests import test_research as tr
+
+    run_id = repo.create_run(tr.ORG)
+    repo.add_source(run_id, "client_doc:c", "client_doc", tr.CLIENT_DOC)
+    repo.add_source(run_id, "web_company_overview:o", "web_company_overview", tr.PUBLIC)
+    ticks = iter(range(0, 10_000, 2))  # each clock read is 2 seconds later
+    t0 = datetime(2026, 12, 26, 9, 0, tzinfo=timezone.utc)
+    clock = [0.0]
+
+    def mono():
+        clock[0] = float(next(ticks))
+        return clock[0]
+
+    ask = tr.ScriptedAsk(tr.full_timing_turns(), [tr.CONFIRM_TIMING],
+                         plan={"plan": [{"item": "timing", "why": "w", "queries": ["q"]}]})  # fmt: skip
+    web = tr.FakeWeb(repo, run_id)
+    r = tr.researcher(repo, run_id, ask, web, clock=mono)
+    r._now = lambda: t0 + timedelta(seconds=clock[0])  # the wall clock, in step with it
+    steps = r.run([tr.TIMING_ITEM])["steps"]
+    assert [s["action"] for s in steps] == ["search", "search", "read_page", "finish"]
+    starts = [datetime.fromisoformat(s["started_at"]) for s in steps]
+    assert starts == sorted(starts) and starts[0] >= t0
+    assert all(isinstance(s["duration_ms"], int) and s["duration_ms"] > 0 for s in steps)
+    # the read's duration includes the check of what it read
+    assert steps[2]["check"] and steps[2]["duration_ms"] > steps[1]["duration_ms"]
+
+
+def test_the_runs_list_gives_each_runs_start_time(client, repo):  # noqa: F811
+    run_id = repo.create_run("Acme")
+    [row] = [r for r in client.get("/api/runs").get_json()["runs"] if r["run_id"] == run_id]
+    assert row["started_at"] and row["started_at"] == repo.get_run(run_id)["created_at"]
