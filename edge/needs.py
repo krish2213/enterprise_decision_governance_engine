@@ -14,6 +14,7 @@ Unknown, marked as filled in by code. Counts only: no percentage, no similarity 
 from __future__ import annotations
 
 import calendar
+import copy
 import json
 import re
 from datetime import date
@@ -175,6 +176,39 @@ def _verify(model, raws, sources: dict[str, str], side: str, item: str, id_key: 
 
 def verified_needs(client: dict, sources: dict[str, str]) -> list[ClientNeed]:
     return _verify(ClientNeed, (client or {}).get("needs"), sources, "client", "need", "id")[0]
+
+
+# ── what is not a need (owner, 2026-12-26, live run 51beccdd) ───────────────
+# A need is a current priority, plan or problem. Two kinds of cited text are not, whatever
+# the agent calls them: legal, tax or contract wording (supplier terms), and a result the
+# company has already achieved with nothing still ahead. Conservative word lists: the
+# agents' prompts carry the same rule; code only drops what is plainly one of these.
+_LEGAL = re.compile(
+    r"\b(withhold\w*|applicable laws?|governing law|indemnif\w*|terms and conditions|"
+    r"payment terms|hereby|hereunder|pursuant to)\b",
+    re.I,
+)
+_ACHIEVED = re.compile(
+    r"\b(achieved|attained|accomplished|realised|realized|completed|reduced|increased|"
+    r"improved|boosted|doubled|tripled|saved)\b",
+    re.I,
+)
+_AHEAD = re.compile(
+    r"\b(plans?|planned|planning|aims?|aiming|will|seeks?|seeking|goals?|targets?|"
+    r"priorit\w*|strateg\w*|intends?|wants?|needs?|must|struggl\w*|challeng\w*|"
+    r"problems?|shortages?|lacks?|upcoming|next year)\b",
+    re.I,
+)
+
+
+def not_a_need(quote: str) -> str | None:
+    """Why the cited text cannot state a client need, or None when it may."""
+    text = str(quote or "")
+    if _LEGAL.search(text):
+        return "legal, tax or supplier terms"
+    if _ACHIEVED.search(text) and not _AHEAD.search(text):
+        return "a result already achieved"
+    return None
 
 
 # ── timing window ────────────────────────────────────────────────────────────
@@ -405,7 +439,9 @@ def build_need_matrix(
         # A condition on suppliers is a requirement, never a service need: it can never
         # count as a Direct match.
         same = next((r for r in requirements if names_standard(r.standard, n.statement)), None)
-        if same:
+        if why := not_a_need(n.quote):
+            dropped.append({"item": "need", "id": n.id, "reason": f"not_a_need: {why}"})
+        elif same:
             dropped.append(
                 {"item": "need", "id": n.id, "reason": "is_a_requirement", "requirement": same.id}
             )
@@ -420,18 +456,7 @@ def build_need_matrix(
     for n in needs:
         m = labelled.get(n.id)
         service = by_service.get(m.service_id) if m and m.service_id else None
-        rows.append(
-            n.model_dump()
-            | {
-                "match": {
-                    "label": m.label if m else "Unknown",
-                    "reason": m.reason if m else "Not matched by the Scorer.",
-                    "service_id": service.id if service else None,
-                    "service_quote_parts": service.quote_parts if service else [],
-                    "matched_by": "scorer" if m else "code",
-                }
-            }
-        )
+        rows.append(n.model_dump() | {"match": _match_row(m, service)})
     counts = {label.lower(): sum(r["match"]["label"] == label for r in rows) for label in LABELS}
 
     signals = []
@@ -468,6 +493,40 @@ def build_need_matrix(
         "dropped": dropped,
         "note": VERIFY_NOTE,
     }
+
+
+def _match_row(m: NeedMatch | None, service: Service | dict | None) -> dict:
+    if isinstance(service, Service):
+        service = service.model_dump()
+    return {
+        "label": m.label if m else "Unknown",
+        "reason": m.reason if m else "Not matched by the Scorer.",
+        "service_id": service["id"] if service else None,
+        "service_quote_parts": service.get("quote_parts") or [] if service else [],
+        "matched_by": "scorer" if m else "code",
+    }
+
+
+def label_needs(matrix: dict, need_ids: list[str], raw_matches: list) -> dict:
+    """The matrix with the Scorer's labels for `need_ids` only (needs the Researcher found,
+    decision 0014), checked as in `build_need_matrix`. Other needs are left as they are; a
+    need without a valid label stays Unknown, marked as filled in by code. A copy."""
+    m = copy.deepcopy(matrix or {})
+    asked = {n["id"]: n for n in m.get("needs") or [] if n.get("id") in set(need_ids)}
+    services = {s.get("id"): s for s in m.get("services") or []}
+    dropped = m.setdefault("dropped", [])
+    labelled = _matches(raw_matches, asked, services, dropped)
+    for nid, row in asked.items():
+        found = labelled.get(nid)
+        service = services.get(found.service_id) if found and found.service_id else None
+        row["match"] = _match_row(found, service)
+    m["counts"] = {
+        label.lower(): sum(
+            (n.get("match") or {}).get("label") == label for n in m.get("needs") or []
+        )
+        for label in LABELS
+    }
+    return m
 
 
 def evidence_summary(m: dict) -> dict:

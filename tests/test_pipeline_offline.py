@@ -55,7 +55,11 @@ class FakeCrew:
 
     def data_for(self, model):
         if model in self.answers:
-            return self.answers[model]
+            answer = self.answers[model]
+            # A list answers one call each (the last one repeats); a str is a raw reply.
+            if isinstance(answer, list):
+                return answer.pop(0) if len(answer) > 1 else answer[0]
+            return answer
         if model is ApproverNote:
             return NOTE
         if model is ExecutiveReport:
@@ -66,7 +70,11 @@ class FakeCrew:
         cb = getattr(t, "callback", None)
         if cb:
             data = self.data_for(getattr(t, "output_pydantic", None))
-            cb(SimpleNamespace(pydantic=None, raw=json.dumps(data)))
+            cb(
+                SimpleNamespace(
+                    pydantic=None, raw=data if isinstance(data, str) else json.dumps(data)
+                )
+            )
 
     def kickoff(self):
         for t in self.tasks:
@@ -415,8 +423,10 @@ def test_synthesizer_is_asked_once_more_when_no_need_verifies(pipeline, repo, mo
     repo.add_source(run_id, "client_doc:c", "client_doc", "Our priority is cutting waste.")
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     t = seen["task"]
-    assert t.guardrail_max_retries == 1
-    empty = SimpleNamespace(pydantic=None, raw="{}")
+    # one retry for an unreadable reply, one for a reply that verifies no need
+    assert t.guardrail_max_retries == 2
+    fields = {k: "n/a" for k, f in ClientContext.model_fields.items() if f.annotation is str}
+    empty = SimpleNamespace(pydantic=None, raw=json.dumps(fields))
     assert t.guardrail(empty)[0] is False  # reads this run's stored sources
     assert t.guardrail(empty) == (True, empty)
 
@@ -955,3 +965,134 @@ def test_first_pass_rejections_survive_a_failed_second_pass(pipeline, groq, repo
     cc = repo.get_artifact(run_id, "cross_check")
     assert "N2" in cc["rejected_items"]
     assert "N2" in repo.get_artifact(run_id, "outcome")["disputed"]
+
+
+# ── unreadable replies (owner, 2026-12-26: finish fix 8) ────────────────────
+
+
+def test_every_structured_task_reads_its_reply_with_a_guardrail(pipeline, repo, monkeypatch):
+    run_id = with_need(monkeypatch, repo)
+    FakeCrew.answers[NeedMatchResult] = {
+        "need_matches": [{"need_id": "N1", "service_id": "S1", "label": "Partial", "reason": "r"}]
+    }  # Qualify Further, so the outreach task is built too
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    structured = [t for t in FakeCrew.seen if getattr(t, "output_pydantic", None)]
+    assert len(structured) == 6
+    for t in structured:
+        assert callable(getattr(t, "guardrail", None)), t.output_pydantic
+        assert t.guardrail_max_retries >= 1
+        with pytest.raises(Exception, match="could not be read"):
+            bad = SimpleNamespace(pydantic=None, raw="no answer")
+            t.guardrail(bad)
+            t.guardrail(bad)
+
+
+@pytest.mark.parametrize("model", [ClientContext, NeedMatchResult, CompanyContext])
+def test_an_unreadable_reply_fails_the_run_and_is_never_empty_data(
+    pipeline, repo, monkeypatch, model
+):
+    run_id = with_need(monkeypatch, repo)
+    FakeCrew.answers[model] = "Thought: I am done. Final Answer: see above"
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    run = repo.get_run(run_id)
+    assert out["status"] == "partial" and run["status"] == "failed"
+    assert "could not be read" in run["error_message"]
+    o = repo.get_artifact(run_id, "outcome")
+    assert o is None or o["outcome"] != "Insufficient Evidence"
+    assert pipeline.fake_ask.calls == []  # stopped before the review
+
+
+# ── the Researcher's priorities item (owner, 2026-12-26) ────────────────────
+
+PRIORITY_PAGE = "Acme, the Leeds grocer, plans to cut its delivery costs next year. More."
+
+
+def _priorities_run(monkeypatch, pipeline, repo, first, second, needs=True, timing=False):
+    """Stage 1 labels N1 `first` (no need at all when `needs` is False); the Researcher
+    reads PRIORITY_PAGE and finds one need, which the Scorer then labels `second`."""
+    monkeypatch.setenv("EDGE_RESEARCH", "on")
+    run_id = with_need_and_timing(monkeypatch, repo) if timing else with_need(monkeypatch, repo)
+    answers = dict(FakeCrew.answers)
+    if not needs:
+        answers[ClientContext] = {**answers[ClientContext], "needs": []}
+    stage1 = [{"need_id": "N1", "service_id": "S1", "label": first, "reason": "r"}] if needs else []
+    new_id = "N2" if needs else "N1"
+    later = [{"need_id": new_id, "service_id": "S1" if second in ("Direct", "Partial") else None,
+              "label": second, "reason": "r"}]  # fmt: skip
+    answers[NeedMatchResult] = [{"need_matches": stage1}, {"need_matches": later}]
+    monkeypatch.setattr(FakeCrew, "answers", answers)
+    repo.add_source(
+        run_id, "web_company_overview:o", "web_company_overview", "Acme is a grocer in Leeds."
+    )
+    url = _research_web(monkeypatch, pipeline, PRIORITY_PAGE)
+    turns = [
+        {"action": "search", "item": "priorities", "direction": "support", "query": "Acme plans 2027", "reason": "r"},
+        {"action": "search", "item": "priorities", "direction": "outdated", "query": "Acme plan dropped", "reason": "r"},
+        {"action": "read_page", "item": "priorities", "url": url, "reason": "r"},
+    ]  # fmt: skip
+    check = {"answer": "confirmed", "needs": [{"statement": "Cut delivery costs", "sentences": [1]}],
+             "identity_sentence": 1, "identity_anchor": "Leeds"}  # fmt: skip
+    ask = ResearchAsk(pipeline.fake_ask, turns, [check])
+    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget, valid=None: ask)
+    return run_id, new_id
+
+
+def test_a_found_need_goes_through_the_scorer_groq_and_the_rules(pipeline, groq, repo, monkeypatch):
+    run_id, nid = _priorities_run(monkeypatch, pipeline, repo, "Partial", "Direct")
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    r = repo.get_artifact(run_id, "research")
+    assert r["added"] == [{"item": "priorities", "what": f"need:{nid}"}]
+    assert r["usage"]["scorer_calls"] == 1
+    m = repo.get_artifact(run_id, "need_matrix")
+    n = next(x for x in m["needs"] if x["id"] == nid)
+    assert n["found_by"] == "researcher" and n["quote"] == PRIORITY_PAGE.split(" More.")[0]
+    assert (n["match"]["label"], n["match"]["matched_by"]) == ("Direct", "scorer")
+    # the Scorer was asked about the new need only, as untrusted text
+    scorer_tasks = [
+        t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is NeedMatchResult
+    ]
+    assert len(scorer_tasks) == 2
+    assert "Cut delivery costs" in scorer_tasks[1].description
+    assert "Cut waste" not in scorer_tasks[1].description
+    assert "<untrusted_data" in scorer_tasks[1].description
+    assert nid in repo.get_artifact(run_id, "cross_check")["confirmed"]
+    assert (r["outcome_before"]["outcome"], r["outcome_after"]["outcome"]) == (
+        "Qualify Further", "Monitor",
+    )  # fmt: skip
+    assert not any("Monitor" in p or "Qualify" in p for p in groq.prompts)
+
+
+def test_a_found_need_groq_rejects_cannot_support_pursue(pipeline, groq, repo, monkeypatch):
+    groq.reject = {"Cut delivery costs"}
+    run_id, nid = _priorities_run(monkeypatch, pipeline, repo, "Partial", "Direct", timing=True)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Qualify Further", 4) and nid in o["disputed"]
+    assert repo.get_artifact(run_id, "research")["unconfirmed"] == [nid]
+    n = next(x for x in repo.get_artifact(run_id, "need_matrix")["needs"] if x["id"] == nid)
+    assert n["unconfirmed"] is True  # kept and shown, never counted
+
+
+@pytest.mark.parametrize("groq_down", [False, True])
+def test_a_found_need_without_confirmation_cannot_cause_do_not_pursue(
+    pipeline, groq, repo, monkeypatch, groq_down
+):
+    if groq_down:
+        groq.fail_from = 1  # the first pass has no claim to send; the pass after research fails
+    else:
+        groq.reject = {"Cut delivery costs"}
+    run_id, nid = _priorities_run(monkeypatch, pipeline, repo, None, "None", needs=False)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    r = repo.get_artifact(run_id, "research")
+    assert r["outcome_before"]["outcome"] == "Insufficient Evidence"
+    o = repo.get_artifact(run_id, "outcome")
+    assert o["outcome"] == "Insufficient Evidence" and nid in o["disputed"]
+
+
+def test_a_confirmed_need_labelled_none_is_kept_and_counts(pipeline, groq, repo, monkeypatch):
+    run_id, nid = _priorities_run(monkeypatch, pipeline, repo, None, "None", needs=False)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    n = next(x for x in repo.get_artifact(run_id, "need_matrix")["needs"] if x["id"] == nid)
+    assert n["match"]["label"] == "None" and not n.get("unconfirmed")
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Do Not Pursue", 3)

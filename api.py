@@ -647,7 +647,9 @@ def healthz():
 
 @app.route("/api/version", methods=["GET"])
 def version():
-    return jsonify({"version": edge.__version__, "git_sha": os.getenv("EDGE_GIT_SHA") or None})
+    # EDGE_GIT_SHA when set; otherwise the commit Render sets on every deploy.
+    sha = os.getenv("EDGE_GIT_SHA") or os.getenv("RENDER_GIT_COMMIT") or None
+    return jsonify({"version": edge.__version__, "git_sha": sha})
 
 
 @app.route("/api/health", methods=["GET"])

@@ -152,6 +152,7 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
 ### Phase E4 — The Researcher (on `phase-f-ui`; owner, 2026-12-26; decision 0014)
 - [x] **Loop and tests with fakes** (2026-12-26). `edge/research.py`: a LangGraph subgraph (plan, decide, act, check, finalise) after the cross-check. Same Gemini key and budget. At most 2 items, 4 searches, 2 page reads, 10 Gemini calls and 3 minutes per run; it stops after 2 empty steps. Supporting and opposing searches per web item, neutral questions, only URLs a search returned, page text only, company and date checks by code, no client document text in prompts or queries, no CRM tool. Findings merged, cross-check and rules re-run; `research` artifact in `GET /api/runs/<id>`. `EDGE_RESEARCH` on/off; skips below 300 Serper credits; a failed loop leaves the decision as it was.
 - [x] **Independent review fixes** (2026-12-26; tests with fakes): second cross-check on the post-research outcome, unconfirmed findings disputed, rejections kept across passes, date formats and strict dating, whole-name company check, refused actions and `not_tried`, event-specific refutation, one shared per-minute limiter with 75 s of 429 backoff, malformed replies never cached, README and CLAUDE.md claims corrected. B18 settled with one real page read.
+- [x] **After live run 51beccdd** (2026-12-26; tests with fakes): the Researcher's `priorities` web item (at most 2 needs from fetched pages, labelled by the Scorer, judged by the cross-check, left out of the rules unless confirmed); the Synthesizer keeps only current priorities, plans or problems, and code drops results already achieved and legal, tax or supplier wording; unreadable agent replies are never cached, asked once more, then stop the run; `/api/version` reads Render's `RENDER_GIT_COMMIT`.
 - [ ] **Before the demo** (owner, 2026-12-26): cached searches expire after 24 hours; embedding calls are capped.
 - [ ] **One live run:** report the real Gemini calls, Serper credits (including the scrape endpoint's real cost, BLOCKERS B18) and peak memory. Then stop and show the owner.
 - [ ] **UI timeline** of the plan and steps (in Phase F's Run and Review screens).
@@ -182,7 +183,7 @@ The core of decision 0012. Each step: failing test first, one commit, calls and 
   - Groq key in Render.
 - [ ] **Claude:**
   - `frontend/vercel.json`.
-  - `render.yaml` maps Render's commit variable to `git_sha`.
+  - ~~`render.yaml` maps Render's commit variable to `git_sha`~~: done in code instead; `/api/version` reads `RENDER_GIT_COMMIT` (2026-12-26).
   - `EDGE_TRUSTED_PROXIES` set for Vercel → Render, confirmed with `proxy-check`.
   - The runbook (deploy, roll back, rotate keys, tear down).
 - [ ] **Smoke on the live URLs:**

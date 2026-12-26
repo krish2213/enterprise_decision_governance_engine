@@ -28,7 +28,15 @@ from urllib.parse import urlparse
 
 from edge.dates import dates_in, news_date, normal_date
 from edge.evidence import QUOTE_JOIN, cited_quote
-from edge.needs import SELF_DECLARED, _months_before, _parse, names_standard, within_window
+from edge.needs import (
+    LABELS,
+    SELF_DECLARED,
+    _months_before,
+    _parse,
+    names_standard,
+    not_a_need,
+    within_window,
+)
 from edge.outcome import headcount
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
 
@@ -38,6 +46,19 @@ WEB, SELLER = "web", "seller_docs"
 CONFIRMED, REFUTED, NOT_FOUND, NOT_TRIED = "confirmed", "refuted", "not_found", "not_tried"
 DIRECTIONS = ("support", "oppose")
 ACTIONS = ("search", "read_page", "read_docs", "finish")
+# The priorities item (owner, 2026-12-26): the company's own stated priorities, plans or
+# problems, read from fetched pages. Its second search looks for a plan that is finished,
+# cancelled or out of date instead of "oppose". At most this many needs are added.
+PRIORITIES = "priorities"
+PRIORITY_DIRECTIONS = ("support", "outdated")
+MAX_NEW_NEEDS = 2
+
+
+def directions(item: dict) -> tuple[str, str]:
+    """The two searches a web item needs before its finding counts."""
+    return PRIORITY_DIRECTIONS if item.get("kind") == PRIORITIES else DIRECTIONS
+
+
 # Source kinds of the run's public web context, used for the company check's anchors.
 PUBLIC_KINDS = (
     "web_company_overview",
@@ -260,6 +281,21 @@ def eligible_items(outcome: dict, matrix: dict, org: str, today: date | None = N
                     f"need: {n.get('statement')}?",
                     about=n.get("statement") or "",
                 )
+    # The company's own priorities, when no need has an undisputed Direct match on a stated
+    # priority, or no need is verified (owner, 2026-12-26). Not when a deal-breaker is
+    # proven: rule 1 decides whatever the needs are.
+    if o.get("rule") != 1 and not any(
+        n.get("id") not in disputed
+        and n.get("kind") == "stated_priority"
+        and (n.get("match") or {}).get("label") == "Direct"
+        for n in m.get("needs") or []
+    ):
+        add(
+            PRIORITIES,
+            PRIORITIES,
+            WEB,
+            f"What current business priorities, plans or problems has {org} publicly stated?",
+        )
     # Items the outcome currently rests on, so a refutation can remove them (owner,
     # 2026-12-26): the timing signals a Pursue counts, and a proven distress or regulation
     # finding behind rule 1. Only those quoted from public sources: a client's own document
@@ -301,11 +337,12 @@ _WEB_QUESTIONS = {
 
 # ── prompts ──────────────────────────────────────────────────────────────────
 
-AGENT_SYSTEM = (
-    "You are the Researcher in a B2B lead-qualification system. You investigate open "
-    "questions about one prospect company, choosing one tool action at a time. You do not "
-    "decide anything about the lead: a separate checker reads what you find, and code "
-    "decides.\n"
+# The system prompt is built from these parts, so a rule appears only when an item needs
+# it: with the priorities item alone, no prompt names a seller (owner, 2026-12-26).
+AGENT_INTRO = (
+    "You are the Researcher. You investigate open questions about one company, choosing one "
+    "tool action at a time. You decide nothing: a separate checker reads what you find, and "
+    "code decides.\n"
     "Rules:\n"
     "- Work on at most {items} items; choose which ones and in what order.\n"
     "- Web items: every query must contain the company's name exactly as given. For each "
@@ -313,8 +350,18 @@ AGENT_SYSTEM = (
     "one 'oppose' search (looking for evidence that it is no, or for the opposite), then "
     "read the one page most likely to answer the question. Prefer the company's own site, "
     "regulators, filings and established news outlets.\n"
-    "- Seller-document items: use read_docs with a short query; never search the web for "
-    "them.\n"
+)
+PRIORITIES_RULE = (
+    "- The priorities item: its second search is 'outdated' instead of 'oppose', looking "
+    "for evidence that a stated priority or plan is finished, cancelled or out of date. "
+    "Read the page most likely to state the company's own current priorities, plans or "
+    "problems, such as its annual report, investor or press pages, or an interview with its "
+    "executives.\n"
+)
+SELLER_RULE = (
+    "- Seller-document items: use read_docs with a short query; never search the web for them.\n"
+)
+AGENT_RULES_END = (
     "- Only read a URL that one of your searches returned. Never repeat a query.\n"
     "- Finish when each item you chose has been read, or nothing useful is left.\n"
     + UNTRUSTED_NOTICE
@@ -328,7 +375,7 @@ PLAN_FORMAT = (
 
 TURN_FORMAT = (
     "Reply with JSON for exactly one action:\n"
-    '{"action": "search", "item": "<id>", "direction": "support"|"oppose", '
+    '{"action": "search", "item": "<id>", "direction": "support"|"oppose"|"outdated", '
     '"kind": "search"|"news", "query": "<query>", "reason": "<one line>"}\n'
     '{"action": "read_page", "item": "<id>", "url": "<a URL from the results>", '
     '"reason": "<one line>"}\n'
@@ -378,6 +425,17 @@ _CHECK_RULES = {
         "Direct if it covers everything the need names, including any stated figure; "
         "Partial if it covers part. value: the service in one line. Otherwise not_found."
     ),
+    PRIORITIES: (
+        "List at most 2 current business priorities, plans or problems that {org} itself "
+        "states in the cited sentences: something it wants to gain, fix, change or obtain. "
+        "Not one of these: a result already achieved, a description of what {org} is or "
+        "does, legal or tax wording, standard supplier or contract terms, or anything the "
+        "text says is finished, cancelled or out of date. An announced expansion, opening or "
+        "project counts only if the cited sentence states the priority, plan or problem "
+        "itself; never infer one. confirmed: at least one found, each in needs with a "
+        "statement in plain words and the sentence numbers that state it. Otherwise "
+        "not_found."
+    ),
 }
 
 _SAME_EVENT_RULE = (
@@ -391,6 +449,12 @@ CHECK_FORMAT = (
     '"sentences": [n], "value": "<one line>", "event_date": null, "credential": null, '
     '"label": null, "identity_sentence": null, "identity_anchor": null}. Cite 1 to 3 '
     "sentences."
+)
+
+PRIORITIES_FORMAT = (
+    'Reply with JSON: {"answer": "confirmed"|"not_found", "source_id": "<id>", '
+    '"needs": [{"statement": "<one line>", "sentences": [n]}], "identity_sentence": null, '
+    '"identity_anchor": null}. Cite 1 to 3 sentences per need.'
 )
 
 _IDENTITY_RULE = (
@@ -475,7 +539,7 @@ class Researcher:
         self._started = self._monotonic()
         state: ResearchState = {
             "items": [
-                {**i, "searches": {"support": 0, "oppose": 0}, "tried": False, "finding": None}
+                {**i, "searches": dict.fromkeys(directions(i), 0), "tried": False, "finding": None}
                 for i in items
             ],
             "plan": [],
@@ -562,8 +626,15 @@ class Researcher:
             )
         return out
 
-    def _system(self) -> str:
-        return AGENT_SYSTEM.replace("{items}", str(self.caps.items))
+    def _system(self, s: ResearchState) -> str:
+        kinds = {i["kind"] for i in s.get("items", [])}
+        channels = {i["channel"] for i in s.get("items", [])}
+        return (
+            AGENT_INTRO.replace("{items}", str(self.caps.items))
+            + (PRIORITIES_RULE if PRIORITIES in kinds else "")
+            + (SELLER_RULE if SELLER in channels else "")
+            + AGENT_RULES_END
+        )
 
     # nodes
     def _plan(self, s: ResearchState) -> dict:
@@ -573,7 +644,7 @@ class Researcher:
             + f"\nBudget: {json.dumps(self._budget(s))}\n"
             + PLAN_FORMAT
         )
-        reply = extract_json(self.ask(NODE, self._system(), user)) or {}
+        reply = extract_json(self.ask(NODE, self._system(s), user)) or {}
         ids = {i["id"] for i in s["items"]}
         plan = []
         for p in reply.get("plan") or [] if isinstance(reply, dict) else []:
@@ -602,7 +673,7 @@ class Researcher:
             + "\n"
             + TURN_FORMAT
         )
-        reply = extract_json(self.ask(NODE, self._system(), user))
+        reply = extract_json(self.ask(NODE, self._system(s), user))
         return {"turns": s.get("turns", 0) + 1, "action": reply if isinstance(reply, dict) else {}}
 
     def _act(self, s: ResearchState) -> dict:
@@ -674,8 +745,8 @@ class Researcher:
             )
             if s.get("searches", 0) >= c.searches:
                 return f"search limit ({c.searches}) reached"
-            if a.get("direction") not in DIRECTIONS:
-                return "direction must be support or oppose"
+            if a.get("direction") not in directions(item):
+                return f"direction must be {' or '.join(directions(item))}"
             if not query or len(query) > MAX_QUERY_CHARS:
                 return "empty or over-long query"
             if _norm(self.org) not in _norm(query):
@@ -818,7 +889,8 @@ class Researcher:
             rule += _IDENTITY_RULE.replace("{org}", self.org)
         if item.get("counted") and item["kind"] == "timing":
             rule += _SAME_EVENT_RULE.replace("{about}", item.get("about") or "")
-        user = f"Question: {item['question']}\n{rule}\n{CHECK_FORMAT}\n\nSources:\n" + "\n\n".join(
+        fmt = PRIORITIES_FORMAT if item["kind"] == PRIORITIES else CHECK_FORMAT
+        user = f"Question: {item['question']}\n{rule}\n{fmt}\n\nSources:\n" + "\n\n".join(
             src["content"] for src in pending["sources"]
         )
         reply = extract_json(self.ask(CHECK_NODE, CHECK_SYSTEM, user))
@@ -856,6 +928,8 @@ class Researcher:
         if sid not in allowed:
             return {"answer": NOT_FOUND, "reason": "cited a source that was not read"}
         text = self.sources().get(sid, "")
+        if item["kind"] == PRIORITIES:
+            return self._verify_priorities(item, reply, pending, sid, text)
         nums = [n for n in reply.get("sentences") or [] if isinstance(n, int)]
         parts, why = cited_quote(text, nums)
         if parts is None:
@@ -888,6 +962,65 @@ class Researcher:
                 return {"answer": NOT_FOUND, "reason": f"company check failed: {how}"}
             base["company_check"] = how
         return getattr(self, f"_verify_{item['kind']}")(item, reply, base, pending)
+
+    def _verify_priorities(self, item, reply, pending, sid: str, text: str) -> dict:
+        """Up to MAX_NEW_NEEDS needs, each with an exact quote from the fetched page that
+        is not a result already achieved or legal, tax or supplier wording; then the
+        company check. Refuted means nothing here: there is no claim to refute."""
+        if reply.get("answer") != CONFIRMED:
+            return {"answer": NOT_FOUND, "reason": "the checker found no stated priority"}
+        if sid.split(":", 1)[0] != "research_page":
+            return {"answer": NOT_FOUND, "reason": "priorities count only from a fetched page"}
+        needs, why = [], []
+        raws = reply.get("needs") if isinstance(reply.get("needs"), list) else []
+        for raw in raws[:5]:
+            if len(needs) >= MAX_NEW_NEEDS:
+                break
+            raw = raw if isinstance(raw, dict) else {}
+            statement = str(raw.get("statement") or "").strip()[:300]
+            nums = [n for n in raw.get("sentences") or [] if isinstance(n, int)]
+            parts, bad = cited_quote(text, nums)
+            if not statement or parts is None:
+                why.append(f"quote check failed ({bad or 'no statement'})")
+                continue
+            quote = QUOTE_JOIN.join(parts)
+            if no := not_a_need(quote):
+                why.append(f"not a need: {no}")
+                continue
+            needs.append(
+                {
+                    "statement": statement,
+                    "sentences": sorted(set(nums)),
+                    "quote": quote,
+                    "quote_parts": parts,
+                }
+            )
+        if not needs:
+            return {"answer": NOT_FOUND, "reason": "; ".join(why) or "no need listed"}
+        ident = reply.get("identity_sentence")
+        ident_parts, _ = cited_quote(text, [ident]) if isinstance(ident, int) else (None, None)
+        ok, how = company_check(
+            self.org,
+            pending.get("url") or "",
+            " ".join(ident_parts or []) or needs[0]["quote"],
+            str(reply.get("identity_anchor") or ""),
+            self.public_texts,
+        )
+        if not ok:
+            return {"answer": NOT_FOUND, "reason": f"company check failed: {how}"}
+        return {
+            "answer": CONFIRMED,
+            "item": item["id"],
+            "kind": PRIORITIES,
+            "source_id": sid,
+            "sentences": sorted({n for x in needs for n in x["sentences"]}),
+            "quote": needs[0]["quote"],
+            "quote_parts": [p for x in needs for p in x["quote_parts"]],
+            "value": "; ".join(x["statement"] for x in needs),
+            "needs": needs,
+            "url": pending.get("url"),
+            "company_check": how,
+        }
 
     def _dated(self, reply, base, pending) -> tuple[dict | None, str]:
         """(the finding's date, or None with why it is undated). The checker's event date
@@ -979,8 +1112,8 @@ class Researcher:
                 i["status"], i["note"] = NOT_TRIED, None
             elif f is None:
                 i["status"], i["note"] = NOT_FOUND, "nothing verified"
-            elif i["channel"] == WEB and not all(i["searches"][d] for d in DIRECTIONS):
-                missing = [d for d in DIRECTIONS if not i["searches"][d]]
+            elif i["channel"] == WEB and not all(i["searches"][d] for d in directions(i)):
+                missing = [d for d in directions(i) if not i["searches"][d]]
                 i["status"] = NOT_FOUND
                 i["note"] = f"no {' or '.join(missing)} search ran, so the finding does not count"
                 i["held_back"], i["finding"] = f, None
@@ -1098,7 +1231,51 @@ def apply_findings(
                 for lbl in ("Direct", "Partial", "None", "Unknown")
             }
             added.append({"item": it["id"], "what": f"service:{sid}"})
+        elif kind == PRIORITIES and it["status"] == CONFIRMED:
+            added += _add_needs(m, [f, *(it.get("extra_findings") or [])], it["id"])
     return m, added
+
+
+def _add_needs(m: dict, findings: list[dict], item_id: str) -> list[dict]:
+    """Adds at most MAX_NEW_NEEDS needs from the findings, unlabelled: code sends them to
+    the Scorer, then the cross-check and the rules. The Researcher never labels them."""
+    needs = m.setdefault("needs", [])
+    quotes = {n.get("quote") for n in needs}
+    added = []
+    for f in findings:
+        for n in f.get("needs") or []:
+            if len(added) >= MAX_NEW_NEEDS or n["quote"] in quotes:
+                continue
+            nid = _next_id("N", needs)
+            needs.append(
+                {
+                    "source_id": f["source_id"],
+                    "sentences": n["sentences"],
+                    "quote": n["quote"],
+                    "quote_parts": n["quote_parts"],
+                    "found_by": NODE,
+                    "id": nid,
+                    "statement": n["statement"],
+                    "kind": "stated_priority",
+                    "url": f.get("url"),
+                    "match": {
+                        "label": "Unknown",
+                        "reason": "Not yet labelled by the Scorer.",
+                        "service_id": None,
+                        "service_quote_parts": [],
+                        "matched_by": "code",
+                    },
+                }
+            )
+            quotes.add(n["quote"])
+            added.append({"item": item_id, "what": f"need:{nid}"})
+    if added:
+        m["counts"] = {
+            lbl.lower(): sum((n.get("match") or {}).get("label") == lbl for n in needs)
+            for lbl in LABELS
+        }
+        m["stated_priorities"] = sum(n.get("kind") == "stated_priority" for n in needs)
+    return added
 
 
 _FACT_ITEM = {
@@ -1116,6 +1293,8 @@ def added_items(added: list[dict]) -> set[str]:
         what = str(a.get("what") or "")
         if what.startswith("timing:"):
             out.add(what)
+        elif what.startswith("need:"):
+            out.add(what[5:])
         elif what in _FACT_ITEM:
             out.add(_FACT_ITEM[what])
         elif a.get("item"):
@@ -1152,6 +1331,8 @@ def refutations(items: list[dict]) -> list[dict]:
 # Gemini calls the run still needs after research: the approver note, the report and the
 # outreach draft, with one retry.
 RESERVE_AFTER = 4
+# The Scorer's call that labels the needs the Researcher found (owner, 2026-12-26).
+SCORER_CALLS = 1
 
 
 def _public_item(i: dict) -> dict:
@@ -1163,7 +1344,7 @@ def _public_item(i: dict) -> dict:
             k: f.get(k)
             for k in (
                 "answer", "value", "source_id", "sentences", "quote", "quote_parts", "url",
-                "date", "date_source", "label", "credential", "company_check",
+                "date", "date_source", "label", "credential", "company_check", "needs",
             )
             if f.get(k) is not None
         }  # fmt: skip
@@ -1226,11 +1407,12 @@ def research_step(
                 f"{RESEARCH_MIN_CREDITS} or more).",
             }, None
         room = budget.remaining() - budget.config.safety_margin
-        if room < caps.llm_calls + RESERVE_AFTER:
+        if room < caps.llm_calls + SCORER_CALLS + RESERVE_AFTER:
             return base | {
                 "status": "skipped",
                 "reason": f"Today's Gemini budget has {max(room, 0)} calls left; the Researcher "
-                f"needs up to {caps.llm_calls} plus {RESERVE_AFTER} for the rest of the run.",
+                f"needs up to {caps.llm_calls}, plus {SCORER_CALLS} for the Scorer and "
+                f"{RESERVE_AFTER} for the rest of the run.",
             }, None
         if not isinstance(tools, Tools):
             tools = tools()  # built here, so a failing client is a failed step, not a failed run

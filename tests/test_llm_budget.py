@@ -423,3 +423,69 @@ def test_wrap_llm_does_not_cache_a_reply_its_response_model_rejects(repo):
     )
     assert llm.call([{"role": "user", "content": "q"}], response_model=Out) == "no json here"
     assert llm.call([{"role": "user", "content": "q"}], response_model=Out) == '{"x": 1}'
+
+
+# ── unreadable CrewAI replies (owner, 2026-12-26: finish fix 8) ──────────────
+
+
+def test_wrap_llm_does_not_cache_a_reply_its_agent_cannot_parse(repo):
+    """CrewAI may call without a response_model; the agent's own output model is the check."""
+    from types import SimpleNamespace
+
+    from pydantic import BaseModel
+
+    class Out(BaseModel):
+        x: int
+
+    b, _ = make(repo, cfg=BudgetConfig(daily_limit=100))
+    replies = iter(["Thought: done. Final Answer: not json", 'Final Answer: {"x": 1}', "unused"])
+    llm = wrap_llm(
+        SimpleNamespace(model="m", call=lambda messages, **kw: next(replies)),
+        b,
+        lambda a: "scorer",
+        models={"scorer": Out},
+    )
+    q = [{"role": "user", "content": "q"}]
+    assert llm.call(q) == "Thought: done. Final Answer: not json"  # returned, not cached
+    assert llm.call(q) == 'Final Answer: {"x": 1}'  # asked again, then cached
+    assert llm.call(q) == 'Final Answer: {"x": 1}'  # from the cache
+
+
+def test_readable_guardrail_retries_once_then_stops_the_run():
+    from types import SimpleNamespace
+
+    from pydantic import BaseModel
+
+    from edge.llm_budget import UnreadableReply, readable_guardrail
+
+    class Out(BaseModel):
+        x: int
+
+    check = readable_guardrail(Out, "Lead Scoring Model")
+    bad = SimpleNamespace(pydantic=None, raw="I could not decide.")
+    ok, feedback = check(bad)
+    assert ok is False and "could not be read" in feedback and "JSON" in feedback
+    with pytest.raises(UnreadableReply) as e:
+        check(bad)
+    assert str(e.value) == (
+        "The Lead Scoring Model's reply could not be read, even after one retry without the "
+        "cache. The run was stopped."
+    )
+
+
+def test_readable_guardrail_passes_readable_output_on():
+    from types import SimpleNamespace
+
+    from pydantic import BaseModel
+
+    from edge.llm_budget import readable_guardrail
+
+    class Out(BaseModel):
+        x: int
+
+    good = SimpleNamespace(pydantic=None, raw='Here it is: {"x": 2}')
+    assert readable_guardrail(Out, "Agent")(good) == (True, good)
+    typed = SimpleNamespace(pydantic=Out(x=3), raw="")
+    assert readable_guardrail(Out, "Agent")(typed) == (True, typed)
+    then = readable_guardrail(Out, "Agent", then=lambda o: (False, "need retry"))
+    assert then(good) == (False, "need retry")

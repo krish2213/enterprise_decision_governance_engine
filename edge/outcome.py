@@ -228,8 +228,9 @@ def _decide(
     open_reqs = [r for r in requirements if r["gating"] == "open"]
 
     # A disputed need is still a verified need (rule 2), but its label is uncertain: it
-    # cannot count towards Pursue (rule 4) and cannot make every need None (rule 3).
-    needs = list(m.get("needs") or [])
+    # cannot count towards Pursue (rule 4) and cannot make every need None (rule 3). A need
+    # the Researcher found that the cross-check did not confirm is left out entirely.
+    needs = [n for n in m.get("needs") or [] if not n.get("unconfirmed")]
     undisputed = [n for n in needs if n.get("id") not in disputed]
     services = m.get("services") or []
     labels = [(n.get("match") or {}).get("label") for n in needs]

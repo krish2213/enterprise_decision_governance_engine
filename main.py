@@ -20,9 +20,23 @@ from config import (
 from edge.crosscheck import CHECKED, NOT_CHECKED, cross_check
 from edge.db import database_url
 from edge.groq import GroqAsk, VerdictCache
-from edge.llm_budget import LlmBudget, budgeted_ask, is_json_object, wrap_llm
+from edge.llm_budget import (
+    LlmBudget,
+    UnreadableReply,
+    budgeted_ask,
+    is_json_object,
+    json_object,
+    readable_guardrail,
+    wrap_llm,
+)
 from edge.mcp_tools import McpToolServer
-from edge.needs import build_need_matrix, counts_text, evidence_summary, make_need_retry
+from edge.needs import (
+    build_need_matrix,
+    counts_text,
+    evidence_summary,
+    label_needs,
+    make_need_retry,
+)
 from edge.outcome import PURSUE, QUALIFY, decide
 from edge.outreach import MAX_QUESTIONS, keep_questions, open_items
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
@@ -179,6 +193,17 @@ def _node_for(agent) -> str:
     return _ROLE_TO_ID.get(getattr(agent, "role", "") or "", "unknown")
 
 
+# Each structured agent's output model: a reply that does not hold it is never cached.
+_OUTPUT_MODELS = {
+    "company_analyst": CompanyContext,
+    "client_synthesizer": ClientContext,
+    "scorer": NeedMatchResult,
+    "auditor": ApproverNote,
+    "reporter": ExecutiveReport,
+    "outreach_strategist": OutreachReport,
+}
+
+
 def llm(budget: LlmBudget = None) -> LLM:
     """One provider, one key. Model name comes from GEMINI_MODEL (no hard-coded default).
     With a budget, every call is counted per node and run, cached, retried with
@@ -188,7 +213,9 @@ def llm(budget: LlmBudget = None) -> LLM:
     repeatable between live calls. Repeatability comes only from the response cache
     (same model, prompt and input) and from recomputing scores in Python."""
     instance = _gemini_llm()
-    return wrap_llm(instance, budget, _node_for) if budget is not None else instance
+    if budget is None:
+        return instance
+    return wrap_llm(instance, budget, _node_for, models=_OUTPUT_MODELS)
 
 
 def _gemini_llm() -> LLM:
@@ -345,19 +372,28 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
     sc = _step_fallback if not HOOKS_AVAILABLE else None
     _contexts: dict = {}
 
-    def _output_dict(output, stage: str) -> dict:
+    def _output_dict(output, stage: str, agent: str | None = None) -> dict:
+        """The task's output as a dict. An unreadable one is logged and recorded in
+        `_state["unreadable"]`, so the run stops after the stage instead of going on with
+        empty data (owner, 2026-12-26)."""
         if output is None:  # the task produced nothing; the caller fails the stage
             return {}
         try:
             if getattr(output, "pydantic", None):
                 return output.pydantic.model_dump(mode="json")
-            return json.loads(getattr(output, "raw", str(output)))
+            data = json_object(getattr(output, "raw", str(output)))
+            if data is None:
+                raise ValueError("the reply holds no JSON object")
+            return data
         except Exception as ex:
             log_error(stage, "pipeline", ex, _err_ctx)
+            _state.setdefault("unreadable", agent or stage)
             return {}
 
     def _on_company_done(output):
-        _contexts["company"] = _output_dict(output, "company_context_parse")
+        _contexts["company"] = _output_dict(
+            output, "company_context_parse", "Principal Company Analyst"
+        )
         # The scoring tool reads this stored copy; it never takes contexts from an agent.
         repo.save_artifact(run_id, "company_context", _contexts["company"])
         _emit(
@@ -382,7 +418,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         _log_stage("Client Context Synthesis — Started")
 
     def _on_client_synth_done(output):
-        _contexts["client"] = _output_dict(output, "client_context_parse")
+        _contexts["client"] = _output_dict(
+            output, "client_context_parse", "Client Context Synthesizer"
+        )
         repo.save_artifact(run_id, "client_context", _contexts["client"])
         _emit(
             "client_synthesizer",
@@ -495,13 +533,18 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
     def _on_match_done(output):
         nonlocal _current_stage
         _current_stage = "matching_done"
+        if _state.get("unreadable"):
+            return  # no outcome from unreadable context; the run stops after stage 1
         try:
             # Code verifies every cited need, service, fact, limit and timing signal and
             # the Scorer's labels, then decides the outcome; agents never set it.
             matrix = build_need_matrix(
                 _contexts.get("company", {}),
                 _contexts.get("client", {}),
-                (scored := _output_dict(output, "scorer_output_parse")).get("need_matches") or [],
+                (scored := _output_dict(output, "scorer_output_parse", "Lead Scoring Model")).get(
+                    "need_matches"
+                )
+                or [],
                 repo.list_sources(run_id),
                 requirement_checks=scored.get("requirement_checks") or [],
             )
@@ -887,6 +930,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 output_pydantic=CompanyContext,
                 agent=company_agent,
                 callback=_on_company_done,
+                guardrail=readable_guardrail(CompanyContext, "Principal Company Analyst"),
+                guardrail_max_retries=1,
             )
 
             task_client_collect = Task(
@@ -960,9 +1005,14 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agent=target_client_synthesizer,
                 context=[task_client_collect],
                 callback=_on_client_synth_done,
-                # Asked once more when client sources yield no verified need (decision 0012).
-                guardrail=make_need_retry(lambda: repo.list_sources(run_id), _on_need_retry),
-                guardrail_max_retries=1,
+                # Asked once more if the reply cannot be read, and once more when client
+                # sources yield no verified need (decision 0012).
+                guardrail=readable_guardrail(
+                    ClientContext,
+                    "Client Context Synthesizer",
+                    then=make_need_retry(lambda: repo.list_sources(run_id), _on_need_retry),
+                ),
+                guardrail_max_retries=2,
             )
 
             task_compatibility = Task(
@@ -985,6 +1035,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agent=compatibility_scorer,
                 context=[task_company, task_client_synthesize],
                 callback=_on_match_done,
+                guardrail=readable_guardrail(NeedMatchResult, "Lead Scoring Model"),
+                guardrail_max_retries=1,
             )
 
             _current_stage = "stage1_running"
@@ -1013,6 +1065,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             # Only stage 1 uses tools. A timed-out tool fails the run with its own message.
             if _state.get("tool_failure"):
                 raise StageCriticalError(f"{_state['tool_failure']} The run was stopped.")
+            if _state.get("unreadable"):
+                raise UnreadableReply(
+                    f"The {_state['unreadable']}'s reply could not be read. The run was stopped."
+                )
             _current_stage = "stage1_complete"
 
             if _state.get("outcome") is None:
@@ -1076,6 +1132,59 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             )
             _log_stage("Cross-check — Complete")
 
+            def _score_new_needs(matrix: dict, ids: list[str]) -> dict:
+                """The Scorer labels the needs the Researcher found, in one call, against
+                the principal's services; code checks the labels as in stage 1. The
+                Researcher never labels a need (owner, 2026-12-26)."""
+                listed = {
+                    "needs": [
+                        {"id": n["id"], "statement": n["statement"], "kind": n["kind"]}
+                        for n in matrix.get("needs") or []
+                        if n.get("id") in ids
+                    ],
+                    "services": [
+                        {"id": sv.get("id"), "statement": sv.get("statement")}
+                        for sv in matrix.get("services") or []
+                    ],
+                }
+                held: dict = {}
+                task_new_needs = Task(
+                    description=(
+                        "Label each client need below against the principal's services. The "
+                        "needs and services are given here instead of the ClientContext and "
+                        "CompanyContext; there are no requirements to check. Call no tool.\n\n"
+                        + wrap(json.dumps(listed, ensure_ascii=False), "new_needs")
+                        + "\n\n"
+                        + NEED_MATCH_RULES
+                        + "Output ONLY a JSON object with the keys 'need_matches' (one per need "
+                        "above) and 'requirement_checks' (an empty list). No backticks. No prose."
+                    ),
+                    expected_output=(
+                        "A JSON object matching NeedMatchResult: 'need_matches', one object per "
+                        "need with need_id, service_id, label and reason; 'requirement_checks' "
+                        "empty."
+                    ),
+                    output_pydantic=NeedMatchResult,
+                    agent=compatibility_scorer,
+                    callback=lambda out: held.__setitem__("out", out),
+                    guardrail=readable_guardrail(NeedMatchResult, "Lead Scoring Model"),
+                    guardrail_max_retries=1,
+                )
+                budget.check("scorer")
+                Crew(
+                    agents=[compatibility_scorer],
+                    tasks=[task_new_needs],
+                    process=Process.sequential,
+                    verbose=True,
+                ).kickoff()
+                scored = _output_dict(held.get("out"), "new_needs_parse", "Lead Scoring Model")
+                if _state.get("unreadable"):
+                    raise UnreadableReply(
+                        f"The {_state['unreadable']}'s reply could not be read. The run was "
+                        "stopped."
+                    )
+                return label_needs(matrix, ids, scored.get("need_matches") or [])
+
             # ── Research (the Researcher, decision 0014): a bounded loop over the open
             # items that could change the outcome. Verified findings are merged, then the
             # cross-check and the six rules run again. Never fails the run: skipped or
@@ -1108,6 +1217,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             if merged is not None or disputes:
                 if merged is not None:
                     matrix = merged
+                    # Needs found on fetched pages go to the Scorer first (owner, 2026-12-26).
+                    new_needs = [
+                        a["what"][5:]
+                        for a in result_research.get("added") or []
+                        if str(a.get("what") or "").startswith("need:")
+                    ]
+                    if new_needs:
+                        matrix = _score_new_needs(matrix, new_needs)
+                        result_research["usage"]["scorer_calls"] = 1
                     repo.save_artifact(run_id, "need_matrix", matrix)
                     _state["need_matrix"] = matrix
                     _state["evidence"] = evidence_summary(matrix)
@@ -1128,6 +1246,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 )
                 result_cc["disputed"] = sorted(set(result_cc["disputed"]) | unconfirmed)
                 result_research["unconfirmed"] = sorted(unconfirmed)
+                # A need the Researcher found counts only once confirmed: unconfirmed, it is
+                # kept and shown but left out of the rules, so it can neither support Pursue
+                # nor cause Do Not Pursue, nor lift Insufficient Evidence (owner, 2026-12-26).
+                flagged = False
+                for n in matrix.get("needs") or []:
+                    if n.get("found_by") == "researcher" and n.get("id") in unconfirmed:
+                        n["unconfirmed"] = flagged = True
+                if flagged:
+                    repo.save_artifact(run_id, "need_matrix", matrix)
                 repo.save_artifact(run_id, "cross_check", result_cc)
                 _state["check_status"] = result_cc["check_status"]
                 _state["check_reason"] = result_cc["reason"]
@@ -1202,6 +1329,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 output_pydantic=ApproverNote,
                 agent=auditor_agent,
                 callback=lambda out: stage2_out.__setitem__("note", out),
+                guardrail=readable_guardrail(ApproverNote, "Senior Compatibility Auditor"),
+                guardrail_max_retries=1,
             )
             task_report = Task(
                 description=(
@@ -1228,6 +1357,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agent=reporting_agent,
                 context=[task_company, task_client_synthesize],
                 callback=lambda out: stage2_out.__setitem__("report", out),
+                guardrail=readable_guardrail(ExecutiveReport, "Final Report Presenter"),
+                guardrail_max_retries=1,
             )
 
             budget.check("reporter")
@@ -1338,6 +1469,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     output_pydantic=OutreachReport,
                     agent=outreach_agent,
                     callback=_on_outreach_done,
+                    guardrail=readable_guardrail(OutreachReport, "Outreach Strategist"),
+                    guardrail_max_retries=1,
                 )
 
                 budget.check("outreach_strategist")

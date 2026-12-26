@@ -16,6 +16,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 PROVIDER = "gemini"
@@ -261,21 +262,60 @@ def is_json_object(text) -> bool:
 
 def _fits(response_model):
     """A check that a reply parses as the response model."""
+    return lambda reply: readable(SimpleNamespace(raw=reply), response_model)
 
-    def check(reply) -> bool:
-        data = json_object(reply)
-        if data is None:
-            return False
-        response_model.model_validate(data)
+
+class UnreadableReply(RuntimeError):
+    """An agent's reply could not be read as its output model, even after one retry."""
+
+
+def readable(output, model) -> bool:
+    """True when a CrewAI task output holds `model`: typed already, or a JSON object in
+    the raw reply that validates."""
+    if isinstance(getattr(output, "pydantic", None), model):
         return True
+    data = json_object(getattr(output, "raw", None) or "")
+    if data is None:
+        return False
+    try:
+        model.model_validate(data)
+    except Exception:
+        return False
+    return True
 
-    return check
+
+def readable_guardrail(model, label: str, then=None):
+    """A CrewAI guardrail: an unreadable reply is asked for once more (that call misses
+    the cache, since an unreadable reply is never cached); a second unreadable reply
+    raises UnreadableReply, which stops the run with a clear message, never empty data
+    (owner, 2026-12-26). A readable output goes on to `then`, another guardrail, if any.
+    Use with guardrail_max_retries of 1, plus what `then` needs."""
+    state = {"unreadable": 0}
+
+    # No return annotation: CrewAI checks it, and postponed annotations would fail that check.
+    def guardrail(output):
+        if readable(output, model):
+            return then(output) if then else (True, output)
+        state["unreadable"] += 1
+        if state["unreadable"] > 1:
+            raise UnreadableReply(
+                f"The {label}'s reply could not be read, even after one retry without the "
+                "cache. The run was stopped."
+            )
+        return False, (
+            "Your reply could not be read as the required JSON object. Reply again with "
+            "only that JSON object and no other text."
+        )
+
+    return guardrail
 
 
-def wrap_llm(llm, budget: LlmBudget, node_for):
+def wrap_llm(llm, budget: LlmBudget, node_for, models: dict | None = None):
     """Route an LLM instance's `call` through the budget. Calls that carry tools or
     functions are counted but never cached (a cached answer would skip tool side
-    effects, such as storing this run's sources)."""
+    effects, such as storing this run's sources). A reply that does not hold its
+    agent's output model (`models`: node -> model) or the call's `response_model` is
+    never cached, and such a cached reply is ignored."""
     original = llm.call
     model = str(getattr(llm, "model", "unknown"))
 
@@ -293,6 +333,7 @@ def wrap_llm(llm, budget: LlmBudget, node_for):
         prompt = json.dumps(messages, ensure_ascii=False, default=str)
         schema = getattr(response_model, "__name__", "") if response_model else ""
         cacheable = not tools and not available_functions
+        expected = response_model or (models or {}).get(node)
         return budget.call(
             node,
             model,
@@ -309,7 +350,7 @@ def wrap_llm(llm, budget: LlmBudget, node_for):
                 **kw,
             ),
             cacheable=cacheable,
-            valid=_fits(response_model) if hasattr(response_model, "model_validate") else None,
+            valid=_fits(expected) if hasattr(expected, "model_validate") else None,
         )
 
     llm.call = call

@@ -82,6 +82,24 @@
   - Retries wait 5, 10, 20 and 40 s, 75 s in all, which outlasts a per-minute 429.
 - **Malformed replies are never cached:** the review's and the Researcher's replies must be a JSON object, and an agent's reply must fit its response model. A malformed reply already in the cache is ignored.
 
+**Changes after live run 51beccdd (Jollibee, 2026-12-26, owner-approved):** the Researcher skipped itself: the only open item was N1, a disputed need, which is not eligible. Both client needs were wrong: N1 was a result Jollibee had already achieved, and N2 was withholding-tax wording from standard supplier terms.
+- **A new web item, `priorities`.**
+  - **When it is eligible:** no need has an undisputed Direct match on a stated priority, or no need is verified. It is not eligible when a deal-breaker is proven, because rule 1 decides the outcome whatever the needs are.
+  - **Its question:** "What current business priorities, plans or problems has {company} publicly stated?"
+  - **Neutral prompts:** no prompt names the seller, its services or the outcome. The rule about seller documents appears only when a seller-document item is also open.
+  - **Its second search:** `outdated`, which looks for evidence that a priority is finished, cancelled or out of date, in place of `oppose`. A finding counts only after both searches.
+- **What a priorities finding adds.**
+  - **At most 2 needs,** only from fetched pages (`research_page` sources).
+  - **Each need is checked by code:** it must have an exact quote, and that quote must not be a result already achieved or legal, tax or supplier wording. The page must also pass the company check.
+  - **The Researcher never labels a need.** Code sends the new needs to the existing Scorer in one extra call, then to the Groq cross-check, then to the rules. Needs the Scorer labels None are kept.
+- **A found need the cross-check does not confirm** is marked `unconfirmed`. It is still shown and listed as disputed, but the rules leave it out. So it cannot support Pursue, cannot cause Do Not Pursue, and cannot lift Insufficient Evidence. A confirmed one counts like any other need.
+- **The budget:** the skip check reserves one more Gemini call for the Scorer. The Researcher's cap stays at 10.
+- **Synthesizer:** a need must be a current priority, plan or problem of the company. A result already achieved, legal or tax wording, and standard supplier or contract terms are left out. An announced expansion supports a need only if the cited sentence states the need. Code drops a cited need whose quote is plainly legal, tax or supplier wording, or a result already achieved with nothing still ahead (`not_a_need`), and records why.
+- **Unreadable replies:**
+  - An agent's reply that does not hold its output model is never cached, whether or not CrewAI passes a `response_model`.
+  - Each structured task is asked once more, which is a fresh call because the bad reply was not cached.
+  - A second unreadable reply stops the run with a clear message. It is never treated as empty data or as Insufficient Evidence.
+
 **Unverified (checked on the first live run):**
 - ~~Serper's scrape endpoint~~: settled with one real read on 2026-12-26 (BLOCKERS B18). The response has `text`, `markdown`, `metadata`, `jsonld` and `credits`; that page cost 2 credits, and its publish date was `jsonld.datePublished`.
 - Real Gemini calls, Serper credits and peak memory per run.
