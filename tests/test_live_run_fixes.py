@@ -573,3 +573,89 @@ def test_a_dropped_need_keeps_its_statement_and_quote():
     [d] = [d for d in m["dropped"] if d["item"] == "need"]
     assert d["statement"] == "Cut waste"
     assert d["quote"] == "We reduced kitchen waste by 20% last year."
+
+
+# ── before merge (owner, 2026-12-26) ────────────────────────────────────────
+
+
+def test_finish_is_refused_while_a_finding_still_needs_its_second_search(repo, run):
+    # Run b51b92e6: a confirmed priority was lost because the agent finished before its
+    # "outdated" search, with searches and turns left.
+    from tests.test_research import CONFIRM_TIMING, TIMING_ITEM, FakeWeb
+
+    turns = [
+        search("timing", "support", f'"{ORG}" tender 2026'),
+        read("timing"),
+        {"action": "finish", "reason": "done"},
+        search("timing", "oppose", f'"{ORG}" tender cancelled'),
+    ]
+    final = researcher(repo, run, ScriptedAsk(turns, [CONFIRM_TIMING]), FakeWeb(repo, run)).run(
+        [TIMING_ITEM]
+    )
+    refused = final["steps"][2]
+    assert refused["action"] == "finish" and refused["status"] == "rejected"
+    assert "'oppose' search" in refused["rejected"] and "timing" in refused["rejected"]
+    assert final["steps"][3]["direction"] == "oppose"
+    assert final["items"][0]["status"] == "confirmed"
+
+
+def test_finish_is_allowed_when_no_search_is_left(repo, run):
+    from tests.test_research import CONFIRM_TIMING, TIMING_ITEM, FakeWeb
+
+    turns = [search("timing", "support", f'"{ORG}" tender 2026'), read("timing"),
+             {"action": "finish", "reason": "done"}]  # fmt: skip
+    final = researcher(
+        repo, run, ScriptedAsk(turns, [CONFIRM_TIMING]), FakeWeb(repo, run),
+        caps=Caps(searches=1),
+    ).run([TIMING_ITEM])  # fmt: skip
+    assert final["steps"][2]["status"] == "done"
+
+
+def _req_state(rid, statement, status="unknown", gating="open"):
+    return {"id": rid, "statement": statement, "standard": statement, "level": "mandatory",
+            "scope": "part", "status": status, "plan": False, "gating": gating}  # fmt: skip
+
+
+RULE4 = {
+    "rule": 4,
+    "requirements": [
+        _req_state("R1", "FDA/USDA"),
+        _req_state("R2", "EU food safety standards", "disputed"),
+        _req_state("R3", "Halal certification", "disputed"),
+    ],
+    "could_change": [{"kind": "need", "item": "N5", "text": "If N5 (Partial) is found Direct: Pursue (rule 6)."}],
+    "gaps": [
+        {"kind": "size", "text": "No quoted headcount; the minimum client size is not checked against a figure."},
+        {"kind": "requirement", "id": "R1", "text": "R1 (unknown): FDA/USDA"},
+        {"kind": "disputed", "id": "R2", "text": "R2 is disputed (by the review, the cross-check or the Researcher). R2: EU food safety standards"},
+        {"kind": "disputed", "id": "R3", "text": "R3 is disputed (by the review, the cross-check or the Researcher). R3: Halal certification"},
+    ],
+}  # fmt: skip
+SAME_SENTENCE = "The company operates under EU food safety standards and Halal certification."
+RULE4_MATRIX = {"requirements": [
+    {"id": "R1", "source_id": "client_doc:c", "quote": "Suppliers must meet FDA/USDA rules."},
+    {"id": "R2", "source_id": "client_doc:c", "quote": SAME_SENTENCE},
+    {"id": "R3", "source_id": "client_doc:c", "quote": SAME_SENTENCE},
+]}  # fmt: skip
+
+
+def test_first_call_items_put_what_blocks_the_rule_first():
+    from edge.outreach import open_items
+
+    items = open_items(RULE4, RULE4_MATRIX, client_rejected={"R2", "R3"})
+    texts = [i["text"] for i in items]
+    # the blockers of rule 4 (the requirements), then could_change, then other gaps
+    assert texts[0].startswith("R1") and "R2, R3" in texts[1]
+    assert texts[2].startswith("If N5") and texts[3].startswith("No quoted headcount")
+    assert [i["id"] for i in items] == ["Q1", "Q2", "Q3", "Q4"]
+
+
+def test_a_requirement_groq_rejected_asks_whether_the_client_requires_it():
+    from edge.outreach import open_items
+
+    items = open_items(RULE4, RULE4_MATRIX, client_rejected={"R2", "R3"})
+    combined = [i for i in items if "R2" in i["text"]]
+    assert len(combined) == 1  # one question for both, quoted from the same sentence
+    text = combined[0]["text"]
+    assert "whether the client requires" in text and "of its suppliers" in text
+    assert "EU food safety standards" in text and "Halal certification" in text

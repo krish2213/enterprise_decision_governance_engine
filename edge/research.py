@@ -860,6 +860,8 @@ class Researcher:
         if action == "finish":
             if untried := self._untried(s):
                 return f"untried item(s) {', '.join(untried)} and budget remain"
+            if missing := self._missing_searches(s):
+                return "; ".join(missing)
             return None
         if item is None:
             return "not an eligible item"
@@ -917,6 +919,25 @@ class Researcher:
         if not query or len(query) > MAX_QUERY_CHARS:
             return "empty or over-long query"
         return None
+
+    def _missing_searches(self, s: ResearchState) -> list[str]:
+        """Web items with a finding that does not count yet because a search direction has
+        not run, while searches and turns remain (run b51b92e6 lost a confirmed priority by
+        finishing before its 'outdated' search)."""
+        b = self._budget(s)
+        if b["searches_left"] <= 0 or b["turns_left"] <= 0:
+            return []
+        out = []
+        for i in s.get("items", []):
+            if i["channel"] != WEB or not (i.get("finding") or i.get("extra_findings")):
+                continue
+            for d in directions(i):
+                if not i["searches"].get(d):
+                    out.append(
+                        f"item {i['id']} has a finding that counts only after its '{d}' search; "
+                        f"run that search before finishing"
+                    )
+        return out
 
     def _can_still_work(self, s: ResearchState) -> bool:
         b = self._budget(s)

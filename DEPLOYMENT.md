@@ -59,7 +59,12 @@ Render's free service sleeps after about 15 minutes without requests. Measured c
 - **Project tier:** the development project "EDGE v2" is on the Free tier with no billing (checked 2026-12-22). The deployment's separate project must also stay without billing.
 - **Embeddings:** `gemini-embedding-001`, 768-dimension vectors, cached in the database and counted per run under their own provider (`gemini_embed`), separate from the Flash-Lite daily budget. Free of charge on the free tier (Google pricing page, 2026-12-22); its per-minute and per-day limits for this project are not recorded yet (`docs/BLOCKERS.md` B16).
 - **Groq (cross-check, Phase E3):** free plan, `openai/gpt-oss-120b`: 10 requests a minute, 100 a day, 8,000 tokens a minute, 200,000 tokens a day (owner's Groq console, 2026-12-25), set in configuration. Each request stays under 5,000 tokens including the reply and reasoning. Run 9ec1f60a used 4 requests and 8,404 tokens, so about 20 runs a day fit the request limit; unjudged claims are retried once. If Groq is unavailable the run reads "Not cross-checked" and cannot be Pursue. `GROQ_API_KEY` and `GROQ_MODEL` are set in Render.
-- **Serper:** about 9 searches per run when nothing is cached, so the 2,500 one-time credits last roughly 270 uncached runs.
+- **Serper:** at most about 33 credits per run when nothing is cached:
+  - 9 searches for collection (1 credit each);
+  - up to 4 Researcher searches (1 credit each);
+  - up to 2 Researcher page reads, each costing up to about 10 credits (the scrape cost varies by page: 2 for the first test read; up to about 10, owner, 2026-12-26).
+
+  So the 2,500 one-time credits last roughly 75 uncached runs at worst (about 270 when the Researcher reads nothing). Cached searches cost nothing, and the Researcher skips itself below 300 credits left.
 
 ## 7. Storage and durability
 | Data | Store | Notes |

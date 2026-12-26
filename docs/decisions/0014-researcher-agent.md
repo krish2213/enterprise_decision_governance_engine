@@ -140,7 +140,7 @@
 - **Dropped needs** keep their statement and quote, so a drop can be judged.
 
 **Unverified (checked on the first live run):**
-- ~~Serper's scrape endpoint~~: settled with one real read on 2026-12-26 (BLOCKERS B18). The response has `text`, `markdown`, `metadata`, `jsonld` and `credits`; that page cost 2 credits, and its publish date was `jsonld.datePublished`.
+- ~~Serper's scrape endpoint~~: settled with one real read on 2026-12-26 (BLOCKERS B18). The response has `text`, `markdown`, `metadata`, `jsonld` and `credits`; that page cost 2 credits, and its publish date was `jsonld.datePublished`. A page read can cost up to about 10 credits (owner, 2026-12-26), so the Researcher's worst case is 4 searches (4 credits) plus 2 page reads (about 20), about 24 credits. A whole run can use about 33 (9 for collection).
 - Real Gemini calls, Serper credits and peak memory per run.
 - The credit count sees only usage recorded in this database. Searches made with the same key from another database are not counted.
 

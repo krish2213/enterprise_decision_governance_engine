@@ -1453,7 +1453,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "tool_start",
                 )
 
-                items = open_items(outcome)
+                # Requirements whose client-side claim the cross-check rejected: the first
+                # call asks whether the client requires them (owner, 2026-12-26).
+                req_ids = {r.get("id") for r in matrix.get("requirements") or []}
+                client_rejected = {
+                    v.get("id")
+                    for v in result_cc.get("verdicts") or []
+                    if v.get("supported") is False and v.get("id") in req_ids
+                }
+                items = open_items(outcome, matrix, client_rejected)
 
                 def _outreach_task(feedback: str = "") -> Task:
                     return Task(
@@ -1488,7 +1496,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                             "explaining the overall approach — which role to contact first and why, "
                             "and what the key commercial angle is for this specific account.\n\n"
                             "STEP 4 — Write first_call_questions from the OPEN ITEMS below (facts "
-                            "the evidence does not settle; the first ones could change the outcome). "
+                            "the evidence does not settle, in order: first what blocks the outcome, then what "
+                            "could change it, then other gaps). "
                             f"One question for each of the first {MAX_QUESTIONS} items, earlier items "
                             'first. Each is {"about": "<item id, e.g. Q1>", "question": '
                             '"<one plain question to ask the client on a first call that would '
