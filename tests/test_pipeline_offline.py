@@ -1096,3 +1096,30 @@ def test_a_confirmed_need_labelled_none_is_kept_and_counts(pipeline, groq, repo,
     assert n["match"]["label"] == "None" and not n.get("unconfirmed")
     o = repo.get_artifact(run_id, "outcome")
     assert (o["outcome"], o["rule"]) == ("Do Not Pursue", 3)
+
+
+def test_the_researcher_may_read_a_news_result_the_run_collected(pipeline, groq, repo, monkeypatch):
+    """Live run 565270c5: a dated expansion news item was in the run, but the Researcher
+    could only open URLs its own searches returned (owner, 2026-12-26)."""
+    from edge.search import save_links
+
+    run_id, nid = _priorities_run(monkeypatch, pipeline, repo, "Partial", "Direct")
+    collected = "https://press.example.org/acme-plans"
+    save_links(run_id, "news", [{"link": collected, "title": "Acme plans"}],
+               "2026-12-26T00:00:00+00:00", repo)  # fmt: skip
+
+    class Reader:
+        def __init__(self, **kw):
+            pass
+
+        def read(self, url, node):
+            assert url == collected
+            return {"text": PRIORITY_PAGE}
+
+    monkeypatch.setattr(pipeline, "SerperPageReader", Reader)
+    ask = pipeline.budgeted_ask(None, None)
+    ask.turns[2] = {"action": "read_page", "item": "priorities", "url": collected, "reason": "r"}
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    r = repo.get_artifact(run_id, "research")
+    assert r["steps"][2]["status"] == "done" and r["steps"][2]["url"] == collected
+    assert r["added"] == [{"item": "priorities", "what": f"need:{nid}"}]

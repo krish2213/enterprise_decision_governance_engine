@@ -100,6 +100,22 @@
   - Each structured task is asked once more, which is a fresh call because the bad reply was not cached.
   - A second unreadable reply stops the run with a clear message. It is never treated as empty data or as Insufficient Evidence.
 
+**Changes after live run 565270c5 (2026-12-26, owner-approved; the caps are unchanged):** the Researcher ran safely but chose weak sources. It used two of its four searches, then read a business-school case study and a strategy blog, neither of which stated a current plan. A dated expansion news item already collected by the run was not readable.
+- **Queries:**
+  - The agent is told today's date.
+  - It is asked for short, natural queries aimed at one source type (annual report, investor relations, press release, CEO interview, established news outlet), with the current or previous year.
+- **A second look before reading:**
+  - Each result is shown with its domain, title, date and snippet. A result on the company's own domain is marked.
+  - If no result is the company's own site, a filing or regulator, or an established news outlet, the agent should use a remaining search with a different angle before reading a weaker page.
+  - Each step's record now keeps the domain and the snippet.
+- **Collected results are readable:**
+  - The news and web tools store the public links they return as run artifacts (`collected_links_news`, `collected_links_web`; for web, the first three per topic, whose snippets became evidence).
+  - The Researcher lists them, and `read_page` may open them. Client documents are never among them.
+  - The same page, company and date checks apply.
+- **What counts as a plan** (the Synthesizer and the check):
+  - A sentence saying the company plans, aims or has launched a strategy to do something is a current plan. It is quoted as stated, with no need added that it does not mention.
+  - A past opening or launch alone is not a plan, and the code check treats it as a result already achieved.
+
 **Unverified (checked on the first live run):**
 - ~~Serper's scrape endpoint~~: settled with one real read on 2026-12-26 (BLOCKERS B18). The response has `text`, `markdown`, `metadata`, `jsonld` and `credits`; that page cost 2 credits, and its publish date was `jsonld.datePublished`.
 - Real Gemini calls, Serper credits and peak memory per run.

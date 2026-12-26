@@ -44,7 +44,7 @@ from edge.repository import get_repository
 from edge.research import Tools, added_items, research_step
 from edge.review import review
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
-from edge.search import SerperClient, SerperPageReader
+from edge.search import SerperClient, SerperPageReader, collected_links
 from edge.sources import document_block, register_sources
 from edge.tool_env import tool_server_env
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
@@ -508,6 +508,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             read_page=lambda url: reader.read(url, node="researcher"),
             read_docs=read_docs,
             store_page=lambda text: register_sources("research_page", [text], run_id, repo)[0],
+            collected=lambda: collected_links(repo, run_id),
         )
 
     def _on_research_step(step: dict) -> None:

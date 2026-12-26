@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP
 
 from edge.dates import news_date
 from edge.repository import get_repository
-from edge.search import SerperClient
+from edge.search import FETCHED_AT, SerperClient, save_links
 from edge.sources import register_sources
 from error_handler import log_error
 from rag.doc_retriever import (
@@ -115,6 +115,16 @@ def _search_client():
     return SerperClient()
 
 
+def _save_links(kind: str, rows: list, data: dict) -> None:
+    """Keeps the results' public links for the Researcher (edge.search.save_links). For
+    web topics, the first three: the ones whose snippets became the run's evidence. A
+    failure is logged and the tool goes on: the links are a convenience, not evidence."""
+    try:
+        save_links(os.getenv("EDGE_RUN_ID"), kind, rows, data.get(FETCHED_AT), get_repository())
+    except Exception as e:
+        log_error("links", f"save_links_{kind}", e, {})
+
+
 # ── Tool: Fetch latest news signals for target client ─────────────────────────
 
 
@@ -133,6 +143,7 @@ def fetch_target_client_latest_news(org_name: str):
         client = _search_client()
         for key, q in queries.items():
             data = client.search(q, kind="news", num=5, node=f"news_{key}")
+            _save_links("news", data.get("news") or [], data)
             fetched = _fetched_date(data)
             texts = []
             for a in data.get("news", []) or []:
@@ -180,6 +191,7 @@ def fetch_target_client_info(org_name: str):
     for field, q in queries.items():
         try:
             data = client.search(q, kind="search", num=5, node=f"web_{field}")
+            _save_links("web", (data.get("organic") or [])[:3], data)
             snippets = [
                 r.get("snippet", "").strip() for r in data.get("organic", []) if r.get("snippet")
             ]

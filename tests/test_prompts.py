@@ -75,7 +75,20 @@ def test_need_rules_keep_only_current_priorities_plans_and_problems():
         "a result it has already achieved",
         "legal or tax wording",
         "standard supplier or contract terms",
-        "only if the cited sentence states",
-        "never infer one",
+    ):
+        assert phrase in NEED_RULES, phrase
+
+
+def test_need_rules_say_a_stated_or_launched_plan_is_a_need():
+    """Live run 565270c5: "launches its U.S. expansion strategy" and "upcoming store
+    openings" were listed only as timing signals, and no need was found."""
+    from edge.prompts import NEED_RULES
+
+    for phrase in (
+        "plans, aims or has launched a strategy",
+        "is a current plan",
+        "quote it as stated",
+        "add no need it does not mention",
+        "A past opening or launch alone is not a plan",
     ):
         assert phrase in NEED_RULES, phrase

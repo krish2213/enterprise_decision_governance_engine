@@ -108,6 +108,62 @@ def credits_left(repo) -> int:
     return max(0, SERPER_FREE_CREDITS - credits_used(repo))
 
 
+# ── links the run collected (owner, 2026-12-26) ─────────────────────────────
+# The news and web tools store each result's public link as a run artifact, so the
+# Researcher can list and open them like its own search results. Only these two kinds:
+# a client document is never a link.
+COLLECTED_KINDS = ("news", "web")
+LINKS_ARTIFACT = "collected_links_{kind}"
+
+
+def save_links(run_id: str | None, kind: str, rows: list, fetched: str | None, repo=None) -> None:
+    """Adds a search response's results ({link, title, snippet, date}) to the run's
+    collected links of this kind; a link already kept is not added again."""
+    if not run_id or kind not in COLLECTED_KINDS:
+        return
+    if repo is None:
+        from edge.repository import get_repository
+
+        repo = get_repository()
+    from edge.dates import news_date
+
+    try:
+        day = datetime.fromisoformat(fetched).date() if fetched else date.today()
+    except ValueError:
+        day = date.today()
+    name = LINKS_ARTIFACT.format(kind=kind)
+    kept = list(repo.get_artifact(run_id, name) or [])
+    seen = {x.get("url") for x in kept}
+    for r in rows or []:
+        url = str((r or {}).get("link") or "").strip()
+        if not url.startswith(("http://", "https://")) or url in seen:
+            continue
+        seen.add(url)
+        raw_date = r.get("date")
+        kept.append(
+            {
+                "url": url,
+                "title": str(r.get("title") or "")[:200],
+                "snippet": str(r.get("snippet") or "")[:300],
+                "date": raw_date,
+                "iso_date": news_date(raw_date, day) if raw_date else None,
+                "from": kind,
+            }
+        )
+    repo.save_artifact(run_id, name, kept)
+
+
+def collected_links(repo, run_id: str) -> list[dict]:
+    """The run's collected public links, news first, each once."""
+    out, seen = [], set()
+    for kind in COLLECTED_KINDS:
+        for x in repo.get_artifact(run_id, LINKS_ARTIFACT.format(kind=kind)) or []:
+            if x.get("url") not in seen:
+                seen.add(x.get("url"))
+                out.append(x)
+    return out
+
+
 # ── publish dates ────────────────────────────────────────────────────────────
 
 _ISO_DAY = re.compile(r"^\s*(\d{4})-(\d{2})-(\d{2})")

@@ -190,7 +190,7 @@ _LEGAL = re.compile(
 )
 _ACHIEVED = re.compile(
     r"\b(achieved|attained|accomplished|realised|realized|completed|reduced|increased|"
-    r"improved|boosted|doubled|tripled|saved)\b",
+    r"improved|boosted|doubled|tripled|saved|opened|launched)\b",
     re.I,
 )
 _AHEAD = re.compile(

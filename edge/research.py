@@ -21,7 +21,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, TypedDict
 from urllib.parse import urlparse
@@ -153,6 +153,11 @@ def domain_names_company(org: str, url: str) -> bool:
     names = {"".join(words), "".join(w for w in words if w not in _LEGAL_FORMS)}
     names.discard("")
     return any(label.replace("-", "") in names for label in host.split("."))
+
+
+def _domain(url: str) -> str:
+    host = (urlparse(url or "").hostname or "").casefold()
+    return host[4:] if host.startswith("www.") else host
 
 
 def company_check(
@@ -345,11 +350,18 @@ AGENT_INTRO = (
     "code decides.\n"
     "Rules:\n"
     "- Work on at most {items} items; choose which ones and in what order.\n"
-    "- Web items: every query must contain the company's name exactly as given. For each "
-    "web item run one 'support' search (looking for evidence that the answer is yes) and "
-    "one 'oppose' search (looking for evidence that it is no, or for the opposite), then "
-    "read the one page most likely to answer the question. Prefer the company's own site, "
-    "regulators, filings and established news outlets.\n"
+    "- Web items: every query must contain the company's name exactly as given. Write "
+    "short, natural queries of 3 to 8 words, as a person would type them, each aimed at one "
+    "source type: an annual report, investor relations page, press release, CEO interview "
+    "or established news outlet, with the current or previous year (today's date is given "
+    "below). For each web item run one 'support' search (looking for evidence that the "
+    "answer is yes) and one 'oppose' search (looking for evidence that it is no, or for the "
+    "opposite), then read the one page most likely to answer the question.\n"
+    "- Before reading, look at each result's domain, title, date and snippet. Prefer the "
+    "company's own site, a filing or regulator, or an established news outlet. If no result "
+    "is one of these, use a remaining search with a different angle (another source type "
+    "or year) before reading a weaker page, such as a blog, a social media post, a shared "
+    "document or a student paper.\n"
 )
 PRIORITIES_RULE = (
     "- The priorities item: its second search is 'outdated' instead of 'oppose', looking "
@@ -362,7 +374,8 @@ SELLER_RULE = (
     "- Seller-document items: use read_docs with a short query; never search the web for them.\n"
 )
 AGENT_RULES_END = (
-    "- Only read a URL that one of your searches returned. Never repeat a query.\n"
+    "- Only read a URL listed in your search results or in the results already collected "
+    "in this run. Never repeat a query.\n"
     "- Finish when each item you chose has been read, or nothing useful is left.\n"
     + UNTRUSTED_NOTICE
     + "\nReply with JSON only."
@@ -432,7 +445,10 @@ _CHECK_RULES = {
         "does, legal or tax wording, standard supplier or contract terms, or anything the "
         "text says is finished, cancelled or out of date. An announced expansion, opening or "
         "project counts only if the cited sentence states the priority, plan or problem "
-        "itself; never infer one. confirmed: at least one found, each in needs with a "
+        "itself. A sentence saying {org} plans, aims or has launched a strategy to do "
+        "something is a current plan: quote it as stated, and add no need it does not "
+        "mention; never infer one. A past opening or launch alone is not a plan. "
+        "confirmed: at least one found, each in needs with a "
         "statement in plain words and the sentence numbers that state it. Otherwise "
         "not_found."
     ),
@@ -490,6 +506,9 @@ class Tools:
     read_page: Callable[[str], dict]  # url -> {"text", "published", "published_from"}
     read_docs: Callable[[str], list[dict]]  # query -> [{"source_id", "content"}]
     store_page: Callable[[str], dict]  # page text -> {"source_id", "content"}
+    # The run's own collected public links (news and web results; never client
+    # documents): [{"url", "title", "snippet", "date", "iso_date", "from"}].
+    collected: Callable[[], list[dict]] = field(default=lambda: [])
 
 
 class Researcher:
@@ -535,6 +554,24 @@ class Researcher:
         g.add_edge("finalise", END)
         return g.compile()
 
+    def _collected_leads(self) -> dict[str, dict]:
+        """The run's collected public results, readable like search results (owner,
+        2026-12-26). The same page, company and date checks apply when one is read."""
+        leads = {}
+        for c in self.tools.collected() or []:
+            url = str(c.get("url") or "").strip()
+            if url.startswith(("http://", "https://")) and url not in leads:
+                leads[url] = {
+                    "url": url,
+                    "item": "collected",
+                    "title": str(c.get("title") or "")[:200],
+                    "snippet": str(c.get("snippet") or "")[:400],
+                    "date": c.get("date"),
+                    "iso_date": c.get("iso_date"),
+                    "collected": c.get("from") or "web",
+                }
+        return leads
+
     def run(self, items: list[dict]) -> dict:
         self._started = self._monotonic()
         state: ResearchState = {
@@ -544,7 +581,7 @@ class Researcher:
             ],
             "plan": [],
             "steps": [],
-            "leads": {},
+            "leads": self._collected_leads(),
             "queries": [],
             "turns": 0,
             "checks": 0,
@@ -600,17 +637,33 @@ class Researcher:
             for i in s.get("items", [])
         ]
 
+    def _line(self, lead: dict) -> str:
+        """domain (marked when it is the company's own site) | title | date | snippet | URL"""
+        own = " (the company's own site)" if domain_names_company(self.org, lead["url"]) else ""
+        return (
+            f"- [{lead['item']}] {_domain(lead['url'])}{own} | {lead.get('title') or ''} | "
+            f"{lead.get('date') or 'undated'} | {(lead.get('snippet') or '')[:300]} | "
+            f"{lead['url']}"
+        )
+
     def _results_block(self, s: ResearchState) -> str:
         leads = list((s.get("leads") or {}).values())
+        found = [x for x in leads if not x.get("collected")]
+        kept = [x for x in leads if x.get("collected")]
         if not leads:
             return "(no search results yet)"
-        lines = [
-            f"- [{lead['item']}] {lead.get('title', '')} | {lead['url']}"
-            + (f" | {lead['date']}" if lead.get("date") else "")
-            + (f" | {lead.get('snippet', '')[:300]}" if lead.get("snippet") else "")
-            for lead in leads
-        ]
-        return wrap("\n".join(lines), "search_results")
+        parts = []
+        parts.append(
+            "Your search results:\n" + "\n".join(self._line(x) for x in found)
+            if found
+            else "Your search results: none yet"
+        )
+        if kept:
+            parts.append(
+                "Already collected in this run (public news and web results; read_page may "
+                "open these too):\n" + "\n".join(self._line(x) for x in kept)
+            )
+        return wrap("\n".join(parts), "search_results")
 
     def _history(self, s: ResearchState) -> list[dict]:
         out = []
@@ -639,9 +692,12 @@ class Researcher:
     # nodes
     def _plan(self, s: ResearchState) -> dict:
         user = (
-            f"Company: {self.org}\nOpen items:\n"
+            f"Company: {self.org}\nToday's date: {self.today.isoformat()}\nOpen items:\n"
             + json.dumps(self._items_view(s), ensure_ascii=False, indent=1)
             + f"\nBudget: {json.dumps(self._budget(s))}\n"
+            + "Results so far:\n"
+            + self._results_block(s)
+            + "\n"
             + PLAN_FORMAT
         )
         reply = extract_json(self.ask(NODE, self._system(s), user)) or {}
@@ -660,7 +716,7 @@ class Researcher:
 
     def _decide(self, s: ResearchState) -> dict:
         user = (
-            f"Company: {self.org}\nItems:\n"
+            f"Company: {self.org}\nToday's date: {self.today.isoformat()}\nItems:\n"
             + json.dumps(self._items_view(s), ensure_ascii=False, indent=1)
             + "\nYour plan: "
             + json.dumps(s.get("plan") or [], ensure_ascii=False)
@@ -826,7 +882,13 @@ class Researcher:
         update["leads"] = leads
         step["status"] = "done"
         step["results"] = [
-            {"url": leads[u]["url"], "title": leads[u]["title"], "date": leads[u]["date"]}
+            {
+                "url": leads[u]["url"],
+                "domain": _domain(leads[u]["url"]),
+                "title": leads[u]["title"],
+                "date": leads[u]["date"],
+                "snippet": leads[u]["snippet"],
+            }
             for u in new
         ]
         step["summary"] = f"{len(new)} new result(s)"

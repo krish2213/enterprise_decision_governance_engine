@@ -433,6 +433,13 @@ JOLLIBEE_N2 = (
         ("Our priority is cutting waste.", None),
         ("We reduced costs by 5% last year and now plan to cut waste further.", None),
         ("The company aims to open 300 stores in Europe by 2027.", None),
+        # Owner, 2026-12-26 (live run 565270c5): a stated or launched plan is a need; a past
+        # opening or launch alone is not.
+        ("The chain launches its U.S. expansion strategy with its first franchised store.", None),
+        ("Upcoming store openings will strengthen the chain's presence in North America.", None),
+        ("The company launched a strategy to double its stores by 2028.", None),
+        ("The company opened its first store in Toronto.", "a result already achieved"),
+        ("The chain launched a new chicken sandwich in March.", "a result already achieved"),
     ],
 )
 def test_not_a_need(quote, why):
