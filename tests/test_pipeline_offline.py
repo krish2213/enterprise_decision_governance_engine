@@ -530,7 +530,7 @@ def test_cross_checked_status_reaches_the_report_and_pipeline(pipeline, groq, re
 
 
 def test_a_rejected_claim_disputes_the_item_and_decides_again(pipeline, groq, repo, monkeypatch):
-    groq.reject = {"fully meets"}  # the N1 match claim
+    groq.reject = {"as stated: it covers"}  # the N1 match claim
     run_id = with_need(monkeypatch, repo)
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert out["status"] == "success"

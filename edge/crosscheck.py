@@ -190,16 +190,28 @@ def build_claims(
         match = n.get("match") or {}
         service = services.get(match.get("service_id"))
         if match.get("label") in ("Direct", "Partial") and service:
-            how = "fully" if match["label"] == "Direct" else "partly, not fully"
+            # Worded as the Scorer's own definitions (NEED_MATCH_RULES), so both judge the
+            # same thing: "fully meets" was read as needing the text to state full
+            # fulfilment (live run 539b8de5 rejected "98% taste consistency" for
+            # "consistent taste").
+            svc, need_text = service.get("statement"), n.get("statement")
+            if match["label"] == "Direct":
+                text = (
+                    f"The principal's service '{svc}' addresses the client need "
+                    f"'{need_text}' as stated: it covers everything the need names, "
+                    "including any stated figure."
+                )
+            else:
+                text = (
+                    f"The principal's service '{svc}' addresses part, but not all, of the "
+                    f"client need '{need_text}'."
+                )
             claims.append(
                 Claim(
                     id=f"{nid}:match",
                     item=nid,
                     kind="match",
-                    claim=(
-                        f"The principal's service '{service.get('statement')}' {how} meets "
-                        f"the client need '{n.get('statement')}'."
-                    ),
+                    claim=text,
                     evidence=[
                         need_ev,
                         _evidence(

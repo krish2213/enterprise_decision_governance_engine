@@ -511,3 +511,17 @@ def test_a_challenge_is_judged_as_the_finding_being_wrong():
     timing = dict(REVIEW, accepted=[dict(REVIEW["accepted"][0], item="timing:0")])
     claim = build_claims(matrix(), outcome(), timing, SOURCES)[-1].claim
     assert "is a current project, tender, expansion or leadership change." in claim
+
+
+def test_match_claims_use_the_scorers_definitions():
+    """Live run 539b8de5: "fully meets" was judged as needing the text to state full
+    fulfilment; Direct and Partial are now worded as the Scorer defines them."""
+    m = matrix()
+    claims = {c.id: c.claim for c in build_claims(m, outcome(), None, SOURCES)}
+    label = next(n for n in m["needs"] if n["id"] == "N1")["match"]["label"]
+    expected = (
+        "as stated: it covers everything the need names, including any stated figure."
+        if label == "Direct"
+        else "addresses part, but not all, of the client need"
+    )
+    assert expected in claims["N1:match"] and "fully" not in claims["N1:match"]

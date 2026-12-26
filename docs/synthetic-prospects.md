@@ -35,3 +35,16 @@ Runs 1 to 4 (2026-12-26):
 - **The new challenge wording worked** (Pellwyn, run ee120796, after the fix was deployed): a Skeptic challenge whose reason did not concern its item was rejected by the cross-check ("The text does not mention adding plant-based burger patties").
 - **Brasavik rerun after the fix** (run 97fee33a): no needs listed; the Synthesizer was asked once more (the retry when client sources exist but no need verifies) and again listed none, so rule 2 fired. The Skeptic disputed the distress check from the web financial-health result, which spoke of closures and restructuring although the company is invented (a search result about other companies). The cross-check rejected that challenge, so it changed nothing; it shows web results for unknown names can carry unrelated text.
 - **Hybrid search not needed:** across the seven runs no stated need, fact or timing signal in a client document was missed, so the conditional hybrid-search item is not built.
+
+## Supplier requirements, first live check (rubric 4)
+
+Run 539b8de5 (Korvessa Burgers, 2026-12-26). 13 Gemini calls, 2 Groq requests (4,222 tokens), 0 Serper credits (cached), 159 s, 23 of 23 items verified, program memory peak 379.3 MB.
+- **Requirements worked as intended.**
+  - The Company Analyst listed six credentials, all held and self-declared: US FDA, EU EFSA, Halal, Kosher, ISO 22000 and BRCGS.
+  - The Synthesizer listed the two requirements apart from the needs. Both mandatory, whole-deal requirements (Halal, ISO 22000) came out Met, self-declared, and no longer appear among the needs.
+- **Outcome: Qualify Further, not Pursue.** The cross-check rejected all three Direct matches:
+  - N3, rightly: the client wants beef, chicken and plant-based patties, and the principal lists veg, chicken and plant-based, so there is no beef.
+  - N2, arguably: it was matched to the plant-based formulations rather than the ready-to-deploy patties.
+  - N1: "98% taste consistency" was rejected for "consistent taste" because the text "does not state it fully meets the need". Groq has rejected this same match in five runs.
+- **Fix:** the cross-check claim said "fully meets", which Groq read as needing the text to state full fulfilment. The claim now uses the Scorer's own definitions: Direct means "addresses the need as stated, covering everything it names, including any stated figure"; Partial means "addresses part, but not all". Both steps now judge the same thing. The Scorer's labels are unchanged, and the N3 rejection (no beef) would still stand. Not yet run live.
+- **Approver note:** the Auditor took 3 Gemini calls for its note (1 in every earlier run), so its first replies did not parse. The note was stored, and the run stayed within budget. Not investigated further yet.
