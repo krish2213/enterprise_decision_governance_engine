@@ -12,6 +12,7 @@
 - **Open items (code decides which are eligible).** They come from `could_change`, whatever the first outcome is, Pursue included.
   - **The web:** the timing signal (a dated signal in the window, including an unconfirmed one), and the unknown deal-breaker checks for size, distress and regulation.
   - **The seller's documents only, never a web search:** an unresolved mandatory supplier requirement (does the seller hold, not hold or plan it?), and an undisputed need labelled Unknown or Partial (does a seller service cover it?).
+  - **Items the outcome rests on (added by the owner, 2026-12-26):** the timing signals a Pursue counts, and a proven distress or regulation finding behind rule 1. These are eligible only when quoted from a public source; a client's own document is never searched for or contradicted on the web.
   - **Not eligible:** disputed items and unconfirmed need matches. Those are judgements, not missing facts.
 - **What the agent decides:** which open items to work on and in what order, its queries, which search results to open, and when to stop.
 - **What code decides:** which items are eligible, the budgets, every quote check, the company check, merging into the matrix, and the outcome.
@@ -31,6 +32,7 @@
   - For a web item, a finding counts only after a supporting search and an opposing search have both run for it.
   - Every finding is checked by a separate LLM call that sees only the question and the numbered sentences, then by the Groq cross-check, which sees only the claim and its quote.
   - Results are confirmed, refuted or not found. "Not found" changes nothing.
+  - **What a refutation does (owner, 2026-12-26):** a refuted item the outcome rests on becomes disputed, like an accepted review challenge with a verified opposing quote. The Groq cross-check judges it the same way: if Groq rejects the refutation, the item stays counted. Then the rules run again. A refuted item the outcome does not rest on is only recorded. A seller document saying the seller does not hold, or is still working towards, a required standard is a finding (not met), as before.
 - **Evidence:**
   - Only text read from a fetched page can change the outcome; a search snippet is only a lead.
   - Only URLs that a search returned in this run may be opened.
@@ -64,7 +66,7 @@
 - **Failure handling:** if the loop fails, the original decision stands, the run continues to approval, and the artifact reads `failed` with the reason.
 
 **Unverified (checked on the first live run):**
-- Serper's scrape endpoint: its path, response fields and credits per page. Its client is behind an interface with a fake in tests (BLOCKERS).
+- ~~Serper's scrape endpoint~~: settled with one real read on 2026-12-26 (BLOCKERS B18). The response has `text`, `markdown`, `metadata`, `jsonld` and `credits`; that page cost 2 credits, and its publish date was `jsonld.datePublished`.
 - Real Gemini calls, Serper credits and peak memory per run.
 - The credit count sees only usage recorded in this database. Searches made with the same key from another database are not counted.
 

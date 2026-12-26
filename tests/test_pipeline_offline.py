@@ -774,3 +774,77 @@ def test_an_invalid_research_switch_fails_the_run(pipeline, repo, monkeypatch):
     run_id = with_need(monkeypatch, repo)
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert repo.get_run(run_id)["status"] == "failed"
+
+
+def _pursue_on_a_news_signal(monkeypatch, repo):
+    """A run that reaches Pursue (rule 6) on one timing signal quoted from a news source."""
+    from datetime import date, timedelta
+
+    day = (date.today() - timedelta(days=40)).isoformat()
+    answers = dict(NEED_ANSWERS)
+    answers[ClientContext] = {
+        **NEED_ANSWERS[ClientContext],
+        "timing_signals": [
+            {"statement": "Opened a tender for forecasting", "date": day,
+             "source_id": "news:n", "sentences": [1]}
+        ],
+    }  # fmt: skip
+    monkeypatch.setattr(FakeCrew, "answers", answers)
+    run_id = repo.create_run("Acme")
+    repo.add_source(run_id, "principal_doc:p", "principal_doc", PRINCIPAL_TEXT)
+    repo.add_source(run_id, "client_doc:c", "client_doc", CLIENT_TEXT)
+    repo.add_source(
+        run_id, "news:n", "news", f"Acme opened a tender for forecasting on {day}. More."
+    )
+    repo.add_source(
+        run_id, "web_company_overview:o", "web_company_overview", "Acme is a grocer in Leeds."
+    )
+    return run_id
+
+
+def _refute_the_signal(monkeypatch, pipeline):
+    url = _research_web(
+        monkeypatch, pipeline, "Acme, the Leeds grocer, cancelled its forecasting tender. More."
+    )
+    turns = [
+        {"action": "search", "item": "timing:0", "direction": "support", "query": "Acme tender", "reason": "r"},
+        {"action": "search", "item": "timing:0", "direction": "oppose", "query": "Acme tender cancelled", "reason": "r"},
+        {"action": "read_page", "item": "timing:0", "url": url, "reason": "r"},
+    ]  # fmt: skip
+    check = {"answer": "refuted", "sentences": [1], "value": "The tender was cancelled",
+             "identity_sentence": 1, "identity_anchor": "Leeds"}  # fmt: skip
+    ask = ResearchAsk(pipeline.fake_ask, turns, [check])
+    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget: ask)
+
+
+def test_a_refuted_signal_a_pursue_rested_on_is_disputed_and_the_outcome_changes(
+    pipeline, groq, repo, monkeypatch
+):
+    monkeypatch.setenv("EDGE_RESEARCH", "on")
+    run_id = _pursue_on_a_news_signal(monkeypatch, repo)
+    _refute_the_signal(monkeypatch, pipeline)
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert out["status"] == "success"
+    r = repo.get_artifact(run_id, "research")
+    assert r["outcome_before"] == {"outcome": "Pursue", "rule": 6}
+    [item] = [i for i in r["items"] if i["id"] == "timing:0"]
+    assert item["counted"] and item["status"] == "refuted"
+    assert [d["item"] for d in r["disputes"]] == ["timing:0"] and r["added"] == []
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Monitor", 5) and "timing:0" in o["disputed"]
+    assert r["outcome_after"] == {"outcome": "Monitor", "rule": 5}
+    # the refutation was judged by the cross-check like a review challenge
+    cc = repo.get_artifact(run_id, "cross_check")
+    assert any("cancelled its forecasting tender" in str(c) for c in cc["claims"])
+    assert repo.get_artifact(run_id, "review")["disputed"] == []  # the review's own record
+    assert repo.get_run(run_id)["status"] == "awaiting_approval"
+
+
+def test_a_refutation_the_cross_check_rejects_changes_nothing(pipeline, groq, repo, monkeypatch):
+    monkeypatch.setenv("EDGE_RESEARCH", "on")
+    groq.reject = {"The Researcher found"}
+    run_id = _pursue_on_a_news_signal(monkeypatch, repo)
+    _refute_the_signal(monkeypatch, pipeline)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert repo.get_artifact(run_id, "outcome")["outcome"] == "Pursue"
+    assert repo.get_artifact(run_id, "research")["outcome_after"]["outcome"] == "Pursue"

@@ -389,7 +389,7 @@ def _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed
             {
                 "kind": "disputed",
                 "id": item,
-                "text": f"{item} is disputed (by the review or the cross-check)."
+                "text": f"{item} is disputed (by the review, the cross-check or the Researcher)."
                 + (f" {item}: {about}" if about else ""),
             }
         )

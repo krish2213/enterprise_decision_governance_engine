@@ -18,9 +18,10 @@ SERPER_ENDPOINTS = {
 }
 # 1 credit per request for web search and for news (Serper playground, 2026-12-22; B7).
 CREDITS_PER_REQUEST = 1
-# Serper's page scraper, used by the Researcher (decision 0014). Path, response fields and
-# cost are NOT yet confirmed in Serper's docs (BLOCKERS B18): the credits a response
-# reports are charged; when it reports none, this assumed cost is charged instead.
+# Serper's page scraper, used by the Researcher (decision 0014). Checked with one real read
+# on 2026-12-26 (BLOCKERS B18): POST {"url", "includeMarkdown": true}; the response has
+# text, markdown, metadata (dict), jsonld (dict) and credits (int; 2 for that page). The
+# credits a response reports are charged; if one ever reports none, 2 are charged.
 SCRAPE_ENDPOINT = "https://scrape.serper.dev"
 SCRAPE_CREDITS_ASSUMED = 2
 # Serper's free credits are one-time, not monthly. The Researcher skips itself when fewer
@@ -193,7 +194,8 @@ class SerperPageReader:
         resp = self.http.post(
             SCRAPE_ENDPOINT,
             headers={"X-API-KEY": self.api_key, "Content-Type": "application/json"},
-            json={"url": url},
+            # The request as checked live (B18); only `text` is used.
+            json={"url": url, "includeMarkdown": True},
             timeout=20,
         )
         resp.raise_for_status()

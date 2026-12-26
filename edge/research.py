@@ -165,10 +165,18 @@ def eligible_items(outcome: dict, matrix: dict, org: str, today: date | None = N
     reqs = {r.get("id"): r for r in o.get("requirements") or []}
     items: dict[str, dict] = {}
 
-    def add(item_id, kind, channel, question, about=""):
+    def add(item_id, kind, channel, question, about="", counted=False):
         items.setdefault(
             item_id,
-            {"id": item_id, "kind": kind, "channel": channel, "question": question, "about": about},
+            {
+                "id": item_id,
+                "kind": kind,
+                "channel": channel,
+                "question": question,
+                "about": about,
+                # True when the current outcome rests on this item: a refutation removes it.
+                "counted": counted,
+            },
         )
 
     for c in o.get("could_change") or []:
@@ -184,20 +192,9 @@ def eligible_items(outcome: dict, matrix: dict, org: str, today: date | None = N
         elif kind == "check" and ref == "size":
             add("size", "size", WEB, f"How many employees (people, not stores) does {org} have?")
         elif kind == "check" and ref == "distress":
-            add(
-                "distress",
-                "distress",
-                WEB,
-                f"Has {org} had a dated insolvency, bankruptcy filing, default, going-concern "
-                "warning or similar financial distress?",
-            )
+            add("distress", "distress", WEB, _WEB_QUESTIONS["distress"](org, regs))
         elif kind == "check" and ref == "regulation" and regs:
-            add(
-                "regulation",
-                "regulation",
-                WEB,
-                f"Must {org} comply with any of these: {', '.join(regs)}?",
-            )
+            add("regulation", "regulation", WEB, _WEB_QUESTIONS["regulation"](org, regs))
         elif kind == "requirement" and (reqs.get(ref) or {}).get("status") == "unknown":
             r = reqs[ref]
             what = r.get("standard") or r.get("statement")
@@ -220,7 +217,42 @@ def eligible_items(outcome: dict, matrix: dict, org: str, today: date | None = N
                     f"need: {n.get('statement')}?",
                     about=n.get("statement") or "",
                 )
+    # Items the outcome currently rests on, so a refutation can remove them (owner,
+    # 2026-12-26): the timing signals a Pursue counts, and a proven distress or regulation
+    # finding behind rule 1. Only those quoted from public sources: a client's own document
+    # is never searched for or contradicted on the web.
+    if o.get("rule") == 6:
+        for i, sig in enumerate((m.get("timing") or {}).get("signals") or []):
+            if sig.get("within_window") and f"timing:{i}" not in disputed and _public(sig):
+                add(
+                    f"timing:{i}",
+                    "timing",
+                    WEB,
+                    f"Is this still going ahead for {org}, or was it cancelled, postponed or "
+                    f"denied: {sig.get('statement')} ({sig.get('date')})?",
+                    counted=True,
+                )
+    if o.get("rule") == 1:
+        for name in ("distress", "regulation"):
+            check = (o.get("deal_breakers") or {}).get(name) or {}
+            if check.get("status") == "proven" and _public(check):
+                items.pop(name, None)
+                add(name, name, WEB, _WEB_QUESTIONS[name](org, regs), counted=True)
     return list(items.values())
+
+
+def _public(item: dict) -> bool:
+    kind = str(item.get("source_id") or "").split(":", 1)[0]
+    return bool(kind) and kind not in ("client_doc", "principal_doc")
+
+
+_WEB_QUESTIONS = {
+    "distress": lambda org, regs: (
+        f"Has {org} had a dated insolvency, bankruptcy filing, default, going-concern "
+        "warning or similar financial distress?"
+    ),
+    "regulation": lambda org, regs: f"Must {org} comply with any of these: {', '.join(regs)}?",
+}
 
 
 # ── prompts ──────────────────────────────────────────────────────────────────
@@ -983,6 +1015,30 @@ def apply_findings(
     return m, added
 
 
+def refutations(items: list[dict]) -> list[dict]:
+    """Refuted items the current outcome rests on, as challenges in the review's shape:
+    the caller disputes them and the cross-check judges them like any challenge. A refuted
+    item the outcome does not rest on changes nothing; it is only recorded. "Not found"
+    never changes anything."""
+    out = []
+    for it in items:
+        f = it.get("finding")
+        if it.get("counted") and it.get("status") == REFUTED and f:
+            out.append(
+                {
+                    "role": NODE,
+                    "item": it["id"],
+                    "reason": f"The Researcher found: {f.get('value') or 'the opposite'}"
+                    + (f" ({f['url']})" if f.get("url") else ""),
+                    "source_id": f["source_id"],
+                    "sentences": f["sentences"],
+                    "quote": f["quote"],
+                    "quote_parts": f["quote_parts"],
+                }
+            )
+    return out
+
+
 # ── the pipeline step ────────────────────────────────────────────────────────
 
 # Gemini calls the run still needs after research: the approver note, the report and the
@@ -991,7 +1047,7 @@ RESERVE_AFTER = 4
 
 
 def _public_item(i: dict) -> dict:
-    keep = ("id", "kind", "channel", "question", "status", "note")
+    keep = ("id", "kind", "channel", "question", "counted", "status", "note")
     out = {k: i.get(k) for k in keep}
     f = i.get("finding") or i.get("held_back")
     if f:
@@ -1023,7 +1079,9 @@ def research_step(
     on_step=None,
     monotonic=time.monotonic,
 ) -> tuple[dict, dict | None]:
-    """(the `research` artifact, the merged matrix or None when nothing was added).
+    """(the `research` artifact, the merged matrix or None when nothing was added). The
+    artifact's `disputes` lists refuted items the outcome rested on, for the caller to
+    dispute and cross-check.
 
     The artifact's status is completed, skipped (with the reason) or failed (with the
     reason); it never raises, so a failed loop leaves the decision as it was (owner,
@@ -1084,7 +1142,10 @@ def research_step(
             on_step=on_step,
         )
         final = researcher.run(items)
-        merged, added = apply_findings(matrix, final["items"], today, window)
+        counted = {i["id"] for i in final["items"] if i.get("counted")}
+        merged, added = apply_findings(
+            matrix, [i for i in final["items"] if i["id"] not in counted], today, window
+        )
         artifact = base | {
             "status": "completed",
             "reason": final.get("finished"),
@@ -1092,6 +1153,7 @@ def research_step(
             "steps": final.get("steps") or [],
             "items": [_public_item(i) for i in final["items"]],
             "added": added,
+            "disputes": refutations(final["items"]),
             "usage": {
                 "llm_calls": 1 + final.get("turns", 0) + final.get("checks", 0),
                 "searches": final.get("searches", 0),

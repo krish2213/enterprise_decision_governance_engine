@@ -165,9 +165,12 @@ def test_page_reader_charges_reported_credits_caches_and_cuts_text(repo):
     from edge.search import MAX_PAGE_CHARS, SCRAPE_ENDPOINT, SerperPageReader
 
     run_id = repo.create_run("Acme")
+    # The response shape seen in the live read of 2026-12-26 (B18).
     body = {
         "text": "x" * (MAX_PAGE_CHARS + 50),
-        "metadata": {"article:published_time": "2026-11-02T09:00:00Z"},
+        "markdown": "# x",
+        "metadata": {"og:title": "t", "article:published_time": "2026-11-02T09:00:00Z"},
+        "jsonld": {"@type": "Article", "dateModified": "2026-12-20T00:00:00Z"},
         "credits": 3,
     }
     http = ScrapeHttp(body)
@@ -175,7 +178,7 @@ def test_page_reader_charges_reported_credits_caches_and_cuts_text(repo):
     page = reader.read("https://a.example/p")
     again = reader.read("https://a.example/p")
     assert len(http.calls) == 1 and http.calls[0][0] == SCRAPE_ENDPOINT
-    assert http.calls[0][1]["json"] == {"url": "https://a.example/p"}
+    assert http.calls[0][1]["json"] == {"url": "https://a.example/p", "includeMarkdown": True}
     assert len(page["text"]) == MAX_PAGE_CHARS and again["text"] == page["text"]
     assert (page["published"], page["published_from"]) == ("2026-11-02", "page metadata")
     usage = repo.usage_summary(run_id)["serper"]
@@ -198,3 +201,18 @@ def test_page_reader_needs_a_key(repo):
     reader = SerperPageReader(api_key="", http=ScrapeHttp({}), repo=repo, run_id="r")
     with pytest.raises(SearchConfigError):
         reader.read("https://a.example/q")
+
+
+def test_publish_date_from_jsonld_as_wikipedia_sends_it():
+    from edge.search import published_date
+
+    # Shape from the live read (B18): a dict, datePublished and dateModified side by side.
+    body = {
+        "metadata": {"og:title": "Burger King", "title": "Burger King"},
+        "jsonld": {
+            "@type": "Article",
+            "datePublished": "2003-01-04T20:22:57Z",
+            "dateModified": "2026-12-17T09:02:42Z",
+        },
+    }
+    assert published_date(body) == ("2003-01-04", "structured data")

@@ -549,3 +549,29 @@ def test_a_failing_loop_is_recorded_and_changes_nothing(repo, run):
     artifact, merged = _step(repo, run, ask=broken)
     assert artifact["status"] == "failed" and "outcome stands" in artifact["reason"]
     assert merged is None
+
+
+def test_counted_items_are_eligible_only_from_public_sources():
+    from edge.research import refutations
+
+    signal = {"statement": "Opened a tender", "date": "2026-11-02", "within_window": True,
+              "source_id": "news:n", "quote": "q"}  # fmt: skip
+    m = _matrix("Direct", timing=[signal])
+    o = decide(m, {"client_doc", "principal_doc", "news"}, set(), confirmed={"N1", "timing:0"})
+    assert o["outcome"] == "Pursue"
+    items = {i["id"]: i for i in eligible_items(o, m, ORG, TODAY)}
+    assert items["timing:0"]["counted"] and "cancelled" in items["timing:0"]["question"]
+    private = _matrix("Direct", timing=[signal | {"source_id": "client_doc:c"}])
+    o = decide(private, {"client_doc", "principal_doc"}, set(), confirmed={"N1", "timing:0"})
+    assert "timing:0" not in {i["id"] for i in eligible_items(o, private, ORG, TODAY)}
+    # refuted and counted: a dispute; refuted but not counted, or not found: nothing
+    f = {"source_id": "s", "sentences": [1], "quote": "q", "quote_parts": ["q"], "value": "v"}
+    assert [
+        d["item"]
+        for d in refutations([{"id": "timing:0", "counted": True, "status": REFUTED, "finding": f}])
+    ] == ["timing:0"]
+    assert refutations([{"id": "timing", "counted": False, "status": REFUTED, "finding": f}]) == []
+    assert (
+        refutations([{"id": "timing:0", "counted": True, "status": NOT_FOUND, "finding": None}])
+        == []
+    )

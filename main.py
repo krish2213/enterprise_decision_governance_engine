@@ -1083,11 +1083,23 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 tools=_research_tools,
                 on_step=_on_research_step,
             )
-            if merged is not None:
-                matrix = merged
-                repo.save_artifact(run_id, "need_matrix", matrix)
-                _state["need_matrix"] = matrix
-                _state["evidence"] = evidence_summary(matrix)
+            disputes = result_research.get("disputes") or []
+            if disputes:
+                # A refuted item the outcome rested on is disputed like a review challenge,
+                # and the cross-check judges the refutation (owner, 2026-12-26).
+                result_review = {
+                    **result_review,
+                    "accepted": [*(result_review.get("accepted") or []), *disputes],
+                    "disputed": sorted(
+                        set(result_review.get("disputed") or []) | {d["item"] for d in disputes}
+                    ),
+                }
+            if merged is not None or disputes:
+                if merged is not None:
+                    matrix = merged
+                    repo.save_artifact(run_id, "need_matrix", matrix)
+                    _state["need_matrix"] = matrix
+                    _state["evidence"] = evidence_summary(matrix)
                 result_cc = _cross_check(matrix, result_review)
                 repo.save_artifact(run_id, "cross_check", result_cc)
                 _state["check_status"] = result_cc["check_status"]
