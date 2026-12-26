@@ -44,7 +44,7 @@ class Evidence(BaseModel):
 class Claim(BaseModel):
     id: str  # "N1", "N1:match", "size", "timing:0", "challenge:0"
     item: str  # the matrix item the claim is about: "N1", "size", "timing:0"
-    kind: Literal["need", "match", "deal_breaker", "timing", "challenge"]
+    kind: Literal["need", "match", "requirement", "deal_breaker", "timing", "challenge"]
     claim: str
     evidence: list[Evidence]
 
@@ -157,6 +157,10 @@ def _finding(m: dict, o: dict, item: str | None) -> str:
                 f'"{s.get("statement")}" is a current project, tender, expansion or '
                 "leadership change"
             )
+    for r in m.get("requirements") or []:
+        if r.get("id") == item:
+            verb = "meets" if r.get("status") == "met" else "does not meet"
+            return f'the seller {verb} the supplier requirement "{r.get("statement")}"'
     check = (o.get("deal_breakers") or {}).get(item or "")
     if check:
         return f"the {item} deal-breaker check is {check.get('status')}"
@@ -203,6 +207,38 @@ def build_claims(
                             service.get("source_id"),
                             match.get("service_quote_parts") or _parts(service),
                         ),
+                    ],
+                )
+            )
+    for r in m.get("requirements") or []:
+        rid = r.get("id")
+        client_ev = _evidence(sources, r.get("source_id"), _parts(r))
+        claims.append(
+            Claim(
+                id=rid,
+                item=rid,
+                kind="requirement",
+                claim=f"The client requires this of its suppliers ({r.get('level')}): "
+                f"{r.get('statement')}",
+                evidence=[client_ev],
+            )
+        )
+        if r.get("status") in ("met", "not_met"):
+            what = r.get("standard") or r.get("statement")
+            verb = {"held": "meets", "not_held": "does not meet", "planned": "is working towards"}
+            claims.append(
+                Claim(
+                    id=f"{rid}:seller",
+                    item=rid,
+                    kind="requirement",
+                    claim=(
+                        f"The seller's own text says it {verb.get(r.get('credential_kind'), 'meets')} "
+                        f"exactly this: {what}. The same standard, not a similar one."
+                    ),
+                    evidence=[
+                        _evidence(
+                            sources, r.get("credential_source_id"), r.get("credential_quote_parts")
+                        )
                     ],
                 )
             )

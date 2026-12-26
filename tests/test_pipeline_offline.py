@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from edge.outcome import RUBRIC_VERSION
 from model_schemas import (
     ApproverNote,
     ClientContext,
@@ -170,7 +171,7 @@ def test_need_matrix_outcome_review_note_and_report_are_stored(pipeline, repo, m
     # One Direct stated priority, no timing signal, nothing failed: rule 5, Monitor.
     o = repo.get_artifact(run_id, "outcome")
     assert (o["outcome"], o["rule"]) == ("Monitor", 5)
-    assert o["rubric_version"] == "3"
+    assert o["rubric_version"] == RUBRIC_VERSION
     review = repo.get_artifact(run_id, "review")
     assert review["review_status"] == "completed" and review["disputed"] == []
     assert [c[0] for c in pipeline.fake_ask.calls] == ["advocate", "skeptic"]

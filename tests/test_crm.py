@@ -230,6 +230,11 @@ def test_description_states_outcome_rule_counts_and_check_status():
         "Disputed (review or cross-check): N3" in text and "Check status: Not cross-checked" in text
     )
     assert "Could change: nothing open" in text
+    assert "Supplier requirements: none stated" in text
+    outcome["requirements"] = [{"id": "R1", "level": "mandatory", "status": "met"}]
+    assert "Supplier requirements: R1 mandatory met (self-declared)" in crm.build_description(
+        outcome, "x"
+    )
     outcome["could_change"] = [{"text": "If N3 is cleared of its dispute: Pursue (rule 6)."}]
     assert "Could change: If N3 is cleared" in crm.build_description(outcome, "x")
     assert "score" not in text.lower()

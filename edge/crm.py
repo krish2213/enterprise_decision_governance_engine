@@ -101,6 +101,11 @@ def build_description(
     c = outcome.get("counts") or {}
     disputed = outcome.get("disputed") or []
     could = [x.get("text") for x in outcome.get("could_change") or []][:3]
+    reqs = [
+        f"{r.get('id')} {r.get('level')} {str(r.get('status')).replace('_', ' ')}"
+        + (" (self-declared)" if r.get("status") == "met" else "")
+        for r in outcome.get("requirements") or []
+    ]
     head = ""
     if override:
         head = (
@@ -114,6 +119,7 @@ def build_description(
         f"Needs: {c.get('direct', 0)} direct, {c.get('partial', 0)} partial, "
         f"{c.get('none', 0)} none, {c.get('unknown', 0)} unknown\n"
         f"Disputed (review or cross-check): {', '.join(disputed) if disputed else 'none'}\n"
+        f"Supplier requirements: {', '.join(reqs) if reqs else 'none stated'}\n"
         f"Check status: {check_status}\n"
         f"Could change: {' '.join(could) if could else 'nothing open'}\n\n"
         f"Suitability: {suitability or 'not available'}\n\n"

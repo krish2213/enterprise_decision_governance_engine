@@ -82,20 +82,25 @@ def challengeable(matrix: dict, outcome: dict) -> dict[str, set[str]]:
     count against the lead (a None, Partial or Unknown label; a proven deal-breaker);
     the Skeptic against findings that count for it (a Direct or Partial label; a timing
     signal in the window; a deal-breaker check that came out clear or found nothing).
-    Either way an accepted challenge can only make the outcome more cautious."""
+    Supplier requirements too: the Advocate may challenge one found not met, the Skeptic
+    one found met. A disputed requirement is unresolved (Qualify Further at most), so
+    either way an accepted challenge can only make the outcome more cautious."""
+    status = {r.get("id"): r.get("status") for r in matrix.get("requirements") or []}
     labels = {n.get("id"): (n.get("match") or {}).get("label") for n in matrix.get("needs") or []}
     checks = (outcome or {}).get("deal_breakers") or {}
     signals = (matrix.get("timing") or {}).get("signals") or []
     return {
         "advocate": {i for i, lbl in labels.items() if lbl in ("None", "Partial", "Unknown")}
-        | {k for k in DEAL_BREAKERS if (checks.get(k) or {}).get("status") == "proven"},
+        | {k for k in DEAL_BREAKERS if (checks.get(k) or {}).get("status") == "proven"}
+        | {i for i, st in status.items() if st == "not_met"},
         "skeptic": {i for i, lbl in labels.items() if lbl in ("Direct", "Partial")}
         | {f"timing:{i}" for i, s in enumerate(signals) if s.get("within_window")}
         | {
             k
             for k in DEAL_BREAKERS
             if (checks.get(k) or {}).get("status") in ("clear", "not_found")
-        },
+        }
+        | {i for i, st in status.items() if st == "met"},
     }
 
 
@@ -180,7 +185,24 @@ def _items_for_prompt(matrix: dict, outcome: dict) -> dict:
         {"item": k, **{f: v for f, v in c.items() if f in ("status", "figure", "minimum", "quote")}}
         for k, c in ((outcome or {}).get("deal_breakers") or {}).items()
     ]
-    return {"needs": needs, "timing_signals": timing, "deal_breaker_checks": checks}
+    requirements = [
+        {
+            "item": r.get("id"),
+            "requirement": r.get("statement"),
+            "standard": r.get("standard"),
+            "level": r.get("level"),
+            "status": r.get("status"),
+            "requirement_quote": r.get("quote"),
+            "seller_quote": QUOTE_JOIN.join(r.get("credential_quote_parts") or []),
+        }
+        for r in matrix.get("requirements") or []
+    ]
+    return {
+        "needs": needs,
+        "supplier_requirements": requirements,
+        "timing_signals": timing,
+        "deal_breaker_checks": checks,
+    }
 
 
 def review_prompt(matrix: dict, outcome: dict, sources: dict[str, str], targets: set[str]) -> str:

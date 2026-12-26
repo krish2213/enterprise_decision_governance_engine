@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from edge.outcome import RUBRIC_VERSION
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import export_run  # noqa: E402
@@ -209,7 +211,7 @@ def _outcome_run(repo):
 
 def test_outcome_runs_export_the_rule_items_and_challenges(repo):
     s = export_run.build_summary(repo, _outcome_run(repo))
-    assert s["rubric"] == "rubric v3" and "dimensions" not in s
+    assert s["rubric"] == f"rubric v{RUBRIC_VERSION}" and "dimensions" not in s
     assert (s["final"]["outcome"], s["final"]["rule"]) == ("Monitor", 5)
     assert s["final"]["check_status"] == "Not cross-checked"
     assert s["final"]["deal_breakers"]["size"] == "not_found"

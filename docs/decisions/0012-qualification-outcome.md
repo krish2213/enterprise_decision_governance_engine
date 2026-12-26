@@ -70,6 +70,24 @@ A check is **unknown** only when its sources failed or were never collected. Sea
 - **Challenges are checked too:** live run 95c6e06e showed weak challenges disputing items, because the arbiter only proves the quote exists. A challenge the cross-check rejects no longer disputes its item. This is the cross-check judging support, as above, applied to the review's own claims.
 - **Partial results:** if some batches fail, the judged claims stand and the run reads "Partly cross-checked", naming how many were judged.
 - **Pursue needs confirmation (rubric 3, owner 2026-12-25):** live run 9ec1f60a reached Pursue on three timing signals (holiday traffic, a promotion, a product launch) that the prompt excludes and the cross-check never judged, because their batch failed. Once the cross-check has run, Pursue needs at least one Direct stated-priority match and one timing signal in the window whose claims the cross-check judged supported. Without a confirmed match the run is Qualify Further (rule 4); with a match but no confirmed timing it is Monitor (rule 5); a gap names each unconfirmed item. If Groq is unavailable, no run is Pursue. No other outcome changes. This narrows the earlier "the outcome stands" for Pursue only. Runs before this record rubric 2.
+- **Supplier requirements (rubric 4, owner 2026-12-26):** the synthetic runs showed conditions such as "suppliers must hold Halal certification" recorded as client needs and matched to services almost at random. A supplier requirement is any condition a supplier must meet to be considered: a certification, licence, law, security or privacy standard, data location, insurance or similar. It is not a service, and nothing in the code names a certification or an industry: EDGE must work for any industry and country.
+  - **Listing and checking:** the Synthesizer lists requirements (statement, exact standard name as written, mandatory or preferred, whole deal or part), and mixed sentences are split into need, requirement and timing signal. The Company Analyst lists the seller's credentials, each held, not held or planned and cited. The Scorer checks each requirement against those credentials, in the same call as the need labels, as Met, Not met or Unknown. Code then verifies the result:
+    - Met needs a held credential.
+    - Not met needs a not-held or planned statement.
+    - Silence is Unknown.
+    - One standard is never equal to another: the requirement's exact name must appear in the seller's quote.
+    - A standard name not in the client's own text drops the requirement.
+    - A need that names a requirement's standard is dropped, so a met requirement never counts as a Direct match.
+    - Every seller statement is labelled self-declared. There is no certificate upload yet, so nothing is labelled as certified.
+  - **Effect on the outcome:**
+    - Rule 1: a mandatory requirement that applies to the whole deal, is proven not met and has no stated plan to meet it gives Do Not Pursue.
+    - Rule 4: any other unresolved mandatory requirement (unknown, disputed, not met with a stated plan, or not met for part of the deal only) gives Qualify Further.
+    - Preferred requirements are shown as gaps and never gate.
+  - **Review, cross-check and explanation:**
+    - The Advocate may challenge a requirement found not met; the Skeptic may challenge one found met.
+    - The cross-check judges the client's quote and the seller's statement.
+    - "What could change the outcome" tries each unresolved mandatory requirement as met and as not met.
+  - **Limit:** a stated plan counts as a way to meet the requirement in time; its date is not compared with any deadline the client gives.
 - **Retry:** claims left without a verdict are sent once more in batches half the size; every batch failure is recorded with its claims and cause.
 - **Limits:** from configuration (owner's Groq console, 2026-12-25). Each request stays under 5,000 tokens including the reply and the reasoning; requests are spaced to 10 a minute and 8,000 tokens a minute.
 
