@@ -41,35 +41,42 @@ def uploads_enabled() -> bool:
     return os.getenv("EDGE_UPLOADS_ENABLED", "true").strip().lower() in ("1", "true", "yes")
 
 
-_PDF_TEXT_CHECK_PAGES = 20
+NO_TEXT = "File has no readable text"
 
 
-def check_pdf(data: bytes) -> None:
+def _characters(text: str) -> int:
+    return len(" ".join(text.split()))
+
+
+def check_pdf(data: bytes) -> dict:
     """Parse the PDF now so a bad file fails at upload, not later in the run.
-    Rejects unreadable, encrypted, page-less and text-less (e.g. scanned) PDFs.
-    Raises ValueError with a message safe to show the user."""
+    Rejects unreadable, encrypted, page-less and text-less (e.g. scanned) PDFs. Returns
+    {"pages", "characters"}: what was read. Raises ValueError with a message safe to
+    show the user."""
     from pypdf import PdfReader
 
     try:
         reader = PdfReader(io.BytesIO(data))
         encrypted = reader.is_encrypted
-        pages = [] if encrypted else reader.pages[:_PDF_TEXT_CHECK_PAGES]
         page_count = 0 if encrypted else len(reader.pages)
-        has_text = any((page.extract_text() or "").strip() for page in pages)
+        text = "" if encrypted else " ".join(p.extract_text() or "" for p in reader.pages)
     except Exception as e:  # any parser error means the file is unusable
         raise ValueError(f"File is not a readable PDF ({type(e).__name__}).") from e
     if encrypted:
         raise ValueError("PDF is encrypted; upload an unencrypted copy.")
     if page_count == 0:
         raise ValueError("File is not a readable PDF (no pages).")
-    if not has_text:
+    if not text.strip():
         raise ValueError(
-            "PDF has no extractable text in its first pages (scanned PDFs are not supported)."
+            f"{NO_TEXT}: no extractable text was found (scanned PDFs are not supported)."
         )
+    return {"pages": page_count, "characters": _characters(text)}
 
 
-def validate_upload(data: bytes, safe_name: str) -> None:
-    """Check size and that the content matches the extension. Raises ValueError."""
+def validate_upload(data: bytes, safe_name: str) -> dict:
+    """Check size and that the content matches the extension, and that it has readable
+    text. Returns {"pages", "characters"} (pages is None for a text file). Raises
+    ValueError."""
     if not data:
         raise ValueError("File is empty.")
     if len(data) > max_upload_bytes():
@@ -78,14 +85,16 @@ def validate_upload(data: bytes, safe_name: str) -> None:
     if ext == "pdf":
         if not data.startswith(b"%PDF-"):
             raise ValueError("File does not look like a PDF.")
-        check_pdf(data)
-    if ext == "txt":
-        if b"\x00" in data:
-            raise ValueError("Text file contains binary data.")
-        try:
-            data.decode("utf-8")
-        except UnicodeDecodeError as e:
-            raise ValueError("Text file is not valid UTF-8.") from e
+        return check_pdf(data)
+    if b"\x00" in data:
+        raise ValueError("Text file contains binary data.")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError("Text file is not valid UTF-8.") from e
+    if not text.strip():
+        raise ValueError(f"{NO_TEXT}: the file holds only spaces or blank lines.")
+    return {"pages": None, "characters": _characters(text)}
 
 
 def _check_run_id(run_id: str) -> str:

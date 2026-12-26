@@ -28,7 +28,7 @@ import edge  # noqa: E402
 from edge import files as edge_files  # noqa: E402
 from edge.access import is_owner, require_access  # noqa: E402
 from edge.crm import crm_status  # noqa: E402
-from edge.errors import public_message  # noqa: E402
+from edge.errors import public_message, safe_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
 from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
 
@@ -143,7 +143,7 @@ def upload_principal():
     try:
         filename = edge_files.sanitize_filename(file.filename)
         data = file.read()
-        edge_files.validate_upload(data, filename)
+        read = edge_files.validate_upload(data, filename)
     except ValueError as e:
         return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
     try:
@@ -161,6 +161,7 @@ def upload_principal():
             {
                 "success": True,
                 "filename": filename,
+                "read": read,
                 "message": f'"{filename}" uploaded and indexed successfully.',
             }
         )
@@ -182,7 +183,7 @@ def upload_client():
     try:
         safe_name = edge_files.sanitize_filename(file.filename)
         data = file.read()
-        edge_files.validate_upload(data, safe_name)
+        read = edge_files.validate_upload(data, safe_name)
     except ValueError as e:
         return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
     stored_name, path = edge_files.stage_upload(data, safe_name)
@@ -194,6 +195,7 @@ def upload_client():
             "success": True,
             "filename": stored_name,
             "upload_id": upload_id,
+            "read": read,
             "message": f'"{stored_name}" uploaded. It will be used by the run you start next.',
         }
     )
@@ -332,6 +334,15 @@ _EMPTY_STATUS = {
 }
 
 
+def _safe_error_rows(rows: list[dict]) -> list[dict]:
+    """Errors in a run view, for everyone: no context and a safe message."""
+    return [
+        {k: v for k, v in e.items() if k != "context"}
+        | {"error_message": safe_message(e.get("error_message"))}
+        for e in rows
+    ]
+
+
 def _status_payload(run: dict) -> dict:
     repo = _repo()
     run_id = run["run_id"]
@@ -362,10 +373,10 @@ def _status_payload(run: dict) -> dict:
         "audit": repo.list_audit(run_id),
         "pipeline_output": pipeline if is_complete else None,
         "partial_output": partial if is_failed else None,
-        "errors": [e for e in errors if not e["resolved"]][-10:],
-        "recovered_errors": recovered,
+        "errors": _safe_error_rows([e for e in errors if not e["resolved"]][-10:]),
+        "recovered_errors": _safe_error_rows(recovered),
         "has_recovery": bool(recovered) and is_complete,
-        "error_message": run["error_message"],
+        "error_message": safe_message(run["error_message"]) if run["error_message"] else None,
         "usage": repo.usage_summary(run_id),
     }
 
@@ -413,19 +424,46 @@ def get_status(org_name):
 @app.route("/api/runs", methods=["GET"])
 def list_runs():
     """Past runs, newest first: all with the code; for visitors, public samples only."""
-    from edge.public_view import run_summary
+    from edge.needs import evidence_summary
+    from edge.public_view import cross_check_counts, evidence_strength, run_summary
 
     repo = _repo()
     public = repo.public_run_ids()
+    runs = repo.list_runs(limit=50, run_ids=None if _owner() else public)
+    ids = [r["run_id"] for r in runs]
+    arts = repo.artifacts_for(ids, ("pipeline", "need_matrix", "cross_check"))
+    states = repo.states_for(ids)
     rows = []
-    for run in repo.list_runs(limit=50, run_ids=None if _owner() else public):
+    for run in runs:
         rid = run["run_id"]
-        rows.append(
-            run_summary(
-                run, repo.get_artifact(rid, "pipeline"), repo.get_decision(rid), rid in public
-            )
-        )
+        a = arts.get(rid, {})
+        row = run_summary(run, a.get("pipeline"), repo.get_decision(rid), rid in public)
+        matrix, cc = a.get("need_matrix"), a.get("cross_check")
+        claims = evidence_summary(matrix) if matrix else None
+        row |= {
+            "run_seconds": _run_seconds(run, states.get(rid) or {}),
+            "claims_verified": claims["verified"] if claims else None,
+            "claims_total": claims["total"] if claims else None,
+            "cross_check": cross_check_counts(cc),
+            "evidence_strength": evidence_strength(cc, matrix),
+        }
+        rows.append(row)
     return jsonify({"runs": rows, "read_only": not _owner()})
+
+
+def _run_seconds(run: dict, state: dict) -> float | None:
+    """How long the analysis ran: first to last timeline entry; None while running."""
+    from datetime import datetime
+
+    timeline = state.get("timeline") or []
+    if run["status"] in ACTIVE_STATUSES or len(timeline) < 2:
+        return None
+    try:
+        a = datetime.fromisoformat(timeline[0]["timestamp"])
+        b = datetime.fromisoformat(timeline[-1]["timestamp"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return round((b - a).total_seconds(), 1)
 
 
 @app.route("/api/runs/<run_id>", methods=["GET"])
@@ -457,7 +495,77 @@ def get_run(run_id):
     # What approving will do: whether anything is really sent to the CRM.
     payload["crm"] = crm_status()
     payload["public_sample"] = repo.is_public_sample(run_id)
+    payload |= _run_extras(repo, run_id, payload)
     return jsonify(_viewer_payload(payload))
+
+
+def _run_extras(repo, run_id: str, payload: dict) -> dict:
+    """Open items for every outcome, links behind public sources, evidence strength and
+    the pushed Zoho lead (owner, 2026-12-26)."""
+    from edge.crm import crm_lead
+    from edge.outreach import client_rejected_requirements, open_items
+    from edge.public_view import evidence_strength, source_links
+
+    outcome, matrix, cc = payload["outcome"], payload["need_matrix"], payload["cross_check"]
+    items = open_items(outcome, matrix, client_rejected_requirements(matrix, cc)) if outcome else []
+    return {
+        "open_items": items,
+        "sources": source_links(repo, run_id, matrix),
+        "evidence_strength": evidence_strength(cc, matrix),
+        "crm_lead": crm_lead(repo.get_artifact(run_id, "zoho")),
+    }
+
+
+@app.route("/api/runs/<run_id>/progress", methods=["GET"])
+def get_run_progress(run_id):
+    """A light view for polling while a run is in progress: stages with status and times,
+    the current agent and tool, each agent's first start and short findings. Never
+    builds the evidence. Same privacy as GET /api/runs/<run_id>."""
+    from edge.progress import progress
+
+    repo = _repo()
+    run = repo.get_run(run_id)
+    if not _visible(run):
+        return _run_not_found()
+    kinds = ("need_matrix", "outcome", "cross_check", "research")
+    artifacts = repo.artifacts_for([run_id], kinds).get(run_id, {})
+    body = progress(
+        run,
+        repo.get_state(run_id),
+        repo.list_steps(run_id),
+        artifacts,
+        run["status"] in ACTIVE_STATUSES,
+        _now(),
+    )
+    return jsonify(body | {"read_only": not _owner()})
+
+
+@app.route("/api/runs/<run_id>/errors", methods=["GET"])
+@require_access
+def get_run_errors(run_id):
+    """The run's error log: time, stage, agent, error type and a safe message only."""
+    from edge.public_view import safe_errors
+
+    repo = _repo()
+    if not repo.get_run(run_id):
+        return _run_not_found()
+    return jsonify({"run_id": run_id, "errors": safe_errors(repo.list_errors(run_id))})
+
+
+@app.route("/api/audit", methods=["GET"])
+def get_audit():
+    """Audit events across runs, newest first: all runs with the code; public samples
+    only without it, with approver names hidden. ?limit= (1-500, default 100)."""
+    from edge.public_view import redact_audit
+
+    try:
+        limit = min(500, max(1, int(request.args.get("limit", 100))))
+    except ValueError:
+        limit = 100
+    repo = _repo()
+    owner = _owner()
+    events = repo.list_audit_all(limit, None if owner else repo.public_run_ids())
+    return jsonify({"events": events if owner else redact_audit(events), "read_only": not owner})
 
 
 @app.route("/api/runs/<run_id>/public", methods=["POST"])
@@ -624,7 +732,9 @@ def _download_body(run_id: str, kind: str):
     if kind == "toollog":
         return repo.list_tool_logs(run_id)
     if kind == "errors":
-        return repo.list_errors(run_id)
+        from edge.public_view import safe_errors
+
+        return safe_errors(repo.list_errors(run_id))
     return repo.get_artifact(run_id, kind)
 
 
@@ -691,6 +801,7 @@ def get_run_outreach(run_id):
 
 
 @app.route("/healthz", methods=["GET"])
+@app.route("/api/healthz", methods=["GET"])
 def healthz():
     """Liveness plus a database round trip."""
     from sqlalchemy import text

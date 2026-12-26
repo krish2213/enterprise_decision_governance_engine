@@ -28,3 +28,26 @@ def public_message(text: object, limit: int = MAX_LENGTH) -> str:
     if len(s) > limit:
         s = s[: limit - 1].rstrip() + "…"
     return s or "Unexpected error; see the server logs."
+
+
+# Text the model or a document produced, quoted inside an exception message (pydantic's
+# "input_value=..." or a long quoted string). It may come from an uploaded document.
+_INPUT_VALUE = re.compile(r"input_value=.*?(?=,\s*input_type=|$)", re.DOTALL)
+_LONG_QUOTE = re.compile(r"(['\"])[^'\"]{25,}\1")
+
+
+def safe_message(text: object) -> str:
+    """The error text the API and the error log show (owner, 2026-12-26): public_message,
+    then no keys or tokens (the log redaction), no access code, and no quoted input text.
+    Text a library writes unquoted cannot be told apart from its own words, so the
+    messages EDGE writes itself never include document text."""
+    from edge.access import configured_code
+    from edge.logging_setup import redact
+
+    s = _INPUT_VALUE.sub("input_value=[text removed]", str(text or ""))
+    s = _LONG_QUOTE.sub(r"\1[text removed]\1", s)
+    s = redact(public_message(s))
+    code = configured_code()
+    if code and code in s:
+        s = s.replace(code, "[REDACTED]")
+    return s

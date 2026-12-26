@@ -81,6 +81,17 @@ def _requirement_items(outcome: dict, matrix: dict | None, client_rejected: set[
     return out
 
 
+def client_rejected_requirements(matrix: dict | None, cross_check: dict | None) -> set[str]:
+    """Requirements whose client-side claim the cross-check rejected: the first call asks
+    whether the client requires them (owner, 2026-12-26)."""
+    req_ids = {r.get("id") for r in (matrix or {}).get("requirements") or []}
+    return {
+        v.get("id")
+        for v in (cross_check or {}).get("verdicts") or []
+        if v.get("supported") is False and v.get("id") in req_ids
+    }
+
+
 def open_items(
     outcome: dict, matrix: dict | None = None, client_rejected: set[str] | frozenset = frozenset()
 ) -> list[dict]:

@@ -58,6 +58,28 @@ def crm_mode() -> str:
     return mode
 
 
+# The link to a lead in Zoho CRM (India), with {lead_id}. None until a real push confirms
+# the format (docs/BLOCKERS.md B6); until then only the lead id is returned, never a link.
+ZOHO_LEAD_URL: str | None = None
+
+
+def crm_lead(zoho: dict | None) -> dict:
+    """The pushed lead for the UI: its status, the real Zoho lead id, and a link only when
+    the link format is confirmed. A test fake's lead (adapter "mock"), a failed push or a
+    push without an id gives no id: nothing is made up."""
+    z = zoho or {}
+    real = z.get("adapter") == "zoho" and z.get("status") == "success" and z.get("zoho_lead_id")
+    lead_id = str(z["zoho_lead_id"]) if real else None
+    link = ZOHO_LEAD_URL.format(lead_id=lead_id) if lead_id and ZOHO_LEAD_URL else None
+    if link:
+        reason = None
+    elif lead_id:
+        reason = "The Zoho lead link format is not confirmed yet."
+    else:
+        reason = "No lead has been pushed to Zoho CRM."
+    return {"status": z.get("status"), "lead_id": lead_id, "link": link, "link_reason": reason}
+
+
 def crm_status() -> dict:
     """What approving a run will do, for the Approval screen (owner, 2026-12-26): the
     mode, whether a lead is really sent, and a plain message. No setting values beyond
