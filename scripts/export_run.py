@@ -158,6 +158,10 @@ def _outcome_summary(
                 k: v.get("status") for k, v in (outcome.get("deal_breakers") or {}).items()
             },
             "timing_in_window": outcome.get("timing_in_window"),
+            "supplier_requirements": [
+                {k: r.get(k) for k in ("id", "level", "scope", "status", "plan", "basis", "gating")}
+                for r in outcome.get("requirements") or []
+            ],
             "disputed": outcome.get("disputed") or [],
             "review_status": run.get("review_status"),
             "outcome_before_review": review.get("outcome_before"),

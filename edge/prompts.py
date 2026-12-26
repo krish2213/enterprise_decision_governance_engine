@@ -9,13 +9,18 @@ _CITE = (
 )
 
 SERVICE_RULES = (
-    "SERVICES AND LIMITS (required keys 'services' and 'limits', from the principal's "
-    "documents only):\n"
+    "SERVICES, CREDENTIALS AND LIMITS (required keys 'services', 'credentials' and 'limits', "
+    "from the principal's documents only):\n"
     "  services: one object per concrete service, product or delivery capacity the principal "
     "offers, with keys id (S1, S2, ...), statement, source_id, sentences. A stated capacity "
     "(for example 'supports over 4,000 locations' or '24/7 support in 40 countries') is its "
     "own service, with the number as stated, so a client's capacity requirement can be "
     "matched against it.\n"
+    "  credentials: one object per condition the principal says it meets, does not meet or "
+    "is working towards (a certification, licence, law, security or privacy standard, data "
+    "location, insurance), with keys id (K1, K2, ...), statement (as written, keeping each "
+    "standard's exact name), kind ('held', 'not_held' or 'planned'), source_id, sentences. "
+    "A sentence listing several gives one credential each. Credentials are not services.\n"
     "  limits: only what the documents state outright, with keys kind, value, source_id, "
     "sentences. kind 'min_employees' (value: the smallest client headcount served, digits "
     "only) or 'unsupported_regulation' (value: a regulation the principal says it cannot "
@@ -30,11 +35,22 @@ NEED_RULES = (
     "keys id (N1, N2, ...), statement, "
     "kind, source_id, sentences. kind is 'stated_priority' when the source presents it as a "
     "priority, goal or requirement, otherwise 'passing_mention'. A capacity the client "
-    "requires of a partner (scale, coverage, hours, certifications) is a need too. A need is "
+    "requires of a partner's service (scale, coverage, delivery time) is a need too. A need is "
     "something the client wants to gain, fix, change or obtain: a priority, goal, problem, "
     "gap or requirement. What the client already is or does (its size, locations, staff, "
     "menu, opening hours, history, design) is a description, not a need: leave it out. A "
     "source with no priority, problem or requirement gives an empty needs list.\n"
+    "  requirements: one object per condition a supplier must meet to be considered: a "
+    "certification, licence, law, security or privacy standard, data location, insurance "
+    "or similar. A requirement is not a service and never a need. Keys id (R1, R2, ...), "
+    "statement, standard (the exact name of the certification, licence, law or standard as "
+    "the cited text writes it, or null when none is named), level ('mandatory' when the "
+    "text says must, required or only; 'preferred' when it says preferred, ideally or a "
+    "plus), scope ('all' when it applies to the whole deal; 'part' when only to some "
+    "markets, products or sites), source_id, sentences. One requirement per standard.\n"
+    "  Split mixed sentences: 'We seek a certified supplier of X for our new plant opening in "
+    "May 2027' gives a need (X), a requirement (the certification) and a timing signal (the "
+    "opening), each citing the same sentence.\n"
     "  facts: only these kinds, each with keys kind, value, date (YYYY-MM-DD or YYYY-MM, or "
     "null), source_id, sentences: 'employees' (a stated headcount), 'regulation' (a "
     "regulation the client must meet), 'financial_distress' (only a dated bankruptcy or "
@@ -63,6 +79,15 @@ NEED_MATCH_RULES = (
     "reason names both figures.\n"
     "reason is one line. Use only the ids given; a match with an unknown id is discarded and "
     "the need stays Unknown.\n"
+    "REQUIREMENT CHECKS (required key 'requirement_checks'): for every item in the "
+    "ClientContext 'requirements' list, one object with keys requirement_id, status, "
+    "credential_id, reason, checked against the CompanyContext 'credentials' list only:\n"
+    "  Met     : a 'held' credential names the same requirement (credential_id required).\n"
+    "  Not met : a 'not_held' or 'planned' credential shows the principal does not meet it "
+    "yet (credential_id required).\n"
+    "  Unknown : no credential addresses it. Silence is Unknown, never Not met.\n"
+    "Never treat one standard as equal to another: a different standard, version or "
+    "jurisdiction is not Met, even if similar. Services never satisfy a requirement.\n"
 )
 
 _REVIEW_OUTPUT = (
@@ -79,7 +104,8 @@ ADVOCATE_SYSTEM = (
     "You are the Advocate in the review of a lead-qualification finding. Find items that "
     "count against the lead although a source sentence contradicts them: a need labelled "
     "None, Partial or Unknown that a principal sentence shows is served, or a deal-breaker "
-    "marked proven that a sentence contradicts. Argue only from sentences in the sources.\n"
+    "marked proven that a sentence contradicts, or a supplier requirement found not met "
+    "that a principal sentence shows is met. Argue only from sentences in the sources.\n"
     + _REVIEW_OUTPUT
 )
 
@@ -89,7 +115,9 @@ SKEPTIC_SYSTEM = (
     "label the cited service does not support (check stated figures such as locations, "
     "markets or days), a timing signal that is not a current project, tender, expansion or "
     "leadership change, or a deal-breaker check marked clear or not found that a sentence "
-    "shows may apply. Argue only from sentences in the sources.\n" + _REVIEW_OUTPUT
+    "shows may apply, or a supplier requirement found met although the principal's "
+    "sentence names a different standard, version or scope. Argue only from sentences in "
+    "the sources.\n" + _REVIEW_OUTPUT
 )
 
 REVIEW_TASK = (

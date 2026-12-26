@@ -81,6 +81,42 @@ class PrincipalLimit(Cited):
     value: str = Field(description="The stated minimum headcount, or the regulation's name")
 
 
+class Credential(Cited):
+    """What the seller's own documents say about a condition suppliers may have to meet: a
+    certification, licence, law, security or privacy standard, data location, insurance.
+    Self-declared: the seller's statement, not a certificate."""
+
+    id: str = Field(description="K1, K2, ... unique in this output")
+    statement: str = Field(description="The credential as the seller states it")
+    kind: Literal["held", "not_held", "planned"] = Field(
+        description="held: the seller says it has it; not_held: says it does not; "
+        "planned: says it is obtaining it (with a date if stated)"
+    )
+
+
+class SupplierRequirement(Cited):
+    """A condition a supplier must meet to be considered (not a service the client buys)."""
+
+    id: str = Field(description="R1, R2, ... unique in this output")
+    statement: str = Field(description="The condition, in your own words")
+    standard: str | None = Field(
+        default=None,
+        description="The exact name of the certification, licence, law or standard as the "
+        "cited text writes it; null when the condition names none (e.g. an insurance amount)",
+    )
+    level: Literal["mandatory", "preferred"]
+    scope: Literal["all", "part"] = Field(
+        description="all: applies to the whole deal; part: only to some markets, products or sites"
+    )
+
+
+class RequirementCheck(BaseModel):
+    requirement_id: str
+    status: Literal["Met", "Not met", "Unknown"]
+    credential_id: str | None = None
+    reason: str = Field(description="One line")
+
+
 class NeedMatch(BaseModel):
     need_id: str
     service_id: str | None = None
@@ -210,6 +246,83 @@ def _settings(limits: list[PrincipalLimit], min_employees: int, regulations: lis
     }
 
 
+# ── supplier requirements ────────────────────────────────────────────────────
+
+SELF_DECLARED = "self-declared"
+
+
+def _name(text: str | None) -> str:
+    """A name compared letter for letter: case, spaces and punctuation ignored."""
+    return re.sub(r"[\W_]+", "", (text or "").casefold())
+
+
+def names_standard(standard: str | None, text: str) -> bool:
+    """True when `text` names this exact standard. One standard is never taken for
+    another: the name must appear in full, so ISO 27001 does not match ISO 22000."""
+    key = _name(standard)
+    return bool(key) and key in _name(text)
+
+
+def _requirements(reqs, credentials, raws, dropped) -> list[dict]:
+    """Each verified requirement with the code-checked status against the seller's own
+    statements: met, not_met or unknown. Silence is unknown. A Scorer status that its
+    credential does not support falls back to unknown, with the reason kept."""
+    by_cred = {c.id: c for c in credentials}
+    checks: dict[str, RequirementCheck] = {}
+    ids = {r.id for r in reqs}
+    for raw in raws or []:
+        try:
+            c = RequirementCheck.model_validate(raw)
+        except ValidationError:
+            dropped.append(
+                {
+                    "item": "requirement_check",
+                    "id": _raw_id(raw, "requirement_id"),
+                    "reason": "invalid_item",
+                }
+            )
+            continue
+        if c.requirement_id not in ids or c.requirement_id in checks:
+            reason = "unknown_requirement" if c.requirement_id not in ids else "duplicate_check"
+            dropped.append({"item": "requirement_check", "id": c.requirement_id, "reason": reason})
+            continue
+        checks[c.requirement_id] = c
+    rows = []
+    for r in reqs:
+        c = checks.get(r.id)
+        cred = by_cred.get(c.credential_id) if c and c.credential_id else None
+        status, plan, note = "unknown", False, None
+        if c is None:
+            note = "Not checked by the Scorer."
+        elif c.status == "Unknown":
+            note = c.reason
+        elif cred is None:
+            note = "No valid seller statement cited; unknown."
+        elif r.standard and not names_standard(r.standard, cred.quote):
+            note = f"The cited seller statement does not name {r.standard}; unknown."
+        elif c.status == "Met" and cred.kind == "held":
+            status, note = "met", c.reason
+        elif c.status == "Not met" and cred.kind in ("not_held", "planned"):
+            status, plan, note = "not_met", cred.kind == "planned", c.reason
+        else:
+            note = f"The Scorer's '{c.status}' does not fit the seller's statement ({cred.kind}); unknown."
+        rows.append(
+            r.model_dump()
+            | {
+                "status": status,
+                "plan": plan,
+                "credential_id": cred.id if cred and status != "unknown" else None,
+                "credential_source_id": cred.source_id if cred and status != "unknown" else None,
+                "credential_kind": cred.kind if cred and status != "unknown" else None,
+                "credential_quote_parts": cred.quote_parts if cred and status != "unknown" else [],
+                "basis": SELF_DECLARED if status != "unknown" else None,
+                "reason": note,
+                "checked_by": "scorer" if c else "code",
+            }
+        )
+    return rows
+
+
 # ── the matrix ───────────────────────────────────────────────────────────────
 
 
@@ -250,6 +363,7 @@ def build_need_matrix(
     window_months: int | None = None,
     min_employees: int | None = None,
     unsupported_regulations: list[str] | None = None,
+    requirement_checks: list | None = None,
 ) -> dict:
     """The verified need matrix, timing signals, client facts and deal-breaker settings,
     with every dropped item and its reason. Settings not given come from configuration."""
@@ -278,8 +392,25 @@ def build_need_matrix(
         return ok
 
     services = verify(Service, "services", "principal", "service")
+    credentials = verify(Credential, "credentials", "principal", "credential")
     limits = verify(PrincipalLimit, "limits", "principal", "limit", "kind")
-    needs = verify(ClientNeed, "needs", "client", "need")
+    requirements = []
+    for r in verify(SupplierRequirement, "requirements", "client", "requirement"):
+        if r.standard and not names_standard(r.standard, r.quote):
+            dropped.append({"item": "requirement", "id": r.id, "reason": "standard_not_in_quote"})
+        else:
+            requirements.append(r)
+    needs = []
+    for n in verify(ClientNeed, "needs", "client", "need"):
+        # A condition on suppliers is a requirement, never a service need: it can never
+        # count as a Direct match.
+        same = next((r for r in requirements if names_standard(r.standard, n.statement)), None)
+        if same:
+            dropped.append(
+                {"item": "need", "id": n.id, "reason": "is_a_requirement", "requirement": same.id}
+            )
+        else:
+            needs.append(n)
     facts = verify(ClientFact, "facts", "client", "fact", "kind")
     timing = verify(TimingSignal, "timing_signals", "client", "timing", "statement")
 
@@ -330,6 +461,8 @@ def build_need_matrix(
             "in_window": sum(s["within_window"] for s in signals),
         },
         "facts": [f.model_dump() for f in facts],
+        "credentials": [c.model_dump() | {"basis": SELF_DECLARED} for c in credentials],
+        "requirements": _requirements(requirements, credentials, requirement_checks, dropped),
         "limits": [lim.model_dump() for lim in limits],
         "deal_breaker_settings": _settings(limits, min_employees, unsupported_regulations, dropped),
         "dropped": dropped,
@@ -340,7 +473,8 @@ def build_need_matrix(
 def evidence_summary(m: dict) -> dict:
     """How many cited items verified and how many failed (the citation pass rate the
     README reports). Counts every item kind the agents cite."""
-    verified = sum(len(m.get(k) or []) for k in ("services", "needs", "facts", "limits")) + len(
+    kinds = ("services", "needs", "facts", "limits", "credentials", "requirements")
+    verified = sum(len(m.get(k) or []) for k in kinds) + len(
         (m.get("timing") or {}).get("signals") or []
     )
     dropped = len(m.get("dropped") or [])

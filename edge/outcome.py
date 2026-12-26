@@ -6,10 +6,10 @@ rules and stops at the first that matches; agents never set the outcome. Missing
 do not decide the outcome are listed as gaps. No weights, thresholds or similarity scores.
 
 | Order | Condition | Outcome |
-| 1 | A deal-breaker is proven and not contradicted | Do Not Pursue |
+| 1 | A deal-breaker is proven and not contradicted, including a mandatory supplier requirement the seller does not meet (whole deal, no stated plan) | Do Not Pursue |
 | 2 | No proven client need, or no proven principal service | Insufficient Evidence |
 | 3 | Every need is labelled None | Do Not Pursue |
-| 4 | No Direct match on a stated priority, or a deal-breaker check unknown or disputed | Qualify Further |
+| 4 | No Direct match on a stated priority, or a deal-breaker check or mandatory supplier requirement unresolved | Qualify Further |
 | 5 | No dated timing signal within the timing window | Monitor |
 | 6 | Everything else | Pursue |
 """
@@ -19,8 +19,9 @@ from __future__ import annotations
 import copy
 import re
 
-RUBRIC_VERSION = "3"  # 1 = the weighted score; 2 = decision 0012; 3 = Pursue needs the
-# cross-check to confirm a Direct match and a timing signal (owner, 2026-12-25)
+RUBRIC_VERSION = "4"  # 1 = the weighted score; 2 = decision 0012; 3 = Pursue needs the
+# cross-check to confirm a Direct match and a timing signal (owner, 2026-12-25); 4 = supplier
+# requirements are checked apart from needs and can gate (owner, 2026-12-26)
 
 PURSUE = "Pursue"
 QUALIFY = "Qualify Further"
@@ -30,12 +31,17 @@ INSUFFICIENT = "Insufficient Evidence"
 OUTCOMES = (PURSUE, QUALIFY, MONITOR, DO_NOT_PURSUE, INSUFFICIENT)
 
 RULES = {
-    1: (DO_NOT_PURSUE, "A deal-breaker is proven and not contradicted."),
+    1: (
+        DO_NOT_PURSUE,
+        "A deal-breaker is proven and not contradicted, or a mandatory supplier requirement "
+        "for the whole deal is not met with no stated plan to meet it.",
+    ),
     2: (INSUFFICIENT, "No proven client need, or no proven principal service."),
     3: (DO_NOT_PURSUE, "Every client need is labelled None."),
     4: (
         QUALIFY,
-        "No Direct match on a stated priority, or a deal-breaker check is unknown or disputed.",
+        "No Direct match on a stated priority, or a deal-breaker check or mandatory supplier "
+        "requirement is unknown, disputed or not yet met.",
     ),
     5: (MONITOR, "No dated timing signal within the timing window."),
     6: (
@@ -143,6 +149,28 @@ def _distress(facts, present, failed):
     return {"status": "clear"}, mentions
 
 
+def _requirement_states(m: dict, disputed: set[str], assume: dict[str, str]) -> list[dict]:
+    """Each supplier requirement with its status (met, not_met, unknown or disputed) and
+    what it does to the outcome: deal_breaker (mandatory, whole deal, proven not met, no
+    stated plan), open (any other unresolved mandatory one) or none (met, or preferred)."""
+    out = []
+    for r in m.get("requirements") or []:
+        rid, status, plan = r.get("id"), r.get("status") or "unknown", bool(r.get("plan"))
+        if rid in assume:
+            status, plan = assume[rid], False
+        elif rid in disputed:
+            status = "disputed"
+        if r.get("level") != "mandatory" or status == "met":
+            gating = "none"
+        elif status == "not_met" and r.get("scope") == "all" and not plan:
+            gating = "deal_breaker"
+        else:
+            gating = "open"
+        keep = ("id", "statement", "standard", "level", "scope", "basis", "credential_id")
+        out.append({k: r.get(k) for k in keep} | {"status": status, "plan": plan, "gating": gating})
+    return out
+
+
 def decide(
     matrix: dict,
     source_kinds: set[str],
@@ -191,7 +219,13 @@ def _decide(
         if name in disputed and check["status"] != "not_applicable":
             check["status"] = "disputed"
     for name, status in (assume or {}).items():
-        checks[name]["status"] = status
+        if name in checks:
+            checks[name]["status"] = status
+    requirements = _requirement_states(
+        m, disputed, {k: v for k, v in (assume or {}).items() if k not in checks}
+    )
+    blocking = [r for r in requirements if r["gating"] == "deal_breaker"]
+    open_reqs = [r for r in requirements if r["gating"] == "open"]
 
     # A disputed need is still a verified need (rule 2), but its label is uncertain: it
     # cannot count towards Pursue (rule 4) and cannot make every need None (rule 3).
@@ -204,26 +238,37 @@ def _decide(
         s for i, s in enumerate(signals) if s.get("within_window") and f"timing:{i}" not in disputed
     ]
 
-    if any(c["status"] == "proven" for c in checks.values()):
+    if any(c["status"] == "proven" for c in checks.values()) or blocking:
         rule = 1
-        reason = "Proven: " + ", ".join(k for k, c in checks.items() if c["status"] == "proven")
+        proven = [k for k, c in checks.items() if c["status"] == "proven"]
+        proven += [f"supplier requirement {r['id']} not met ({r['statement']})" for r in blocking]
+        reason = "Proven: " + ", ".join(proven)
     elif not needs or not services:
         rule = 2
         reason = f"{len(needs)} proven client need(s), {len(services)} proven service(s)."
     elif len(undisputed) == len(needs) and all(label == "None" for label in labels):
         rule = 3
         reason = f"All {len(needs)} need(s) are labelled None."
-    elif not any(
-        (n.get("match") or {}).get("label") == "Direct" and n.get("kind") == "stated_priority"
-        for n in undisputed
-    ) or any(c["status"] in ("unknown", "disputed") for c in checks.values()):
+    elif (
+        not any(
+            (n.get("match") or {}).get("label") == "Direct" and n.get("kind") == "stated_priority"
+            for n in undisputed
+        )
+        or any(c["status"] in ("unknown", "disputed") for c in checks.values())
+        or open_reqs
+    ):
         rule = 4
         open_checks = [k for k, c in checks.items() if c["status"] in ("unknown", "disputed")]
-        reason = (
-            f"Deal-breaker check(s) open: {', '.join(open_checks)}."
-            if open_checks
-            else "No stated priority has a Direct match."
-        )
+        if open_checks:
+            reason = f"Deal-breaker check(s) open: {', '.join(open_checks)}."
+        elif open_reqs:
+            reason = (
+                "Mandatory supplier requirement(s) unresolved: "
+                + ", ".join(f"{r['id']} ({r['status']})" for r in open_reqs)
+                + "."
+            )
+        else:
+            reason = "No stated priority has a Direct match."
     elif not current:
         rule = 5
         reason = f"No dated timing signal in the last {(m.get('timing') or {}).get('window_months')} months."
@@ -272,9 +317,11 @@ def _decide(
             for label in ("Direct", "Partial", "None", "Unknown")
         },
         "deal_breakers": checks,
+        "requirements": requirements,
         "timing_in_window": len(current),
         "disputed": sorted(disputed),
         "gaps": _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed)
+        + _requirement_gaps(requirements)
         + unconfirmed,
     }
 
@@ -288,6 +335,9 @@ def subject(matrix: dict, item: str | None) -> str:
     for n in (matrix or {}).get("needs") or []:
         if n.get("id") == item:
             return n.get("statement") or ""
+    for r in (matrix or {}).get("requirements") or []:
+        if r.get("id") == item:
+            return r.get("statement") or ""
     if item.startswith("timing:") and item[7:].isdigit():
         signals = ((matrix or {}).get("timing") or {}).get("signals") or []
         i = int(item[7:])
@@ -297,6 +347,28 @@ def subject(matrix: dict, item: str | None) -> str:
         "regulation": "regulations",
         "distress": "financial distress",
     }.get(item, "")
+
+
+def _requirement_gaps(requirements: list[dict]) -> list[dict]:
+    """Supplier requirements not met or not known: mandatory ones gate (rule 1 or 4),
+    preferred ones are shown only."""
+    gaps = []
+    for r in requirements:
+        if r["status"] == "met" or r["status"] == "disputed":
+            continue  # met: nothing missing; disputed: listed with the disputes
+        if r["level"] == "mandatory":
+            how = {
+                "deal_breaker": "not met, no stated plan",
+                "open": "not met, plan stated"
+                if r["plan"]
+                else ("not met for part of the deal" if r["status"] == "not_met" else "unknown"),
+            }.get(r["gating"], r["status"])
+        else:
+            how = f"preferred, {r['status'].replace('_', ' ')}; does not gate"
+        gaps.append(
+            {"kind": "requirement", "id": r["id"], "text": f"{r['id']} ({how}): {r['statement']}"}
+        )
+    return gaps
 
 
 def _gaps(m, needs, labels, size, distress_mentions, distress, signals, disputed) -> list[dict]:
@@ -450,6 +522,22 @@ def could_change(
                     name,
                     f"a quoted headcount is below the minimum of {check['minimum']}",
                     {"assume": {name: "proven"}},
+                )
+            )
+    for r in base.get("requirements") or []:
+        if r["level"] != "mandatory" or r["status"] in ("met", "disputed"):
+            continue
+        rid = r["id"]
+        tries.append(
+            ("requirement", rid, f"the seller is found to meet {rid}", {"assume": {rid: "met"}})
+        )
+        if r["status"] == "unknown":
+            tries.append(
+                (
+                    "requirement",
+                    rid,
+                    f"the seller is found not to meet {rid}, with no plan",
+                    {"assume": {rid: "not_met"}},
                 )
             )
     for gap in base.get("gaps") or []:

@@ -467,8 +467,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             matrix = build_need_matrix(
                 _contexts.get("company", {}),
                 _contexts.get("client", {}),
-                _output_dict(output, "scorer_output_parse").get("need_matches") or [],
+                (scored := _output_dict(output, "scorer_output_parse")).get("need_matches") or [],
                 repo.list_sources(run_id),
+                requirement_checks=scored.get("requirement_checks") or [],
             )
             repo.save_artifact(run_id, "need_matrix", matrix)
             _state["need_matrix"] = matrix
@@ -833,13 +834,13 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "market position is it building toward over the next 3-5 years?\n\n"
                     + SERVICE_RULES
                     + "RULES: Set missing text fields to 'not_available'. Never invent. "
-                    "Output ONLY a valid JSON object with the 8 text keys plus 'services' and "
-                    "'limits'. No backticks."
+                    "Output ONLY a valid JSON object with the 8 text keys plus 'services', "
+                    "'credentials' and 'limits'. No backticks."
                 ),
                 expected_output=(
                     "Valid JSON matching CompanyContext: 8 text fields (precise phrase or "
-                    "'not_available'), 'services' and 'limits', each item citing source_id and "
-                    "sentence numbers."
+                    "'not_available'), 'services', 'credentials' and 'limits', each item citing "
+                    "source_id and sentence numbers."
                 ),
                 output_pydantic=CompanyContext,
                 agent=company_agent,
@@ -905,12 +906,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "direction suggest about long-term partnership value?\n\n"
                     + NEED_RULES
                     + "Output EXACTLY ONE valid JSON object with these 6 keys plus 'needs', "
-                    "'facts' and 'timing_signals'. "
+                    "'requirements', 'facts' and 'timing_signals'. "
                     "No duplicate structures. No extra keys. No backticks. No prose."
                 ),
                 expected_output=(
                     "A single valid JSON object matching ClientContext: 6 text fields, 'needs', "
-                    "'facts', 'timing_signals'. "
+                    "'requirements', 'facts', 'timing_signals'. "
                     "Each field populated with a precise intelligence phrase or 'not_available'."
                 ),
                 output_pydantic=ClientContext,
@@ -924,16 +925,19 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
             task_compatibility = Task(
                 description=(
-                    "Label every client need against the principal's services, in one answer. "
-                    "Use the 'needs' list of the ClientContext and the 'services' list of the "
-                    "CompanyContext in your task context. Call no tool.\n\n"
+                    "Label every client need against the principal's services, and check every "
+                    "supplier requirement against the principal's credentials, in one answer. "
+                    "Use the 'needs' and 'requirements' lists of the ClientContext and the "
+                    "'services' and 'credentials' lists of the CompanyContext in your task "
+                    "context. Call no tool.\n\n"
                     + NEED_MATCH_RULES
-                    + "Output ONLY a JSON object with the single key 'need_matches'. "
-                    "No backticks. No prose."
+                    + "Output ONLY a JSON object with the keys 'need_matches' and "
+                    "'requirement_checks'. No backticks. No prose."
                 ),
                 expected_output=(
                     "A JSON object matching NeedMatchResult: 'need_matches', one object per need "
-                    "with need_id, service_id, label and reason."
+                    "with need_id, service_id, label and reason; 'requirement_checks', one per "
+                    "requirement with requirement_id, status, credential_id and reason."
                 ),
                 output_pydantic=NeedMatchResult,
                 agent=compatibility_scorer,
@@ -1044,6 +1048,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         "deal_breaker_checks": {
                             k: v.get("status") for k, v in outcome["deal_breakers"].items()
                         },
+                        "supplier_requirements": [
+                            f"{r['id']} ({r['level']}, {r['status']}"
+                            + (f", {r['basis']}" if r.get("basis") else "")
+                            + f"): {r['statement']}"
+                            for r in outcome.get("requirements") or []
+                        ],
                         "gaps": [g["text"] for g in outcome["gaps"]],
                         "could_change": [c["text"] for c in outcome.get("could_change") or []],
                         "disputed": [

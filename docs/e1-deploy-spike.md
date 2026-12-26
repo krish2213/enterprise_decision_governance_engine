@@ -23,7 +23,7 @@ Host screens change. If a button or label is not where this says, look for the n
    - Region: **AWS Asia Pacific (Singapore)**, the same region as Render.
    - Postgres version: the default.
 3. Open **Connect**, choose the `neondb` database, and turn **Connection pooling off**. This gives the direct connection string (no `-pooler` in the host name). EDGE keeps at most a few connections of its own, so it does not need Neon's pooler.
-4. Copy the string. It looks like `postgresql://user:password@ep-....ap-southeast-1.aws.neon.tech/neondb?sslmode=require`. Paste it straight into Render in step 3. Do not save it anywhere else.
+4. Copy the string **with the password in it**. The password sits between `user:` and `@`. If the dialog shows it as `****`, click **Show password** first, or use the copy button, which copies the full string. It looks like `postgresql://user:password@ep-....ap-southeast-1.aws.neon.tech/neondb?sslmode=require`. Paste it straight into Render in step 3. Do not save it anywhere else.
 
 ## 2. Render (backend), about 10 min plus a 10–15 min build
 1. Sign up at render.com with GitHub. Give Render access to the `B2B_Agent` repository only.

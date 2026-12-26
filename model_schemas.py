@@ -1,6 +1,16 @@
 from pydantic import BaseModel, Field
 
-from edge.needs import ClientFact, ClientNeed, NeedMatch, PrincipalLimit, Service, TimingSignal
+from edge.needs import (
+    ClientFact,
+    ClientNeed,
+    Credential,
+    NeedMatch,
+    PrincipalLimit,
+    RequirementCheck,
+    Service,
+    SupplierRequirement,
+    TimingSignal,
+)
 
 
 class CompanyContext(BaseModel):
@@ -14,6 +24,7 @@ class CompanyContext(BaseModel):
     long_term_positioning: str
     # Decision 0012: services the needs are matched to, and quoted deal-breaker settings.
     services: list[Service] = Field(default_factory=list)
+    credentials: list[Credential] = Field(default_factory=list)
     limits: list[PrincipalLimit] = Field(default_factory=list)
 
 
@@ -26,6 +37,7 @@ class ClientContext(BaseModel):
     target_long_term_potential: str
     # Decision 0012: cited needs, deal-breaker facts and dated timing signals.
     needs: list[ClientNeed] = Field(default_factory=list)
+    requirements: list[SupplierRequirement] = Field(default_factory=list)
     facts: list[ClientFact] = Field(default_factory=list)
     timing_signals: list[TimingSignal] = Field(default_factory=list)
 
@@ -35,6 +47,7 @@ class NeedMatchResult(BaseModel):
     batched call. Code verifies each label (edge.needs) and decides the outcome."""
 
     need_matches: list[NeedMatch] = Field(default_factory=list)
+    requirement_checks: list[RequirementCheck] = Field(default_factory=list)
 
 
 class ApproverNote(BaseModel):

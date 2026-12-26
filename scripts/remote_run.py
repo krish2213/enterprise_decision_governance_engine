@@ -262,6 +262,19 @@ def _need_lines(m: dict | None) -> list[str]:
         out.append(
             f"fact:          {f.get('kind')}: {_short(f.get('value'))} [{f.get('source_id')}]"
         )
+    for c in m.get("credentials") or []:
+        out.append(
+            f"credential:    {c.get('id')} {c.get('kind')} ({c.get('basis')}): "
+            f"{_short(c.get('statement'))} [{c.get('source_id')}]"
+        )
+    for r in m.get("requirements") or []:
+        basis = f", {r['basis']}" if r.get("basis") else ""
+        plan = ", plan stated" if r.get("plan") else ""
+        out.append(
+            f"requirement:   {r.get('id')} {r.get('level')}/{r.get('scope')} -> "
+            f"{r.get('status')}{plan}{basis}: {_short(r.get('statement'), 70)}"
+        )
+        out.append(f"      why:     {_short(r.get('reason'), 100)}")
     d = m.get("deal_breaker_settings") or {}
     mn, regs = d.get("min_employees") or {}, d.get("unsupported_regulations") or {}
     out.append(
