@@ -53,3 +53,13 @@ def test_review_roles_challenge_from_cited_sentences():
         assert "ITEMS YOU MAY CHALLENGE" in text and "sentences" in text
         assert "empty list is a valid answer" in text
     assert "Output JSON only" in REVIEW_TASK
+
+
+def test_need_rules_exclude_descriptions():
+    """Live run fbfbcb31 (synthetic Brasavik Kitchens): "Employ 1,100 people" and "Publish
+    a printed menu twice a year" were listed as needs, so a source stating no need reached
+    Qualify Further instead of Insufficient Evidence."""
+    from edge.prompts import NEED_RULES
+
+    assert "is a description, not a need" in NEED_RULES
+    assert "gives an empty needs list" in NEED_RULES
