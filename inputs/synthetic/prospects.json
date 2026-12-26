@@ -1,0 +1,18 @@
+{
+  "note": "Synthetic test prospects: fictional companies, each written to trigger one outcome rule (decision 0012) against the FlameX Foods principal (inputs/flamexfoods_doc.txt). Results are reported as matched or not matched, never as accuracy.",
+  "principal": "FlameX Foods",
+  "prospects": [
+    {"org_name": "Korvessa Burgers", "file": "1_korvessa_burgers.txt", "intended": "Pursue", "rule": 6, "reruns": 1,
+     "why": "Two stated priorities FlameX serves directly (consistent flame-grilled taste; plant-based patties), a dated RFP in the window (Nov 2026), 9,200 employees, no distress."},
+    {"org_name": "Talvanto Grill", "file": "2_talvanto_grill.txt", "intended": "Monitor", "rule": 5, "reruns": 1,
+     "why": "Same direct fit and size as Korvessa, but no dated timing signal: the supplier review is unscheduled."},
+    {"org_name": "Quillmere Foods", "file": "3_quillmere_foods.txt", "intended": "Qualify Further", "rule": 4, "reruns": 1,
+     "why": "Needs FlameX meets only in part (7,000 restaurants in Latin America in 48 hours vs 4,000 locations, no Latin America yet; fully robotic kitchens vs IoT smart kitchen modules); dated round in the window."},
+    {"org_name": "Ostrell Payments", "file": "4_ostrell_payments.txt", "intended": "Do Not Pursue", "rule": 3, "reruns": 1,
+     "why": "A payments company: tokenization, fraud scoring and open banking needs that no FlameX service touches, so every need is None."},
+    {"org_name": "Pellwyn Burger Kitchen", "file": "5_pellwyn_burger_kitchen.txt", "intended": "Do Not Pursue", "rule": 1, "reruns": 1,
+     "why": "A direct fit and a dated quote request, but 28 employees: below the default minimum of 100, a proven deal-breaker."},
+    {"org_name": "Brasavik Kitchens", "file": "6_brasavik_kitchens.txt", "intended": "Insufficient Evidence", "rule": 2, "reruns": 1,
+     "why": "A description with no stated priority, challenge or need, so no client need can be proven."}
+  ]
+}
