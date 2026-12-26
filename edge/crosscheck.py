@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from edge.errors import public_message
 from edge.evidence import QUOTE_JOIN
+from edge.needs import TIMING_KINDS
 from edge.review import extract_json_block
 from edge.sentences import sentence_spans
 from edge.untrusted import wrap
@@ -29,7 +30,17 @@ PARTLY = "Partly cross-checked"
 NOT_CHECKED = "Not cross-checked"
 
 CONTEXT_CHARS = 900  # the quote and its neighbouring sentences, per piece of evidence
+# The cross-check's time limit per pass (owner, 2026-12-26: live run f10b479e spent 7
+# minutes waiting on Groq's per-minute limit). Claims not judged by then stay unchecked,
+# and an unchecked claim is never confirmed, so it cannot support Pursue.
+CROSS_CHECK_SECONDS = 120.0
+TIME_LIMIT = "the cross-check's time limit was reached"
 CHARS_PER_TOKEN = 3  # a cautious estimate (English text runs nearer 4)
+
+# What counts as timing, as the claim states it (owner, 2026-12-26).
+TIMING_CLAIM = (
+    TIMING_KINDS.removeprefix("a ") + " (not a promotion, menu item or sales or traffic news)"
+)
 
 # (system, user, estimated prompt tokens, JSON schema of the reply) -> reply text
 Ask = Callable[[str, str, int, dict], str]
@@ -105,6 +116,10 @@ class CrossCheckResult(BaseModel):
     requests: int = 0  # batches sent, retries included
     rejected_items: list[str] = Field(default_factory=list)  # disputed by the cross-check
     dropped_challenges: list[str] = Field(default_factory=list)  # challenge claim ids
+    # Requirements and regulations quoted from a public page that the cross-check rejected:
+    # not this company's, so left out of the rules, not disputed ({"item", "source_id",
+    # "reason"}). One from the client's own document stays, disputed and blocking.
+    dropped_items: list[dict] = Field(default_factory=list)
     disputed: list[str] = Field(default_factory=list)  # review and cross-check, final
     # Items every claim of which was judged supported (a need: its need and match claims).
     confirmed: list[str] = Field(default_factory=list)
@@ -113,19 +128,39 @@ class CrossCheckResult(BaseModel):
 # ── claims ───────────────────────────────────────────────────────────────────
 
 
+def _heading(text: str, at: int) -> str | None:
+    """The nearest heading above position `at`: a short line of its own (at most 10 words,
+    not ending like a sentence). A quote such as "the company operates under EU food safety
+    standards" can mean a supplier requirement only under its heading (live run f10b479e)."""
+    lines = text[:at].split("\n")[:-1]  # the lines before the quote's own line
+    for line in reversed(lines[-40:]):
+        line = line.strip()
+        if not line:
+            continue
+        words = line.split()
+        if len(words) <= 10 and line[-1] not in ".!?;," and any(ch.isalpha() for ch in line):
+            return line.rstrip(":")
+    return None
+
+
 def _context(text: str, parts: list[str]) -> str:
-    """The sentences holding the quote, plus one sentence either side."""
+    """The sentences holding the quote, plus one sentence either side, after the heading
+    of the section the quote sits in, when there is one."""
     spans = sentence_spans(text)
-    hits = []
+    hits, first = [], None
     for part in parts:
         at = text.find(part) if part else -1
         if at < 0:
             continue
+        first = at if first is None else min(first, at)
         hits += [i for i, (s, e) in enumerate(spans) if s < at + len(part) and e > at]
     if not hits:
         return QUOTE_JOIN.join(parts)[:CONTEXT_CHARS]
     lo, hi = max(0, min(hits) - 1), min(len(spans) - 1, max(hits) + 1)
     ctx = text[spans[lo][0] : spans[hi][1]]
+    head = _heading(text, spans[lo][0]) if first is not None else None
+    if head and head not in ctx:
+        ctx = f"[Section: {head}] {ctx}"
     return ctx if len(ctx) <= CONTEXT_CHARS else ctx[: CONTEXT_CHARS - 1] + "…"
 
 
@@ -153,10 +188,7 @@ def _finding(m: dict, o: dict, item: str | None) -> str:
         signals = (m.get("timing") or {}).get("signals") or []
         if int(item[7:]) < len(signals):
             s = signals[int(item[7:])]
-            return (
-                f'"{s.get("statement")}" is a current project, tender, expansion or '
-                "leadership change"
-            )
+            return f'"{s.get("statement")}" is a current {TIMING_CLAIM}'
     for r in m.get("requirements") or []:
         if r.get("id") == item:
             verb = "meets" if r.get("status") == "met" else "does not meet"
@@ -167,10 +199,21 @@ def _finding(m: dict, o: dict, item: str | None) -> str:
     return f"the finding on {item}"
 
 
+def _from_public(source_id: str | None) -> bool:
+    kind = str(source_id or "").split(":", 1)[0]
+    return bool(kind) and kind not in ("client_doc", "principal_doc")
+
+
 def build_claims(
-    matrix: dict, outcome: dict, review: dict | None, sources: dict[str, str]
+    matrix: dict,
+    outcome: dict,
+    review: dict | None,
+    sources: dict[str, str],
+    org: str | None = None,
 ) -> list[Claim]:
-    """Every quoted finding that can move the outcome, as a claim with its evidence."""
+    """Every quoted finding that can move the outcome, as a claim with its evidence. `org`
+    names the company in claims quoted from public pages, so the check also asks whether
+    the page is about this company."""
     m, o = matrix or {}, outcome or {}
     services = {s.get("id"): s for s in m.get("services") or []}
     claims: list[Claim] = []
@@ -202,9 +245,11 @@ def build_claims(
                     "including any stated figure."
                 )
             else:
+                # Only whether it covers part: "part, but not all" was rejected when the
+                # text did not say the cover was incomplete (live run f10b479e, N4).
                 text = (
-                    f"The principal's service '{svc}' addresses part, but not all, of the "
-                    f"client need '{need_text}'."
+                    f"The principal's service '{svc}' covers at least part of the client "
+                    f"need '{need_text}'."
                 )
             claims.append(
                 Claim(
@@ -225,16 +270,18 @@ def build_claims(
     for r in m.get("requirements") or []:
         rid = r.get("id")
         client_ev = _evidence(sources, r.get("source_id"), _parts(r))
-        claims.append(
-            Claim(
-                id=rid,
-                item=rid,
-                kind="requirement",
-                claim=f"The client requires this of its suppliers ({r.get('level')}): "
-                f"{r.get('statement')}",
-                evidence=[client_ev],
+        if org and _from_public(r.get("source_id")):
+            text = (
+                f"{org}, the client, requires this of its suppliers ({r.get('level')}): "
+                f"{r.get('statement')}. The text is about {org} itself, not another company "
+                "or a general rule."
             )
-        )
+        else:
+            text = (
+                f"The client requires this of its suppliers ({r.get('level')}): "
+                f"{r.get('statement')}"
+            )
+        claims.append(Claim(id=rid, item=rid, kind="requirement", claim=text, evidence=[client_ev]))
         if r.get("status") in ("met", "not_met"):
             what = r.get("standard") or r.get("statement")
             verb = {"held": "meets", "not_held": "does not meet", "planned": "is working towards"}
@@ -273,7 +320,12 @@ def build_claims(
                 id="regulation",
                 item="regulation",
                 kind="deal_breaker",
-                claim=f"The client must comply with {reg.get('regulation')}.",
+                claim=(
+                    f"{org}, the client, must comply with {reg.get('regulation')}; the text "
+                    f"is about {org} itself, not another company or a general rule."
+                    if org and _from_public(reg.get("source_id"))
+                    else f"The client must comply with {reg.get('regulation')}."
+                ),
                 evidence=[_evidence(sources, reg.get("source_id"), [reg["quote"]])],
             )
         )
@@ -299,8 +351,8 @@ def build_claims(
                     item=f"timing:{i}",
                     kind="timing",
                     claim=(
-                        f"The client has a current project, tender, expansion or leadership "
-                        f"change: {s.get('statement')} (dated {s.get('date')}"
+                        f"The client has a current {TIMING_CLAIM}: {s.get('statement')} "
+                        f"(dated {s.get('date')}"
                         # A Researcher finding dated by its page: the quote need not state it.
                         + (
                             ", the page's publish date"
@@ -349,17 +401,27 @@ def ref(i: int) -> str:
     return f"C{i + 1}"
 
 
-def _claim_block(i: int, c: Claim) -> str:
-    lines = [f"CLAIM {ref(i)}: {c.claim}"]
-    for e in c.evidence:
-        lines.append(f"Quote: {e.quote}")
-        lines.append(wrap(e.context, "evidence_context", e.source_id))
-    return "\n".join(lines)
-
-
 def user_prompt(batch: list[Claim]) -> str:
+    """The batch's evidence first, each passage once (E1, E2, ...: one principal passage
+    serves many match claims), then the claims, each quote naming its passage. Fewer
+    tokens per claim, so fewer, larger batches (owner, 2026-12-26)."""
+    passages: dict[tuple[str, str], str] = {}
+    for c in batch:
+        for e in c.evidence:
+            passages.setdefault((e.source_id, e.context), f"E{len(passages) + 1}")
+    evidence = "\n".join(
+        f"[{label}] " + wrap(ctx, "evidence_context", sid) for (sid, ctx), label in passages.items()
+    )
+    blocks = []
+    for i, c in enumerate(batch):
+        lines = [f"CLAIM {ref(i)}: {c.claim}"]
+        lines += [f"Quote ({passages[(e.source_id, e.context)]}): {e.quote}" for e in c.evidence]
+        blocks.append("\n".join(lines))
     return (
-        "\n\n".join(_claim_block(i, c) for i, c in enumerate(batch))
+        "EVIDENCE (the quotes with the sentences around them):\n"
+        + evidence
+        + "\n\n"
+        + "\n\n".join(blocks)
         + '\n\nReply with ONE JSON object and nothing else: {"verdicts": [{"id": "C1", '
         '"supported": true or false, "reason": "<one short sentence>"}]}, one verdict per '
         f"claim above, ids C1 to {ref(len(batch) - 1)}."
@@ -473,6 +535,8 @@ def cross_check(
     cache=None,
     unavailable: str | None = None,
     previous: dict | None = None,
+    org: str | None = None,
+    seconds_left: Callable[[], float] | None = None,
 ) -> CrossCheckResult:
     """Judge every claim; return the status, the verdicts and the final disputed items.
     `ask` failing for one batch leaves that batch's claims unchecked; the rest stand.
@@ -481,21 +545,42 @@ def cross_check(
     stays rejected while its quotes are the same, whatever this pass would say or whether
     it can run; only new evidence with a different quote is judged again."""
     review_disputed = set((review or {}).get("disputed") or [])
-    claims = build_claims(matrix, outcome, review, sources)
+    claims = build_claims(matrix, outcome, review, sources, org=org)
     carried = _carried_rejections(claims, previous)
 
     failures: list[str] = []
     sent = 0
+    timed_out = False
 
     def result(status: str, reason: str, verdicts: list[Verdict]) -> CrossCheckResult:
         by_id = {v.id: v for v in verdicts}
         claim_by_id = {c.id: c for c in claims}
+        # A requirement or regulation quoted from a public page and rejected is not this
+        # company's: dropped from the rules, never disputed. From the client's own document
+        # it stays disputed, and so blocking (owner, 2026-12-26).
+        dropped_items = [
+            {
+                "item": c.item,
+                "source_id": c.evidence[0].source_id if c.evidence else None,
+                "reason": f"rejected by the cross-check: {by_id[c.id].reason}",
+            }
+            for c in claims
+            if c.id in by_id
+            and not by_id[c.id].supported
+            and c.id == c.item
+            and c.item
+            in {r.get("id") for r in (matrix or {}).get("requirements") or []} | {"regulation"}
+            and c.evidence
+            and _from_public(c.evidence[0].source_id)
+        ]
+        gone = {d["item"] for d in dropped_items}
         rejected = sorted(
             {
                 claim_by_id[v.id].item
                 for v in verdicts
                 if not v.supported and claim_by_id[v.id].kind != "challenge"
             }
+            - gone
         )
         dropped = sorted(
             v.id for v in verdicts if not v.supported and v.id.startswith("challenge:")
@@ -514,11 +599,13 @@ def cross_check(
             unchecked=[c.id for c in claims if c.id not in by_id],
             rejected_items=rejected,
             dropped_challenges=dropped,
-            disputed=sorted(kept | set(rejected)),
+            dropped_items=dropped_items,
+            disputed=sorted((kept | set(rejected)) - gone),
             failures=failures,
             requests=sent,
             confirmed=sorted(
                 {c.item for c in claims if c.kind != "challenge"}
+                - gone
                 - {
                     c.item
                     for c in claims
@@ -550,14 +637,20 @@ def cross_check(
             todo.append(c)
 
     def send(group: list[Claim], budget: int, attempt: str) -> None:
-        nonlocal sent
+        nonlocal sent, timed_out
         for batch in batches(group, budget):
+            if timed_out or (seconds_left is not None and seconds_left() <= 0):
+                timed_out = True
+                return
             user = user_prompt(batch)
             ids = ", ".join(c.id for c in batch)
             sent += 1
             try:
                 reply = ask(SYSTEM, user, estimate_tokens(SYSTEM + user), reply_schema(len(batch)))
             except Exception as e:  # this batch's claims stay unchecked; the cause is kept
+                if "time limit" in str(e):
+                    timed_out = True
+                    return
                 failures.append(f"{attempt} [{ids}]: {public_message(f'{type(e).__name__}: {e}')}")
                 continue
             got = _parse(reply, batch)
@@ -577,8 +670,11 @@ def cross_check(
     # smaller reply is less likely to be cut off.
     judged = {v.id for v in verdicts}
     retry = [c for c in todo if c.id not in judged]
-    if retry:
+    if retry and not timed_out:
         send(retry, max(prompt_tokens // 2, 1), "retry")
+    if timed_out:
+        left = [c.id for c in claims if c.id not in {v.id for v in verdicts}]
+        failures.append(f"{TIME_LIMIT}; not judged: {', '.join(left)}")
 
     n = len({v.id for v in verdicts})
     if n == len(claims):

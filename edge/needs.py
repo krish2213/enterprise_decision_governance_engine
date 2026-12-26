@@ -211,6 +211,65 @@ def not_a_need(quote: str) -> str | None:
     return None
 
 
+# ── what is a timing signal (owner, 2026-12-26, live run f10b479e) ─────────
+# Only a project, tender, expansion, investment, leadership, system or supplier change.
+# Promotions, menu items and traffic or sales news are not, however recent. Code drops
+# only what is plainly one of these and names none of the kinds that count.
+TIMING_KINDS = (
+    "a project, tender, expansion, investment, leadership change, system change or supplier change"
+)
+_NOT_TIMING = re.compile(
+    r"\b(promotions?|promo|limited[- ]edition|limited[- ]time|menu items?|new menu|"
+    r"meals?|combos?|flavou?rs?|coupons?|discounts?|deals? of|giveaways?|sweepstakes|"
+    r"traffic|visits?|footfall|sold out|best[- ]selling|sales week|holiday pack|"
+    r"marketing campaign|ad campaign|collab\w*|mascot)\b",
+    re.I,
+)
+_TIMING_KIND = re.compile(
+    r"\b(projects?|tenders?|rfps?|bids?|expan\w*|new (stores?|restaurants?|locations?|"
+    r"sites?|markets?|plants?|facilit\w*)|store openings?|invest\w*|acqui\w*|merger|"
+    r"chief|ceo|cfo|coo|cto|appoint\w*|leadership|executive|system|platform|software|"
+    r"erp|supplier|suppliers|vendor|sourcing|distribution (centre|center)|factory)\b",
+    re.I,
+)
+
+
+def not_timing(text: str) -> str | None:
+    """Why the text is not a timing signal, or None when it may be one."""
+    text = str(text or "")
+    if _NOT_TIMING.search(text) and not _TIMING_KIND.search(text):
+        return "a promotion, menu item or traffic news"
+    return None
+
+
+def drop_items(matrix: dict, items: list[dict]) -> dict:
+    """The matrix without the requirements and regulation facts the cross-check found are
+    not about this company (`items`: {"item", "source_id", "reason"}), each recorded as
+    dropped. A copy."""
+    m = copy.deepcopy(matrix or {})
+    dropped = m.setdefault("dropped", [])
+    for d in items or []:
+        item, why = d.get("item"), d.get("reason") or "rejected by the cross-check"
+        if item == "regulation":
+            keep = []
+            for f in m.get("facts") or []:
+                if f.get("kind") == "regulation" and f.get("source_id") == d.get("source_id"):
+                    dropped.append({"item": "fact", "id": "regulation",
+                                    "reason": f"not_about_company: {why}",
+                                    "quote": f.get("quote"), "source_id": f.get("source_id")})  # fmt: skip
+                else:
+                    keep.append(f)
+            m["facts"] = keep
+            continue
+        for r in [r for r in m.get("requirements") or [] if r.get("id") == item]:
+            m["requirements"].remove(r)
+            dropped.append({"item": "requirement", "id": item,
+                            "reason": f"not_about_company: {why}",
+                            "statement": r.get("statement"), "quote": r.get("quote"),
+                            "source_id": r.get("source_id")})  # fmt: skip
+    return m
+
+
 # ── timing window ────────────────────────────────────────────────────────────
 
 _DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
@@ -290,11 +349,56 @@ def _name(text: str | None) -> str:
     return re.sub(r"[\W_]+", "", (text or "").casefold())
 
 
+def _tokens(text: str | None) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").casefold())
+
+
 def names_standard(standard: str | None, text: str) -> bool:
-    """True when `text` names this exact standard. One standard is never taken for
-    another: the name must appear in full, so ISO 27001 does not match ISO 22000."""
+    """True when `text` names this exact standard: whole words in a row, spaces and
+    punctuation ignored ("SOC-2" names "SOC 2", "ISO27001" names "ISO 27001"). One
+    standard is never taken for another: ISO 2200 is not ISO 22000, FDA is not USDA."""
     key = _name(standard)
-    return bool(key) and key in _name(text)
+    if not key:
+        return False
+    words = _tokens(text)
+    for i in range(len(words)):
+        run = ""
+        for w in words[i:]:
+            run += w
+            if run == key:
+                return True
+            if len(run) >= len(key) or not key.startswith(run):
+                break
+    return False
+
+
+# Words that say what kind of condition it is, not which one: "Halal certification" is
+# met by a seller who states "Halal" (owner, 2026-12-26, live run f10b479e).
+_GENERIC = {
+    "certification", "certifications", "certified", "certificate", "certificates",
+    "standard", "standards", "requirement", "requirements", "compliance", "compliant",
+    "regulation", "regulations", "regulatory", "rules", "framework", "frameworks",
+    "accreditation", "accredited",
+}  # fmt: skip
+
+
+def standard_parts(standard: str | None) -> list[str]:
+    """The standards a requirement names, each on its own ("FDA/USDA" -> FDA, USDA), with
+    the generic words removed; a name made only of generic words is kept whole."""
+    out = []
+    for part in re.split(r"[/,;&]", standard or ""):
+        words = part.split()
+        core = [w for w in words if w.casefold().strip(".()") not in _GENERIC]
+        name = " ".join(core or words).strip()
+        if name and _name(name):
+            out.append(name)
+    return out
+
+
+def names_all(standard: str | None, text: str) -> bool:
+    """True when `text` names every standard the requirement names."""
+    parts = standard_parts(standard)
+    return bool(parts) and all(names_standard(p, text) for p in parts)
 
 
 def _requirements(reqs, credentials, raws, dropped) -> list[dict]:
@@ -324,22 +428,20 @@ def _requirements(reqs, credentials, raws, dropped) -> list[dict]:
     rows = []
     for r in reqs:
         c = checks.get(r.id)
-        cred = by_cred.get(c.credential_id) if c and c.credential_id else None
-        status, plan, note = "unknown", False, None
-        if c is None:
-            note = "Not checked by the Scorer."
-        elif c.status == "Unknown":
-            note = c.reason
-        elif cred is None:
-            note = "No valid seller statement cited; unknown."
-        elif r.standard and not names_standard(r.standard, cred.quote):
-            note = f"The cited seller statement does not name {r.standard}; unknown."
-        elif c.status == "Met" and cred.kind == "held":
-            status, note = "met", c.reason
-        elif c.status == "Not met" and cred.kind in ("not_held", "planned"):
-            status, plan, note = "not_met", cred.kind == "planned", c.reason
+        parts, by_name = _by_name(r.standard, credentials)
+        checked_by = "code" if by_name else ("scorer" if c else "code")
+        if by_name:
+            status, plan, cred, note = by_name
         else:
-            note = f"The Scorer's '{c.status}' does not fit the seller's statement ({cred.kind}); unknown."
+            status, plan, cred, note = _scorer_check(r, c, by_cred)
+        scope_confirmed = None
+        if status == "met" and r.scope == "part":
+            # The region or scope is the client's; the seller's statement does not say it
+            # covers it, so it is recorded as unconfirmed, never assumed (owner, 2026-12-26).
+            scope_confirmed = False
+            note = (note + "; " if note else "") + (
+                "region or scope not confirmed by the seller's text"
+            )
         rows.append(
             r.model_dump()
             | {
@@ -351,10 +453,83 @@ def _requirements(reqs, credentials, raws, dropped) -> list[dict]:
                 "credential_quote_parts": cred.quote_parts if cred and status != "unknown" else [],
                 "basis": SELF_DECLARED if status != "unknown" else None,
                 "reason": note,
-                "checked_by": "scorer" if c else "code",
+                "checked_by": checked_by,
+                "parts": parts,
+                "scope_confirmed": scope_confirmed,
             }
         )
     return rows
+
+
+def _by_name(standard: str | None, credentials) -> tuple[list[dict], tuple | None]:
+    """Each standard the requirement names, matched by code to the seller credentials
+    that name it, in both their one-line statement and their quote. (parts, None) when no
+    credential names any of them: the Scorer's check is used then. Otherwise
+    (parts, (status, plan, credential, note)): not_met if any is not held or planned, met
+    if every one is held, else unknown."""
+    names = standard_parts(standard)
+    parts, found = [], False
+    for name in names:
+        hit = next(
+            (
+                k
+                for k in credentials
+                if names_standard(name, k.statement) and names_standard(name, k.quote)
+            ),
+            None,
+        )
+        found = found or hit is not None
+        parts.append(
+            {
+                "standard": name,
+                "status": hit.kind if hit else "no seller statement",
+                "credential_id": hit.id if hit else None,
+            }
+        )
+    if not found:
+        return parts, None
+    by_id = {k.id: k for k in credentials}
+    missing = [p for p in parts if not p["credential_id"]]
+    against = [p for p in parts if p["status"] in ("not_held", "planned")]
+    if against:
+        cred = by_id[against[0]["credential_id"]]
+        plan = all(p["status"] == "planned" for p in against)
+        note = f"The seller states {against[0]['standard']} is {against[0]['status'].replace('_', ' ')}."
+        return parts, ("not_met", plan, cred, note)
+    if missing:
+        held = ", ".join(p["standard"] for p in parts if p["credential_id"])
+        gaps = ", ".join(p["standard"] for p in missing)
+        return parts, ("unknown", False, None, f"The seller states {held}; nothing on {gaps}.")
+    cred = by_id[parts[0]["credential_id"]]
+    return parts, ("met", False, cred, "Every standard named is held, as the seller states.")
+
+
+def _scorer_check(r, c, by_cred) -> tuple:
+    """The Scorer's check, kept only where the seller's cited statement supports it."""
+    cred = by_cred.get(c.credential_id) if c and c.credential_id else None
+    if c is None:
+        return "unknown", False, None, "Not checked by the Scorer."
+    if c.status == "Unknown":
+        return "unknown", False, None, c.reason
+    if cred is None:
+        return "unknown", False, None, "No valid seller statement cited; unknown."
+    if r.standard and not names_all(r.standard, cred.quote):
+        return (
+            "unknown",
+            False,
+            None,
+            f"The cited seller statement does not name {r.standard}; unknown.",
+        )
+    if c.status == "Met" and cred.kind == "held":
+        return "met", False, cred, c.reason
+    if c.status == "Not met" and cred.kind in ("not_held", "planned"):
+        return "not_met", cred.kind == "planned", cred, c.reason
+    return (
+        "unknown",
+        False,
+        None,
+        f"The Scorer's '{c.status}' does not fit the seller's statement ({cred.kind}); unknown.",
+    )
 
 
 # ── the matrix ───────────────────────────────────────────────────────────────
@@ -430,7 +605,7 @@ def build_need_matrix(
     limits = verify(PrincipalLimit, "limits", "principal", "limit", "kind")
     requirements = []
     for r in verify(SupplierRequirement, "requirements", "client", "requirement"):
-        if r.standard and not names_standard(r.standard, r.quote):
+        if r.standard and not names_all(r.standard, r.quote):
             dropped.append({"item": "requirement", "id": r.id, "reason": "standard_not_in_quote"})
         else:
             requirements.append(r)
@@ -439,16 +614,28 @@ def build_need_matrix(
         # A condition on suppliers is a requirement, never a service need: it can never
         # count as a Direct match.
         same = next((r for r in requirements if names_standard(r.standard, n.statement)), None)
+        # The dropped need keeps its text, so a reader can judge the drop (live run a6654743
+        # kept only its id).
+        text = {"statement": n.statement, "quote": n.quote, "source_id": n.source_id}
         if why := not_a_need(n.quote):
-            dropped.append({"item": "need", "id": n.id, "reason": f"not_a_need: {why}"})
+            dropped.append({"item": "need", "id": n.id, "reason": f"not_a_need: {why}"} | text)
         elif same:
             dropped.append(
                 {"item": "need", "id": n.id, "reason": "is_a_requirement", "requirement": same.id}
+                | text
             )
         else:
             needs.append(n)
     facts = verify(ClientFact, "facts", "client", "fact", "kind")
-    timing = verify(TimingSignal, "timing_signals", "client", "timing", "statement")
+    timing = []
+    for t in verify(TimingSignal, "timing_signals", "client", "timing", "statement"):
+        if why := not_timing(f"{t.statement} {t.quote}"):
+            dropped.append(
+                {"item": "timing", "id": t.statement, "reason": f"not_timing: {why}",
+                 "quote": t.quote, "source_id": t.source_id}
+            )  # fmt: skip
+        else:
+            timing.append(t)
 
     by_service = {s.id: s for s in services}
     labelled = _matches(matches, {n.id: n for n in needs}, by_service, dropped)

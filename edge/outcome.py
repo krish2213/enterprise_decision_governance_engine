@@ -166,7 +166,8 @@ def _requirement_states(m: dict, disputed: set[str], assume: dict[str, str]) -> 
             gating = "deal_breaker"
         else:
             gating = "open"
-        keep = ("id", "statement", "standard", "level", "scope", "basis", "credential_id")
+        keep = ("id", "statement", "standard", "level", "scope", "basis", "credential_id",
+                "scope_confirmed")  # fmt: skip
         out.append({k: r.get(k) for k in keep} | {"status": status, "plan": plan, "gating": gating})
     return out
 
@@ -355,6 +356,16 @@ def _requirement_gaps(requirements: list[dict]) -> list[dict]:
     preferred ones are shown only."""
     gaps = []
     for r in requirements:
+        if r["status"] == "met" and r.get("scope_confirmed") is False:
+            gaps.append(
+                {
+                    "kind": "requirement",
+                    "id": r["id"],
+                    "text": f"{r['id']} (met, self-declared; region or scope not confirmed by "
+                    f"the seller's text; does not gate): {r['statement']}",
+                }
+            )
+            continue
         if r["status"] == "met" or r["status"] == "disputed":
             continue  # met: nothing missing; disputed: listed with the disputes
         if r["level"] == "mandatory":

@@ -498,7 +498,7 @@ class FakeGroq:
     prompts: list = []
     fail_from: int | None = None  # from this request on (1-based), Groq is down
 
-    def __init__(self, settings, repo, run_id):
+    def __init__(self, settings, repo, run_id, deadline=None):
         self.prompt_tokens = settings.max_request_tokens - settings.max_output_tokens
 
     def __call__(self, system, user, tokens, schema=None):
@@ -622,6 +622,110 @@ def test_no_pursue_when_groq_is_down(pipeline, groq, repo, monkeypatch):
     assert repo.get_state(run_id)["initial_outcome"]["outcome"] == "Pursue"
 
 
+def full_outreach(**kw) -> dict:
+    """A complete draft: two roles, three real emails each, one first-call question."""
+    body = ("Your plan to cut waste across every kitchen caught our eye, and we wanted to ask "
+            "how you are approaching it this year.")  # fmt: skip
+    emails = [{"subject": f"Cutting kitchen waste {n}", "body": body,
+               "email_type": t, "email_number": n}
+              for n, t in ((1, "intro"), (2, "follow_up"), (3, "soft_close"))]  # fmt: skip
+    dm = {"role_title": "Head of Operations", "role_rationale": "Owns kitchen waste.",
+          "emails": emails}  # fmt: skip
+    return {
+        "org_name": "Acme", "principal_company_name": "P", "generated_at": "t",
+        "decision_makers": [dm, {**dm, "role_title": "Chief Financial Officer"}],
+        "outreach_strategy": "Start with operations; waste cost is the commercial angle.",
+        "first_call_questions": [{"about": "Q1", "question": "Which waste matters most?"}],
+    } | kw  # fmt: skip
+
+
+def _outreach_replies(monkeypatch, replies):
+    """The Outreach Strategist answers with `replies`, one per draft (the last repeats)."""
+    from model_schemas import OutreachReport
+
+    kickoff, seen = FakeCrew.kickoff, []
+
+    def outreach_kickoff(self):
+        task = next(
+            (t for t in self.tasks if getattr(t, "output_pydantic", None) is OutreachReport), None
+        )
+        if task is None:
+            return kickoff(self)
+        seen.append(task.description)
+        reply = replies.pop(0) if len(replies) > 1 else replies[0]
+        return SimpleNamespace(pydantic=None, raw=json.dumps(reply))
+
+    monkeypatch.setattr(FakeCrew, "kickoff", outreach_kickoff)
+    return seen
+
+
+def _qualify_further(monkeypatch, repo):
+    run_id = with_need(monkeypatch, repo)
+    FakeCrew.answers[NeedMatchResult] = {
+        "need_matches": [{"need_id": "N1", "service_id": "S1", "label": "Partial", "reason": "r"}]
+    }
+    return run_id
+
+
+def test_a_placeholder_outreach_is_asked_for_again_then_shown_as_not_generated(
+    pipeline, repo, monkeypatch
+):
+    run_id = _qualify_further(monkeypatch, repo)
+    placeholder = full_outreach(outreach_strategy="Test", decision_makers=[])
+    drafts = _outreach_replies(monkeypatch, [placeholder])
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert len(drafts) == 2 and "YOUR PREVIOUS DRAFT WAS REJECTED" in drafts[1]
+    assert out["status"] == "success" and repo.get_run(run_id)["status"] == "awaiting_approval"
+    saved = repo.get_artifact(run_id, "outreach")
+    assert saved["status"] == "not_generated"
+    assert saved["message"].startswith("Outreach could not be generated")
+    o = out["outreach"]
+    assert o["failed"] and not o["drafted"] and not o["skipped"] and o["skip_reason"] is None
+    assert any(b["label"] == "Outreach could not be generated" for b in out["badges"])
+
+
+def test_a_second_draft_that_passes_is_kept(pipeline, repo, monkeypatch):
+    run_id = _qualify_further(monkeypatch, repo)
+    drafts = _outreach_replies(
+        monkeypatch, [full_outreach(outreach_strategy="TBD"), full_outreach()]
+    )
+    out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert len(drafts) == 2 and out["outreach"]["drafted"]
+    assert repo.get_artifact(run_id, "outreach")["decision_makers"]
+    assert "Never name a person" in drafts[0]
+
+
+def test_the_cross_check_runs_as_its_own_stage(pipeline, groq, repo, monkeypatch):
+    run_id = with_need(monkeypatch, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    steps = [s for s in repo.list_steps(run_id) if s["tool"] == "cross_check"]
+    assert steps and {s["agent"] for s in steps} == {"cross_check"}
+
+
+def test_a_requirement_from_a_public_page_the_cross_check_rejects_is_dropped(
+    pipeline, groq, repo, monkeypatch
+):
+    run_id = with_need(monkeypatch, repo)
+    repo.add_source(run_id, "web_enterprise_procurement_context:w",
+                    "web_enterprise_procurement_context",
+                    "Food facilities follow HACCP. Records are kept.")  # fmt: skip
+    answers = dict(FakeCrew.answers)
+    answers[ClientContext] = {
+        **NEED_ANSWERS[ClientContext],
+        "requirements": [{"id": "R1", "statement": "Compliance with HACCP", "standard": "HACCP",
+                          "level": "mandatory", "scope": "all",
+                          "source_id": "web_enterprise_procurement_context:w", "sentences": [1]}],
+    }  # fmt: skip
+    monkeypatch.setattr(FakeCrew, "answers", answers)
+    groq.reject = {"not another company"}
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    m = repo.get_artifact(run_id, "need_matrix")
+    assert m["requirements"] == []
+    assert any(d["reason"].startswith("not_about_company") for d in m["dropped"])
+    o = repo.get_artifact(run_id, "outcome")
+    assert "R1" not in o["disputed"] and not o["requirements"]
+
+
 def test_first_call_questions_keep_only_listed_open_items(pipeline, repo, monkeypatch):
     from model_schemas import OutreachReport
 
@@ -630,11 +734,7 @@ def test_first_call_questions_keep_only_listed_open_items(pipeline, repo, monkey
         "need_matches": [{"need_id": "N1", "service_id": "S1", "label": "Partial", "reason": "r"}]
     }
     reply = {
-        "org_name": "Acme",
-        "principal_company_name": "P",
-        "generated_at": "t",
-        "decision_makers": [],
-        "outreach_strategy": "s",
+        **full_outreach(),
         "first_call_questions": [
             {"about": "Q1", "question": "Which part of waste matters most?"},
             {"about": "Q42", "question": "Invented"},
@@ -977,7 +1077,8 @@ def test_every_structured_task_reads_its_reply_with_a_guardrail(pipeline, repo, 
     }  # Qualify Further, so the outreach task is built too
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     structured = [t for t in FakeCrew.seen if getattr(t, "output_pydantic", None)]
-    assert len(structured) == 6
+    # six kinds of task; the outreach task may be built twice (one retry of a bad draft)
+    assert len({t.output_pydantic for t in structured}) == 6
     for t in structured:
         assert callable(getattr(t, "guardrail", None)), t.output_pydantic
         assert t.guardrail_max_retries >= 1

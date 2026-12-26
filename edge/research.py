@@ -31,10 +31,12 @@ from edge.evidence import QUOTE_JOIN, cited_quote
 from edge.needs import (
     LABELS,
     SELF_DECLARED,
+    TIMING_KINDS,
     _months_before,
     _parse,
-    names_standard,
+    names_all,
     not_a_need,
+    not_timing,
     within_window,
 )
 from edge.outcome import headcount
@@ -160,23 +162,71 @@ def _domain(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+# A cited sentence may refer to the company instead of naming it, as filings and press
+# releases do ("the Company plans to..."); it counts when the page itself names the company.
+_REFERS = re.compile(r"\b(the|our) (company|group|corporation|firm|business)\b|\b(we|our)\b", re.I)
+_LEGAL_FORM = (
+    r"(corp(?:oration)?|inc(?:orporated)?|ltd|limited|llc|plc|gmbh|co|company|group|"
+    r"holdings|s\.?a|ag|n\.?v|b\.?v|pvt|pte)"
+)
+_CANON = {"corporation": "corp", "incorporated": "inc", "limited": "ltd", "company": "co"}
+
+
+def legal_names(org: str, text: str) -> set[tuple[str, str]]:
+    """The company's legal names in `text`: its name, up to three more capitalised words,
+    then a legal form ("Jollibee Foods Corp." -> ("jollibee foods", "corp")); forms are
+    compared in one spelling (Corporation = Corp)."""
+    pattern = rf"\b{re.escape(org.strip())}((?:\s+[A-Z][\w&'-]*){{0,3}}?)\s*,?\s+{_LEGAL_FORM}\b"
+    out = set()
+    for m in re.finditer(pattern, text or "", re.I):
+        core = " ".join(_words(org + " " + m.group(1)))
+        form = re.sub(r"[^a-z]", "", m.group(2).casefold())
+        out.add((core, _CANON.get(form, form)))
+    return out
+
+
 def company_check(
-    org: str, url: str, identity: str, anchor: str, public_texts: list[str]
+    org: str,
+    url: str,
+    identity: str,
+    anchor: str,
+    public_texts: list[str],
+    page_title: str = "",
+    page_text: str = "",
 ) -> tuple[bool, str]:
-    """Is the page about this company? A cited sentence must name it (whole words), and
-    either the page's domain carries its whole name, or the sentence states a location or
-    sector (the anchor, whole words) that the run's public overview sources also state
+    """Is the page about this company? A cited sentence must name it (whole words), or
+    refer to it ("the Company", "we") on a page whose title or text names it. Then one of
+    these must tie the page to the company: its domain carries the whole name; a legal
+    name on the page ("Acme Foods Corp.") the run's public sources also state; or a
+    location or sector (the anchor, whole words) the public sources also state. A page
+    whose legal name differs from the public sources' is another company of the same name
     (owner, 2026-12-26)."""
-    if not identity or not _has_words(identity, org):
+    page = f"{page_title}\n{page_text}"
+    names = bool(identity) and _has_words(identity, org)
+    if not names and not (_REFERS.search(identity or "") and _has_words(page, org)):
         return False, "no cited sentence names the company"
     if domain_names_company(org, url):
         return True, "the page's domain carries the company's name"
+    public = "\n".join(public_texts)
+    on_page = legal_names(org, f"{page}\n{identity}\n{anchor}")
+    in_public = legal_names(org, public)
+    if on_page and in_public:
+        if on_page & in_public:
+            return True, "the page's legal name matches the run's public sources"
+        return False, "the page names a different legal name from the run's public sources"
+    longer = {core for core, _ in on_page if len(core.split()) > len(_words(org))}
+    for core in sorted(longer):
+        if _has_words(public, core):
+            return True, f"the legal name '{core}' matches the run's public sources"
     a = _norm(anchor)
-    if len(a) >= 3 and not _has_words(org, a) and _has_words(identity, a):
+    if len(a) >= 3 and _has_words(a, org):
+        # The anchor is a name, not a location or sector: tied only as a legal name above.
+        return False, f"the name '{anchor}' is not stated in the run's public sources"
+    if len(a) >= 3 and not _has_words(org, a) and _has_words(f"{identity}\n{page}", a):
         if any(_has_words(t, a) for t in public_texts):
             return True, f"the location or sector '{anchor}' matches the run's public sources"
         return False, f"'{anchor}' is not stated in the run's public sources"
-    return False, "no domain, location or sector ties the page to the company"
+    return False, "no domain, legal name, location or sector ties the page to the company"
 
 
 _STOP = {
@@ -248,15 +298,16 @@ def eligible_items(outcome: dict, matrix: dict, org: str, today: date | None = N
             },
         )
 
-    for c in o.get("could_change") or []:
+    for c in [*(o.get("could_change") or []), *_blockers(o, m, disputed)]:
         kind, ref = c.get("kind"), c.get("item")
         if kind == "timing" or (kind == "unconfirmed" and str(ref or "").startswith("timing:")):
             add(
                 "timing",
                 "timing",
                 WEB,
-                f"Has {org} announced or started a dated project, tender, expansion, investment, "
-                f"opening or leadership change on or after {since}?",
+                f"Has {org} announced or started a dated project, tender, expansion, "
+                f"investment, leadership change, system change or supplier change on or after "
+                f"{since}?",
             )
         elif kind == "check" and ref == "size":
             add("size", "size", WEB, f"How many employees (people, not stores) does {org} have?")
@@ -324,6 +375,31 @@ def eligible_items(outcome: dict, matrix: dict, org: str, today: date | None = N
                 items.pop(name, None)
                 add(name, name, WEB, _WEB_QUESTIONS[name](org, regs), counted=True)
     return list(items.values())
+
+
+def _blockers(o: dict, m: dict, disputed: set[str]) -> list[dict]:
+    """The open items behind the rule that fired, in the shape of `could_change`, even
+    when no single one would change the outcome (live run f10b479e: four open supplier
+    requirements, none decisive alone, and the Researcher skipped). The 2-item cap still
+    holds: the agent chooses among them."""
+    rule, out = o.get("rule"), []
+    if rule == 4:
+        for r in o.get("requirements") or []:
+            if r.get("gating") == "open" and r.get("status") == "unknown":
+                out.append({"kind": "requirement", "item": r.get("id")})
+        for name, check in (o.get("deal_breakers") or {}).items():
+            if check.get("status") == "unknown":
+                out.append({"kind": "check", "item": name})
+        for n in m.get("needs") or []:
+            label = (n.get("match") or {}).get("label")
+            if n.get("id") not in disputed and label in ("Partial", "Unknown"):
+                out.append({"kind": "need", "item": n.get("id")})
+    if rule == 5 or any(
+        g.get("kind") == "unconfirmed" and str(g.get("id") or "").startswith("timing:")
+        for g in o.get("gaps") or []
+    ):
+        out.append({"kind": "timing", "item": None})
+    return out
 
 
 def _public(item: dict) -> bool:
@@ -406,7 +482,8 @@ CHECK_SYSTEM = (
 
 _CHECK_RULES = {
     "timing": (
-        "confirmed: the text states such an event by {org}. value: the event in one line. "
+        "confirmed: the text states such an event by {org}: " + TIMING_KINDS + ". A "
+        "promotion, menu item, sales or traffic news is not one. value: the event in one line. "
         "event_date: YYYY-MM-DD or YYYY-MM only if the cited sentences state the date, else "
         "null. refuted: the text says the event was cancelled or is not happening."
     ),
@@ -821,6 +898,14 @@ class Researcher:
                 return "page already read"
             if s.get("page_reads", 0) >= c.page_reads or self._checks_left(s) <= 0:
                 return "page read limit reached"
+            if (
+                s.get("page_reads", 0) + 1 >= c.page_reads
+                and not any(item["searches"].values())
+                and s.get("searches", 0) < c.searches
+            ):
+                # A web finding counts only after its searches, so the last page read waits
+                # for at least one (live run a6654743 read twice, searched never).
+                return "run a search for this item before using the last page read"
             return None
         # read_docs
         query = str(a.get("query") or "").strip()
@@ -918,6 +1003,7 @@ class Researcher:
         update["pending"] = {
             "item": item["id"],
             "url": step["url"],
+            "title": lead.get("title") or "",
             "sources": [stored],
             "published": published,
             "published_from": published_from,
@@ -1019,6 +1105,8 @@ class Researcher:
                 identity,
                 str(reply.get("identity_anchor") or ""),
                 self.public_texts,
+                page_title=pending.get("title") or "",
+                page_text=text,
             )
             if not ok:
                 return {"answer": NOT_FOUND, "reason": f"company check failed: {how}"}
@@ -1067,6 +1155,8 @@ class Researcher:
             " ".join(ident_parts or []) or needs[0]["quote"],
             str(reply.get("identity_anchor") or ""),
             self.public_texts,
+            page_title=pending.get("title") or "",
+            page_text=text,
         )
         if not ok:
             return {"answer": NOT_FOUND, "reason": f"company check failed: {how}"}
@@ -1117,6 +1207,8 @@ class Researcher:
                     "reason": "the quote is about a different event, so it does not refute this one",
                 }
             return base
+        if no := not_timing(f"{base['value']} {base['quote']}"):
+            return {"answer": NOT_FOUND, "reason": f"not a timing signal: {no}"}
         dated, why = self._dated(reply, base, pending)
         if dated is None:
             return {"answer": NOT_FOUND, "reason": f"cannot confirm timing: {why}"}
@@ -1151,7 +1243,7 @@ class Researcher:
             return {"answer": NOT_FOUND, "reason": "no credential kind given"}
         if base["source_id"].split(":", 1)[0] != "principal_doc":
             return {"answer": NOT_FOUND, "reason": "not from the seller's documents"}
-        if item.get("about") and not names_standard(item["about"], base["quote"]):
+        if item.get("about") and not names_all(item["about"], base["quote"]):
             return {"answer": NOT_FOUND, "reason": f"the cited text does not name {item['about']}"}
         return base | {
             "answer": CONFIRMED if kind == "held" else REFUTED,

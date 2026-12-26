@@ -94,6 +94,16 @@ def research_enabled() -> bool:
     return value == "on"
 
 
+def crew_verbose() -> bool:
+    """EDGE_CREW_VERBOSE: on prints CrewAI's step-by-step output (prompts, tool results and
+    client details) to the server log, for local debugging only. Off (default) everywhere
+    else, so production logs never carry them (owner, 2026-12-26)."""
+    value = os.getenv("EDGE_CREW_VERBOSE", "off").strip().lower() or "off"
+    if value not in ("on", "off"):
+        raise ConfigError("EDGE_CREW_VERBOSE must be 'on' or 'off'.")
+    return value == "on"
+
+
 def full_read_chars() -> int:
     """EDGE_FULL_READ_CHARS: documents up to this many characters in total (per scope)
     are given to the agents whole; longer ones go through retrieval. 0 always retrieves."""

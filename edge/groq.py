@@ -53,6 +53,7 @@ class GroqAsk:
         sleep=time.sleep,
         monotonic=time.monotonic,
         clock=None,
+        deadline: float | None = None,
     ):
         from datetime import datetime, timezone
 
@@ -60,7 +61,13 @@ class GroqAsk:
         self._http = http
         self._sleep, self._monotonic = sleep, monotonic
         self._clock = clock or (lambda: datetime.now(timezone.utc))
-        self._recent: collections.deque[tuple[float, int]] = collections.deque()
+        # [sent at, tokens]: the reservation, replaced by the tokens Groq reports it used
+        # (live run f10b479e reserved 5,000 a request, used about 2,200, and so waited a
+        # minute before each of its 8 requests).
+        self._recent: collections.deque[list] = collections.deque()
+        # monotonic time after which no request starts and no wait begins (the
+        # cross-check's time limit)
+        self.deadline = deadline
         self._lock = threading.Lock()
 
     def _format(self, schema: dict | None) -> dict:
@@ -89,18 +96,29 @@ class GroqAsk:
         if spent + tokens > self.s.tpd:
             raise GroqUnavailable(f"daily Groq token limit reached ({spent} of {self.s.tpd})")
 
-    def _space(self, tokens: int) -> None:
-        """Wait until this request fits the per-minute request and token limits."""
+    def _space(self, tokens: int) -> list:
+        """Wait until this request fits the per-minute request and token limits; never
+        past the deadline. Returns the request's entry, so its real usage can replace the
+        reservation."""
         with self._lock:
             while True:
                 now = self._monotonic()
+                if self.deadline is not None and now >= self.deadline:
+                    raise GroqUnavailable("the cross-check's time limit was reached")
                 while self._recent and now - self._recent[0][0] >= 60:
                     self._recent.popleft()
                 used = sum(t for _, t in self._recent)
                 if len(self._recent) < self.s.rpm and used + tokens <= self.s.tpm:
-                    self._recent.append((now, tokens))
-                    return
-                self._sleep(60 - (now - self._recent[0][0]) + 0.5)
+                    entry = [now, tokens]
+                    self._recent.append(entry)
+                    return entry
+                wait = 60 - (now - self._recent[0][0]) + 0.5
+                if self.deadline is not None and now + wait >= self.deadline:
+                    raise GroqUnavailable(
+                        "the cross-check's time limit was reached (Groq's per-minute limit "
+                        f"needs a {wait:.0f} s wait)"
+                    )
+                self._sleep(wait)
 
     def __call__(
         self, system: str, user: str, prompt_tokens: int, schema: dict | None = None
@@ -109,7 +127,7 @@ class GroqAsk:
         if budget > self.s.max_request_tokens:
             raise GroqUnavailable("request would exceed GROQ_MAX_REQUEST_TOKENS")
         self._daily_check(budget)
-        self._space(budget)
+        entry = self._space(budget)
         http = self._http
         if http is None:
             import requests
@@ -142,6 +160,8 @@ class GroqAsk:
             raise GroqUnavailable(f"Groq answered HTTP {r.status_code}")
         data = r.json()
         used = int(((data.get("usage") or {}).get("total_tokens")) or budget)
+        with self._lock:
+            entry[1] = used
         self.repo.record_usage(self.run_id, TOKENS, NODE, "tokens", used, cached=False)
         choice = (data.get("choices") or [{}])[0]
         content = ((choice.get("message") or {}).get("content")) or ""

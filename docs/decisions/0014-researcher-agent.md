@@ -116,6 +116,29 @@
   - A sentence saying the company plans, aims or has launched a strategy to do something is a current plan. It is quoted as stated, with no need added that it does not mention.
   - A past opening or launch alone is not a plan, and the code check treats it as a result already achieved.
 
+**Changes after live runs a6654743 and f10b479e (2026-12-26, owner-approved; the caps are unchanged):** In run a6654743 the Researcher read two pages and never searched, and both company checks failed: one page said "the Company", the other used the legal name "Jollibee Foods Corp.". In run f10b479e it skipped: four open supplier requirements blocked Pursue, but no single one changed the outcome. The cross-check took 7 minutes, and the outreach came back as "Test".
+- **Eligibility:** the open items behind the rule that fired are eligible too, even when no single one would change the outcome. For rule 4 these are unknown mandatory requirements, unknown checks, and Partial or Unknown needs; for rule 5, or an unconfirmed timing signal, the timing item. The agent still works on at most 2 items.
+- **Order:** the last page read is refused until its item has had a search, so a finding can still count.
+- **Company check:**
+  - A cited sentence may say "the Company" (or "we", "the group") when the page's title or text names the company.
+  - A legal name on the page ("Acme Foods Corp.") ties it to the company when the run's public sources state that legal name, or its longer core name. An anchor that is the company's own name is treated as a name, not as a location.
+  - A page whose legal name differs from the public sources' is rejected as a same-name company.
+- **Timing:** a finding counts only as a project, tender, expansion, investment, leadership change, system change or supplier change. Code drops a plain promotion, menu item or traffic story, here and in the Synthesizer's signals (`not_timing`).
+- **Cross-check (decision 0012):**
+  - Each passage of evidence is sent once per batch, and Groq's reported token use replaces the reservation in the per-minute count.
+  - Each pass has a 120-second limit (`CROSS_CHECK_SECONDS`). Claims not judged by then stay unchecked, and an unchecked claim is never confirmed, so Pursue still needs confirmation.
+  - The cross-check runs as its own stage (agent `cross_check`).
+  - A quote under a section heading is sent with that heading.
+  - A Partial claim asks only whether the service covers part of the need.
+  - A requirement or regulation from a public page names the company in its claim. If the cross-check rejects it, it is dropped (`not_about_company`) instead of disputed. One from the client's own document stays disputed and blocking.
+- **Supplier requirements:**
+  - Code matches each standard a requirement names to a seller credential that names it, in both the credential's statement and its quote. "Halal" meets "Halal certification", and in "FDA/USDA" each standard is checked on its own.
+  - Names are compared as whole words in a row, so ISO 2200 is not ISO 22000 and FDA is not USDA. Different standards are never equal.
+  - A requirement met for only part of the deal records its region or scope as unconfirmed, as a gap that does not gate.
+- **Outreach:** code rejects a placeholder or empty draft, an invented named person, or open items with no first-call question. The strategist is asked once more with the problems named. A second bad draft is saved as "Outreach could not be generated", and the run continues.
+- **Logs:** CrewAI's verbose output is off unless `EDGE_CREW_VERBOSE=on`.
+- **Dropped needs** keep their statement and quote, so a drop can be judged.
+
 **Unverified (checked on the first live run):**
 - ~~Serper's scrape endpoint~~: settled with one real read on 2026-12-26 (BLOCKERS B18). The response has `text`, `markdown`, `metadata`, `jsonld` and `credits`; that page cost 2 credits, and its publish date was `jsonld.datePublished`.
 - Real Gemini calls, Serper credits and peak memory per run.

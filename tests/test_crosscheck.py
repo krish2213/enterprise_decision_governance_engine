@@ -378,7 +378,8 @@ def test_groq_call_sends_the_strict_reply_schema_without_reasoning_text(repo):
 
 def test_groq_spaces_requests_to_the_token_minute_limit(repo):
     clock = Clock()
-    ask = groq(repo, FakeHttp(), clock)
+    # The first request really used 4,500 tokens (Groq's count replaces the reservation).
+    ask = groq(repo, FakeHttp(tokens=4500), clock)
     ask("s", "u", 3000)  # 4,500 with room for the reply
     ask("s", "u", 3000)  # another 4,500 would pass 8,000 in the minute: wait
     assert clock.slept and clock.slept[0] >= 60
@@ -510,7 +511,8 @@ def test_a_challenge_is_judged_as_the_finding_being_wrong():
     assert claim.endswith("The challenger argues: Bread meets the budget need")
     timing = dict(REVIEW, accepted=[dict(REVIEW["accepted"][0], item="timing:0")])
     claim = build_claims(matrix(), outcome(), timing, SOURCES)[-1].claim
-    assert "is a current project, tender, expansion or leadership change." in claim
+    assert "is a current project, tender, expansion, investment, leadership change, " in claim
+    assert "(not a promotion, menu item or sales or traffic news)" in claim
 
 
 def test_match_claims_use_the_scorers_definitions():

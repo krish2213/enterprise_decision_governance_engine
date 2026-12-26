@@ -598,8 +598,10 @@ def test_research_step_skips_below_300_serper_credits(repo, run):
 
 
 def test_research_step_skips_when_no_item_is_eligible(repo, run):
+    # A proven deal-breaker from the client's own document: rule 1, nothing to research.
     m = _matrix("Direct")
-    o = decide(m, {"client_doc", "principal_doc"}, set(), confirmed={"N1"}) | {"could_change": []}
+    o = {"outcome": "Do Not Pursue", "rule": 1, "could_change": [], "disputed": [],
+         "requirements": [], "deal_breakers": {"size": {"status": "proven", "source_id": "client_doc:c"}}}  # fmt: skip
     artifact, _ = _step(repo, run, matrix=m, outcome=o)
     assert artifact["status"] == "skipped" and artifact["reason"].startswith("No open item")
 
