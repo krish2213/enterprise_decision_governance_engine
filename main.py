@@ -20,14 +20,14 @@ from config import (
 from edge.crosscheck import CHECKED, NOT_CHECKED, cross_check
 from edge.db import database_url
 from edge.groq import GroqAsk, VerdictCache
-from edge.llm_budget import LlmBudget, budgeted_ask, wrap_llm
+from edge.llm_budget import LlmBudget, budgeted_ask, is_json_object, wrap_llm
 from edge.mcp_tools import McpToolServer
 from edge.needs import build_need_matrix, counts_text, evidence_summary, make_need_retry
 from edge.outcome import PURSUE, QUALIFY, decide
 from edge.outreach import MAX_QUESTIONS, keep_questions, open_items
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
-from edge.research import Tools, research_step
+from edge.research import Tools, added_items, research_step
 from edge.review import review
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
 from edge.search import SerperClient, SerperPageReader
@@ -417,7 +417,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             confirmed=confirmed,
         )
 
-    def _cross_check(matrix: dict, result_review: dict) -> dict:
+    def _cross_check(
+        matrix: dict, result_review: dict, outcome: dict | None = None, previous: dict | None = None
+    ) -> dict:
         settings, unavailable = None, None
         try:
             settings = groq_settings()
@@ -430,7 +432,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         try:
             return cross_check(
                 matrix,
-                _state["outcome"],
+                outcome or _state["outcome"],
                 result_review,
                 repo.list_sources(run_id),
                 model=settings.model if settings else None,
@@ -438,15 +440,19 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 prompt_tokens=ask.prompt_tokens if ask else 0,
                 cache=VerdictCache(repo),
                 unavailable=unavailable,
+                previous=previous,
             ).model_dump()
         except Exception as ex:  # a bug here must still read as not cross-checked
             log_error("cross_check", "pipeline", ex, _err_ctx)
             return {
                 "check_status": NOT_CHECKED,
                 "reason": f"The cross-check raised an error: {type(ex).__name__}.",
-                "rejected_items": [],
+                "rejected_items": list((previous or {}).get("rejected_items") or []),
                 "dropped_challenges": [],
-                "disputed": list(result_review.get("disputed") or []),
+                "disputed": sorted(
+                    set(result_review.get("disputed") or [])
+                    | set((previous or {}).get("rejected_items") or [])
+                ),
                 "confirmed": [],
             }
 
@@ -536,10 +542,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         # tool, so it never depends on a model choosing to call it (live run 819f9348).
         # Advocate and Skeptic calls go through the same budget as the agents.
         review_debate = review_debate_enabled()
-        review_ask = budgeted_ask(_gemini_llm(), budget) if review_debate else None
+        # Replies that are not a JSON object are never cached (independent review).
+        review_ask = (
+            budgeted_ask(_gemini_llm(), budget, valid=is_json_object) if review_debate else None
+        )
         # The Researcher (decision 0014): same key, same budget, its own node names.
         research_on = research_enabled()
-        research_ask = budgeted_ask(_gemini_llm(), budget) if research_on else None
+        research_ask = (
+            budgeted_ask(_gemini_llm(), budget, valid=is_json_object) if research_on else None
+        )
         print(
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
@@ -1100,7 +1111,23 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     repo.save_artifact(run_id, "need_matrix", matrix)
                     _state["need_matrix"] = matrix
                     _state["evidence"] = evidence_summary(matrix)
-                result_cc = _cross_check(matrix, result_review)
+                # Judged again on the outcome as it now stands, so every finding the
+                # Researcher added has its claim; earlier rejections are kept.
+                first_cc = result_cc
+                provisional = _decide(
+                    matrix,
+                    set(first_cc["disputed"]) | set(result_review.get("disputed") or []),
+                    set(first_cc.get("confirmed") or []),
+                )
+                result_cc = _cross_check(matrix, result_review, provisional, first_cc)
+                # A Researcher finding counts only once the cross-check confirms it: one
+                # it rejected or could not judge is disputed, so a new deal-breaker without
+                # a verdict gives Qualify Further, never Do Not Pursue.
+                unconfirmed = added_items(result_research.get("added") or []) - set(
+                    result_cc.get("confirmed") or []
+                )
+                result_cc["disputed"] = sorted(set(result_cc["disputed"]) | unconfirmed)
+                result_research["unconfirmed"] = sorted(unconfirmed)
                 repo.save_artifact(run_id, "cross_check", result_cc)
                 _state["check_status"] = result_cc["check_status"]
                 _state["check_reason"] = result_cc["reason"]

@@ -145,7 +145,7 @@ def pipeline(monkeypatch, repo):
     monkeypatch.setattr(main, "Crew", FakeCrew)
     monkeypatch.setattr(main, "McpToolServer", FakeAdapter)
     ask = FakeAsk()
-    monkeypatch.setattr(main, "budgeted_ask", lambda llm, budget: ask)
+    monkeypatch.setattr(main, "budgeted_ask", lambda llm, budget, valid=None: ask)
     main.fake_ask = ask
     return main
 
@@ -486,6 +486,7 @@ class FakeGroq:
     reject: set = set()
     error: Exception | None = None
     prompts: list = []
+    fail_from: int | None = None  # from this request on (1-based), Groq is down
 
     def __init__(self, settings, repo, run_id):
         self.prompt_tokens = settings.max_request_tokens - settings.max_output_tokens
@@ -494,6 +495,8 @@ class FakeGroq:
         FakeGroq.prompts.append(user)
         if FakeGroq.error:
             raise FakeGroq.error
+        if FakeGroq.fail_from is not None and len(FakeGroq.prompts) >= FakeGroq.fail_from:
+            raise RuntimeError("Groq answered HTTP 503")
         # Answers with the prompt's C1, C2, ... ids; `reject` holds words of claim texts.
         rows = [ln[6:].split(": ", 1) for ln in user.splitlines() if ln.startswith("CLAIM ")]
         return json.dumps(
@@ -513,6 +516,7 @@ def groq(pipeline, monkeypatch):
     monkeypatch.setattr(FakeGroq, "reject", set())
     monkeypatch.setattr(FakeGroq, "error", None)
     monkeypatch.setattr(FakeGroq, "prompts", [])
+    monkeypatch.setattr(FakeGroq, "fail_from", None)
     monkeypatch.setattr(pipeline, "GroqAsk", FakeGroq)
     return FakeGroq
 
@@ -726,7 +730,7 @@ def test_the_researcher_finds_a_signal_and_the_run_is_decided_again(
     check = {"answer": "confirmed", "sentences": [1], "value": "Opened a tender", "event_date": day,
              "identity_sentence": 1, "identity_anchor": "Leeds"}  # fmt: skip
     ask = ResearchAsk(pipeline.fake_ask, turns, [check])
-    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget: ask)
+    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget, valid=None: ask)
 
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert out["status"] == "success"
@@ -811,10 +815,10 @@ def _refute_the_signal(monkeypatch, pipeline):
         {"action": "search", "item": "timing:0", "direction": "oppose", "query": "Acme tender cancelled", "reason": "r"},
         {"action": "read_page", "item": "timing:0", "url": url, "reason": "r"},
     ]  # fmt: skip
-    check = {"answer": "refuted", "sentences": [1], "value": "The tender was cancelled",
+    check = {"answer": "refuted", "sentences": [1], "value": "The tender was cancelled", "same_event": True,
              "identity_sentence": 1, "identity_anchor": "Leeds"}  # fmt: skip
     ask = ResearchAsk(pipeline.fake_ask, turns, [check])
-    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget: ask)
+    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget, valid=None: ask)
 
 
 def test_a_refuted_signal_a_pursue_rested_on_is_disputed_and_the_outcome_changes(
@@ -848,3 +852,106 @@ def test_a_refutation_the_cross_check_rejects_changes_nothing(pipeline, groq, re
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert repo.get_artifact(run_id, "outcome")["outcome"] == "Pursue"
     assert repo.get_artifact(run_id, "research")["outcome_after"]["outcome"] == "Pursue"
+
+
+# ── second cross-check after research (independent review, 2026-12-26) ──────
+
+
+def _distress_found(monkeypatch, pipeline, repo):
+    """A run whose distress check is unknown (the news fetch failed); the Researcher finds
+    a dated bankruptcy filing, which would make the outcome Do Not Pursue (rule 1)."""
+    from datetime import date, timedelta
+
+    monkeypatch.setenv("EDGE_RESEARCH", "on")
+    run_id = with_need(monkeypatch, repo)
+    repo.add_error(run_id, {"stage": "news", "agent": "client_collector", "error_type": "E"})
+    repo.add_source(
+        run_id, "web_company_overview:o", "web_company_overview", "Acme is a grocer in Leeds."
+    )
+    day = (date.today() - timedelta(days=20)).isoformat()
+    url = _research_web(
+        monkeypatch, pipeline, f"Acme, the Leeds grocer, filed for bankruptcy on {day}. More."
+    )
+    turns = [
+        {"action": "search", "item": "distress", "direction": "support", "query": "Acme bankruptcy", "reason": "r"},
+        {"action": "search", "item": "distress", "direction": "oppose", "query": "Acme profit growth", "reason": "r"},
+        {"action": "read_page", "item": "distress", "url": url, "reason": "r"},
+    ]  # fmt: skip
+    check = {"answer": "confirmed", "sentences": [1], "value": "Filed for bankruptcy",
+             "event_date": day, "identity_sentence": 1, "identity_anchor": "Leeds"}  # fmt: skip
+    ask = ResearchAsk(pipeline.fake_ask, turns, [check])
+    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget, valid=None: ask)
+    return run_id
+
+
+def test_second_cross_check_judges_the_researchers_new_deal_breaker(
+    pipeline, groq, repo, monkeypatch
+):
+    run_id = _distress_found(monkeypatch, pipeline, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    assert repo.get_artifact(run_id, "research")["added"] == [
+        {"item": "distress", "what": "fact:financial_distress"}
+    ]
+    cc = repo.get_artifact(run_id, "cross_check")
+    assert "distress" in [c["id"] for c in cc["claims"]]  # built from the post-research outcome
+    assert repo.get_artifact(run_id, "outcome")["outcome"] == "Do Not Pursue"  # confirmed
+
+
+def test_a_new_deal_breaker_groq_rejects_is_qualify_further(pipeline, groq, repo, monkeypatch):
+    groq.reject = {"financial distress"}
+    run_id = _distress_found(monkeypatch, pipeline, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Qualify Further", 4) and "distress" in o["disputed"]
+
+
+def test_a_new_deal_breaker_without_a_verdict_is_qualify_further(pipeline, groq, repo, monkeypatch):
+    groq.fail_from = 2  # the first pass works; the pass after research gets no verdict
+    run_id = _distress_found(monkeypatch, pipeline, repo)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    o = repo.get_artifact(run_id, "outcome")
+    assert (o["outcome"], o["rule"]) == ("Qualify Further", 4)
+
+
+def test_first_pass_rejections_survive_a_failed_second_pass(pipeline, groq, repo, monkeypatch):
+    from datetime import date, timedelta
+
+    # N2's match is rejected in the first pass; it does not decide the outcome (Monitor),
+    # so the Researcher runs, and Groq is down for the pass after it.
+    groq.reject = {"'Cheaper deliveries' as stated"}
+    groq.fail_from = 2
+    monkeypatch.setenv("EDGE_RESEARCH", "on")
+    run_id = with_need(monkeypatch, repo)
+    answers = dict(FakeCrew.answers)
+    answers[ClientContext] = {
+        "needs": NEED_ANSWERS[ClientContext]["needs"]
+        + [{"id": "N2", "statement": "Cheaper deliveries", "kind": "passing_mention",
+            "source_id": "client_doc:c", "sentences": [2]}]
+    }  # fmt: skip
+    answers[NeedMatchResult] = {
+        "need_matches": NEED_ANSWERS[NeedMatchResult]["need_matches"]
+        + [{"need_id": "N2", "service_id": "S1", "label": "Direct", "reason": "fits"}]
+    }
+    monkeypatch.setattr(FakeCrew, "answers", answers)
+    repo.add_source(
+        run_id, "web_company_overview:o", "web_company_overview", "Acme is a grocer in Leeds."
+    )
+    day = (date.today() - timedelta(days=40)).isoformat()
+    url = _research_web(
+        monkeypatch, pipeline, f"Acme, the Leeds grocer, opened a tender on {day}. More."
+    )
+    turns = [
+        {"action": "search", "item": "timing", "direction": "support", "query": "Acme tender", "reason": "r"},
+        {"action": "search", "item": "timing", "direction": "oppose", "query": "Acme tender cancelled", "reason": "r"},
+        {"action": "read_page", "item": "timing", "url": url, "reason": "r"},
+    ]  # fmt: skip
+    check = {"answer": "confirmed", "sentences": [1], "value": "Opened a tender", "event_date": day,
+             "identity_sentence": 1, "identity_anchor": "Leeds"}  # fmt: skip
+    ask = ResearchAsk(pipeline.fake_ask, turns, [check])
+    monkeypatch.setattr(pipeline, "budgeted_ask", lambda llm, budget, valid=None: ask)
+    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
+    r = repo.get_artifact(run_id, "research")
+    assert r["outcome_before"]["outcome"] == "Monitor" and r["added"]  # a second pass ran
+    cc = repo.get_artifact(run_id, "cross_check")
+    assert "N2" in cc["rejected_items"]
+    assert "N2" in repo.get_artifact(run_id, "outcome")["disputed"]

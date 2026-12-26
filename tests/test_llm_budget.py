@@ -298,3 +298,128 @@ def test_rpm_limit_default_and_env(monkeypatch):
     assert config_from_env().rpm_limit == 15
     monkeypatch.setenv("EDGE_LLM_RPM_LIMIT", "0")  # 0 turns the limiter off
     assert config_from_env().rpm_limit == 0
+
+
+# ── one shared limiter; 429s outlast a minute (independent review, 2026-12-26) ──
+
+
+def test_default_retries_on_a_429_outlast_a_full_minute():
+    cfg = BudgetConfig()
+    waits = [cfg.base_delay * 2**i for i in range(cfg.max_retries)]
+    assert sum(waits) > 60
+
+
+def test_a_429_is_retried_past_a_minute_and_then_succeeds(repo):
+    sleeps = []
+    b = LlmBudget(
+        repo, repo.create_run("A"), BudgetConfig(daily_limit=100, rpm_limit=0), sleep=sleeps.append
+    )
+    errors = iter([RuntimeError("429 RESOURCE_EXHAUSTED")] * 4)
+
+    def fn():
+        e = next(errors, None)
+        if e:
+            raise e
+        return "ok"
+
+    assert b.call("researcher", "m", "p", "", fn, cacheable=False) == "ok"
+    assert sum(sleeps) > 60
+
+
+def test_one_limiter_is_shared_by_every_budget_in_the_process(repo):
+    t, sleeps = [0.0], []
+    cfg = BudgetConfig(daily_limit=100, rpm_limit=2)
+    first = LlmBudget(repo, repo.create_run("A"), cfg, sleep=sleeps.append, monotonic=lambda: t[0])
+    second = LlmBudget(repo, repo.create_run("B"), cfg, sleep=sleeps.append, monotonic=lambda: t[0])
+    first.call("n", "m", "p1", "", lambda: "x", cacheable=False)
+    first.call("n", "m", "p2", "", lambda: "x", cacheable=False)
+    second.call("n", "m", "p3", "", lambda: "x", cacheable=False)  # a new run, same minute
+    assert sleeps == [60.0]
+
+
+def test_a_429_in_the_research_loop_then_one_in_the_auditor_step(repo):
+    """The Researcher's calls (budgeted_ask) and the Auditor's (wrap_llm) go through the
+    same budget and limiter; a 429 in each is retried and both succeed."""
+    from types import SimpleNamespace
+
+    from edge.llm_budget import budgeted_ask
+
+    t, sleeps = [0.0], []
+
+    def sleep(s):
+        sleeps.append(s)
+        t[0] += s
+
+    b = LlmBudget(
+        repo, repo.create_run("A"), BudgetConfig(daily_limit=100, rpm_limit=15),
+        sleep=sleep, monotonic=lambda: t[0],
+    )  # fmt: skip
+    failures = {"researcher": 1, "auditor": 1}
+
+    def model_call(node):
+        def call(messages, **kw):
+            if failures[node]:
+                failures[node] -= 1
+                raise RuntimeError("429 Too Many Requests")
+            return f"{node} ok"
+
+        return call
+
+    research_llm = SimpleNamespace(model="m", call=model_call("researcher"))
+    auditor_llm = wrap_llm(
+        SimpleNamespace(model="m", call=model_call("auditor")), b, lambda agent: "auditor"
+    )
+    assert budgeted_ask(research_llm, b)("researcher", "s", "u") == "researcher ok"
+    assert auditor_llm.call([{"role": "user", "content": "note"}]) == "auditor ok"
+    assert len(sleeps) == 2  # one backoff each
+    usage = repo.usage_summary(b.run_id)["gemini"]["by_node"]
+    assert usage == {"researcher": 2, "auditor": 2}  # every attempt counted
+
+
+# ── malformed replies are never cached (independent review, 2026-12-26) ──────
+
+
+def test_a_reply_that_fails_its_check_is_not_cached(repo):
+    b, _ = make(repo, cfg=BudgetConfig(daily_limit=100))
+    replies = iter(["not json", '{"ok": true}', "unused"])
+    ok = lambda r: r.strip().startswith("{")  # noqa: E731
+    assert b.call("n", "m", "p", "", lambda: next(replies), valid=ok) == "not json"
+    assert b.call("n", "m", "p", "", lambda: next(replies), valid=ok) == '{"ok": true}'
+    assert b.call("n", "m", "p", "", lambda: next(replies), valid=ok) == '{"ok": true}'  # cached
+
+
+def test_a_malformed_reply_already_in_the_cache_is_ignored(repo):
+    b, _ = make(repo, cfg=BudgetConfig(daily_limit=100))
+    b.call("n", "m", "p", "", lambda: "garbage")  # cached by an older version
+    ok = lambda r: r.startswith("{")  # noqa: E731
+    assert b.call("n", "m", "p", "", lambda: "{}", valid=ok) == "{}"
+
+
+def test_budgeted_ask_passes_its_check(repo):
+    from types import SimpleNamespace
+
+    from edge.llm_budget import budgeted_ask
+
+    b, _ = make(repo, cfg=BudgetConfig(daily_limit=100))
+    replies = iter(["oops", "{}"])
+    llm = SimpleNamespace(model="m", call=lambda messages: next(replies))
+    ask = budgeted_ask(llm, b, valid=lambda r: r.startswith("{"))
+    assert ask("researcher", "s", "u") == "oops"
+    assert ask("researcher", "s", "u") == "{}"  # the malformed reply was not cached
+
+
+def test_wrap_llm_does_not_cache_a_reply_its_response_model_rejects(repo):
+    from types import SimpleNamespace
+
+    from pydantic import BaseModel
+
+    class Out(BaseModel):
+        x: int
+
+    b, _ = make(repo, cfg=BudgetConfig(daily_limit=100))
+    replies = iter(["no json here", '{"x": 1}'])
+    llm = wrap_llm(
+        SimpleNamespace(model="m", call=lambda messages, **kw: next(replies)), b, lambda a: "scorer"
+    )
+    assert llm.call([{"role": "user", "content": "q"}], response_model=Out) == "no json here"
+    assert llm.call([{"role": "user", "content": "q"}], response_model=Out) == '{"x": 1}'

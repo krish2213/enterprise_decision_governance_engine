@@ -26,7 +26,7 @@ from datetime import date
 from typing import Any, TypedDict
 from urllib.parse import urlparse
 
-from edge.dates import news_date
+from edge.dates import dates_in, news_date, normal_date
 from edge.evidence import QUOTE_JOIN, cited_quote
 from edge.needs import SELF_DECLARED, _months_before, _parse, names_standard, within_window
 from edge.outcome import headcount
@@ -35,7 +35,7 @@ from edge.untrusted import UNTRUSTED_NOTICE, wrap
 NODE = "researcher"
 CHECK_NODE = "researcher_check"
 WEB, SELLER = "web", "seller_docs"
-CONFIRMED, REFUTED, NOT_FOUND = "confirmed", "refuted", "not_found"
+CONFIRMED, REFUTED, NOT_FOUND, NOT_TRIED = "confirmed", "refuted", "not_found", "not_tried"
 DIRECTIONS = ("support", "oppose")
 ACTIONS = ("search", "read_page", "read_docs", "finish")
 # Source kinds of the run's public web context, used for the company check's anchors.
@@ -45,11 +45,11 @@ PUBLIC_KINDS = (
     "web_products_and_services",
     "web_company_size_and_scale",
 )
-# Legal-form and generic words that say nothing about which company a domain belongs to.
-_GENERIC = {
-    "group", "company", "holdings", "holding", "limited", "corp", "corporation", "international",
-    "global", "services", "solutions", "technologies", "technology", "industries", "systems",
-    "partners", "enterprises", "the", "and", "inc", "ltd", "llc", "gmbh", "plc",
+# Legal-form words a company may leave out of its domain ("Burger King Corp" ->
+# burgerking.com). Nothing else is dropped: the domain must carry the whole name.
+_LEGAL_FORMS = {
+    "the", "inc", "ltd", "llc", "plc", "gmbh", "corp", "corporation", "co", "company",
+    "limited", "group", "holdings", "sa", "ag", "bv", "nv", "pvt", "pte",
 }  # fmt: skip
 COPY_WORDS = 6  # a query may not copy this many words in a row from a client document
 MAX_QUERY_CHARS = 200
@@ -114,25 +114,68 @@ def extract_json(text: str) -> Any:
         return None
 
 
+def _has_words(text: str, words: str) -> bool:
+    """True when `words` appear in `text` as whole words (case and spacing ignored)."""
+    w = _norm(words)
+    return (
+        bool(w) and re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", _norm(text)) is not None
+    )
+
+
+def domain_names_company(org: str, url: str) -> bool:
+    """True when one label of the page's host, hyphens removed, is the company's whole
+    name run together, with or without legal-form words: burgerking.com and
+    burger-king.co.uk for "Burger King"; never banking-news.com or korvessa.com for
+    "Korvessa Foods"."""
+    host = (urlparse(url or "").hostname or "").casefold()
+    words = _words(org)
+    names = {"".join(words), "".join(w for w in words if w not in _LEGAL_FORMS)}
+    names.discard("")
+    return any(label.replace("-", "") in names for label in host.split("."))
+
+
 def company_check(
     org: str, url: str, identity: str, anchor: str, public_texts: list[str]
 ) -> tuple[bool, str]:
-    """Is the page about this company? A cited sentence must name it, and either the page's
-    domain carries the name, or the sentence states a location or sector (the anchor) that
-    the run's public overview sources also state (owner, 2026-12-26)."""
-    name = _norm(org)
-    if not identity or not name or name not in _norm(identity):
+    """Is the page about this company? A cited sentence must name it (whole words), and
+    either the page's domain carries its whole name, or the sentence states a location or
+    sector (the anchor, whole words) that the run's public overview sources also state
+    (owner, 2026-12-26)."""
+    if not identity or not _has_words(identity, org):
         return False, "no cited sentence names the company"
-    host = (urlparse(url or "").hostname or "").casefold()
-    tokens = [t for t in _words(org) if len(t) >= 4 and t not in _GENERIC]
-    if host and any(t in host for t in tokens):
+    if domain_names_company(org, url):
         return True, "the page's domain carries the company's name"
     a = _norm(anchor)
-    if len(a) >= 3 and a not in name and a in _norm(identity):
-        if any(a in _norm(t) for t in public_texts):
+    if len(a) >= 3 and not _has_words(org, a) and _has_words(identity, a):
+        if any(_has_words(t, a) for t in public_texts):
             return True, f"the location or sector '{anchor}' matches the run's public sources"
         return False, f"'{anchor}' is not stated in the run's public sources"
     return False, "no domain, location or sector ties the page to the company"
+
+
+_STOP = {
+    "a", "an", "the", "and", "or", "of", "for", "to", "in", "on", "at", "by", "with", "its",
+    "it", "is", "was", "be", "as", "from", "this", "that", "new", "has", "have", "had",
+}  # fmt: skip
+
+
+def _stem(word: str) -> str:
+    for end in ("ing", "ed", "es", "s"):
+        if len(word) > len(end) + 3 and word.endswith(end):
+            return word[: -len(end)]
+    return word
+
+
+def same_event(about: str | None, quote: str) -> bool:
+    """True when the quote shares the event's key words: at least two content words of its
+    statement (or all, if it has fewer), compared by a crude stem. Dates never count.
+    Guards a refutation against news about another event."""
+    statement = re.sub(r"\([^)]*\)\s*$", "", str(about or ""))
+    words = {_stem(w) for w in _words(statement) if w not in _STOP and not w.isdigit()}
+    if not words:
+        return False
+    found = {_stem(w) for w in _words(quote)}
+    return len(words & found) >= min(2, len(words))
 
 
 def _fetched(data: dict) -> date:
@@ -230,6 +273,7 @@ def eligible_items(outcome: dict, matrix: dict, org: str, today: date | None = N
                     WEB,
                     f"Is this still going ahead for {org}, or was it cancelled, postponed or "
                     f"denied: {sig.get('statement')} ({sig.get('date')})?",
+                    about=f"{sig.get('statement')} ({sig.get('date')})",
                     counted=True,
                 )
     if o.get("rule") == 1:
@@ -335,6 +379,12 @@ _CHECK_RULES = {
         "Partial if it covers part. value: the service in one line. Otherwise not_found."
     ),
 }
+
+_SAME_EVENT_RULE = (
+    " The event in question: {about}. Answer refuted only if the cited sentences say this "
+    "same event was cancelled, postponed or denied; news about any other event is "
+    "not_found. same_event: true only if the cited sentences are about this same event."
+)
 
 CHECK_FORMAT = (
     'Reply with JSON: {"answer": "confirmed"|"refuted"|"not_found", "source_id": "<id>", '
@@ -545,7 +595,9 @@ class Researcher:
             + json.dumps(s.get("plan") or [], ensure_ascii=False)
             + "\nSteps so far: "
             + json.dumps(self._history(s), ensure_ascii=False)
-            + f"\nBudget: {json.dumps(self._budget(s))}\nSearch results so far:\n"
+            + f"\nBudget: {json.dumps(self._budget(s))}\n"
+            + self._nudge(s)
+            + "Search results so far:\n"
             + self._results_block(s)
             + "\n"
             + TURN_FORMAT
@@ -578,7 +630,23 @@ class Researcher:
         if reason is None and action == "read_docs":
             return self._read_docs(s, a, item, step, update, items)
         step["status"], step["rejected"] = "rejected", reason or "unknown action"
-        return self._record(s, step, update, items, empty=True)
+        # A refused action uses its turn but is not an empty step (independent review).
+        return self._record(s, step, update, items, empty=None)
+
+    def _untried(self, s: ResearchState) -> list[str]:
+        if len(self._worked(s)) >= self.caps.items or not self._can_still_work(s):
+            return []
+        return [i["id"] for i in s["items"] if not i["tried"]]
+
+    def _nudge(self, s: ResearchState) -> str:
+        """After a refused action, say why; after a refused finish, name the untried items."""
+        last = (s.get("steps") or [{}])[-1]
+        if last.get("status") != "rejected":
+            return ""
+        text = f"Your last action was refused: {last.get('rejected')}.\n"
+        if last.get("action") == "finish" and (untried := self._untried(s)):
+            text += f"Untried items you should work on next: {', '.join(untried)}.\n"
+        return text
 
     def _refusal(self, s: ResearchState, a: dict, item: dict | None, step: dict) -> str | None:
         action = a.get("action")
@@ -586,8 +654,7 @@ class Researcher:
         if action not in ACTIONS:
             return "not one of search, read_page, read_docs or finish"
         if action == "finish":
-            untried = [i["id"] for i in s["items"] if not i["tried"]]
-            if untried and len(self._worked(s)) < c.items and self._can_still_work(s):
+            if untried := self._untried(s):
                 return f"untried item(s) {', '.join(untried)} and budget remain"
             return None
         if item is None:
@@ -643,14 +710,15 @@ class Researcher:
         b = self._budget(s)
         return b["turns_left"] > 0 and (b["searches_left"] > 0 or b["document_reads_left"] > 0)
 
-    def _record(self, s, step, update, items, empty: bool) -> dict:
+    def _record(self, s, step, update, items, empty: bool | None) -> dict:
+        """empty: True adds to the run of empty steps, False ends it, None (a refused
+        action) leaves it as it was."""
         step["budget_left"] = self._budget({**s, **update, "items": items})
         self._on_step(step)
-        return update | {
-            "items": items,
-            "steps": [*s.get("steps", []), step],
-            "empty": s.get("empty", 0) + 1 if empty else 0,
-        }
+        streak = s.get("empty", 0)
+        if empty is not None:
+            streak = streak + 1 if empty else 0
+        return update | {"items": items, "steps": [*s.get("steps", []), step], "empty": streak}
 
     def _search(self, s, a, item, step, update, items) -> dict:
         item = next(i for i in items if i["id"] == item["id"])
@@ -748,6 +816,8 @@ class Researcher:
         rule = rule.replace("{about}", item.get("about") or "")
         if item["channel"] == WEB:
             rule += _IDENTITY_RULE.replace("{org}", self.org)
+        if item.get("counted") and item["kind"] == "timing":
+            rule += _SAME_EVENT_RULE.replace("{about}", item.get("about") or "")
         user = f"Question: {item['question']}\n{rule}\n{CHECK_FORMAT}\n\nSources:\n" + "\n\n".join(
             src["content"] for src in pending["sources"]
         )
@@ -819,26 +889,42 @@ class Researcher:
             base["company_check"] = how
         return getattr(self, f"_verify_{item['kind']}")(item, reply, base, pending)
 
-    def _dated(self, reply, base, pending) -> dict | None:
-        """The finding's date: the event date if the cited text states it, else the page's
-        publish date. None when undated."""
-        event = str(reply.get("event_date") or "").strip()
-        status, _ = _parse(event or None)
-        if status == "dated" and event in base["quote"]:
-            return {"date": event, "date_source": "event date in the cited text"}
+    def _dated(self, reply, base, pending) -> tuple[dict | None, str]:
+        """(the finding's date, or None with why it is undated). The checker's event date
+        counts only if the quote states that same date (any normal format). Without an
+        event date, the page's publish date is used only if the quote names no date before
+        the window (an old event on a new page is not a new event)."""
+        raw = str(reply.get("event_date") or "").strip()
+        quoted = dates_in(base["quote"])
+        if raw:
+            event = normal_date(raw)
+            if event and event in quoted:
+                return {"date": event, "date_source": "event date in the cited text"}, ""
+            return None, f"the event date '{raw[:40]}' is not stated in the quote; undated"
+        since = _months_before(self.today, self.window_months)
+        older = [d for d in quoted if (_parse(d)[1] or since) < since]
+        if older:
+            return None, f"the quote names {older[0]}, before the window; undated"
         if pending.get("published"):
             return {
                 "date": pending["published"],
                 "date_source": f"publish date ({pending.get('published_from')})",
-            }
-        return None
+            }, ""
+        return None, "undated"
 
     def _verify_timing(self, item, reply, base, pending) -> dict:
         if base["answer"] == REFUTED:
+            if item.get("counted") and not (
+                reply.get("same_event") is True and same_event(item.get("about"), base["quote"])
+            ):
+                return {
+                    "answer": NOT_FOUND,
+                    "reason": "the quote is about a different event, so it does not refute this one",
+                }
             return base
-        dated = self._dated(reply, base, pending)
+        dated, why = self._dated(reply, base, pending)
         if dated is None:
-            return {"answer": NOT_FOUND, "reason": "undated; cannot confirm timing"}
+            return {"answer": NOT_FOUND, "reason": f"cannot confirm timing: {why}"}
         if not within_window(dated["date"], self.today, self.window_months):
             return {"answer": NOT_FOUND, "reason": f"dated {dated['date']}, outside the window"}
         return base | dated | {"statement": base["value"] or "a dated signal"}
@@ -851,9 +937,9 @@ class Researcher:
     def _verify_distress(self, item, reply, base, pending) -> dict:
         if base["answer"] == REFUTED:
             return base
-        dated = self._dated(reply, base, pending)
+        dated, why = self._dated(reply, base, pending)
         if dated is None:
-            return {"answer": NOT_FOUND, "reason": "distress without a date proves nothing"}
+            return {"answer": NOT_FOUND, "reason": f"distress without a date proves nothing: {why}"}
         return base | dated
 
     def _verify_regulation(self, item, reply, base, pending) -> dict:
@@ -890,7 +976,7 @@ class Researcher:
         for i in items:
             f = i.get("finding")
             if not i["tried"]:
-                i["status"], i["note"] = NOT_FOUND, "not tried"
+                i["status"], i["note"] = NOT_TRIED, None
             elif f is None:
                 i["status"], i["note"] = NOT_FOUND, "nothing verified"
             elif i["channel"] == WEB and not all(i["searches"][d] for d in DIRECTIONS):
@@ -1013,6 +1099,28 @@ def apply_findings(
             }
             added.append({"item": it["id"], "what": f"service:{sid}"})
     return m, added
+
+
+_FACT_ITEM = {
+    "fact:employees": "size",
+    "fact:financial_distress": "distress",
+    "fact:regulation": "regulation",
+}
+
+
+def added_items(added: list[dict]) -> set[str]:
+    """The ids the outcome uses for what the Researcher added: a timing signal's
+    "timing:n", a fact's check name, a requirement's or need's own id."""
+    out = set()
+    for a in added:
+        what = str(a.get("what") or "")
+        if what.startswith("timing:"):
+            out.add(what)
+        elif what in _FACT_ITEM:
+            out.add(_FACT_ITEM[what])
+        elif a.get("item"):
+            out.add(a["item"])
+    return out
 
 
 def refutations(items: list[dict]) -> list[dict]:

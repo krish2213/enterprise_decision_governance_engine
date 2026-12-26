@@ -62,7 +62,8 @@ class ScriptedAsk:
 class FakeWeb:
     def __init__(self, repo, run_id, results=None, pages=None, docs=None):
         self.repo, self.run_id = repo, run_id
-        self.results = results or [{"link": URL, "title": "Tender", "date": "Nov 2, 2026"}]
+        default = [{"link": URL, "title": "Tender", "date": "Nov 2, 2026"}]
+        self.results = default if results is None else results
         self.pages = pages if pages is not None else {URL: {"text": PAGE}}
         self.docs = docs or []
         self.searched: list[tuple[str, str]] = []
@@ -231,13 +232,30 @@ def test_only_urls_a_search_returned_may_be_read(repo, run):
 
 
 def test_finish_is_refused_while_an_item_is_untried_and_budget_remains(repo, run):
-    final = researcher(
-        repo, run, ScriptedAsk([{"action": "finish", "reason": "lazy"}] * 2), FakeWeb(repo, run)
-    ).run([TIMING_ITEM])
+    ask = ScriptedAsk([{"action": "finish", "reason": "lazy"}] * 2)
+    final = researcher(repo, run, ask, FakeWeb(repo, run)).run([TIMING_ITEM])
     assert final["steps"][0]["rejected"].startswith("untried item(s) timing")
-    # two empty steps in a row stop the loop; the untried item is "not found"
+    # the next turn is told which item is untried
+    assert "Untried items you should work on next: timing" in ask.calls[2][1]
+    # refused actions use turns but are not empty steps: finish is refused until the last
+    # turn, when no budget is left
+    assert [st.get("status") for st in final["steps"]] == ["rejected"] * 6 + ["done"]
+    assert final["turns"] == 7
+    assert final["items"][0]["status"] == "not_tried"
+
+
+def test_a_refused_action_neither_counts_as_empty_nor_resets_the_count(repo, run):
+    q = f"{ORG} tender"
+    turns = [
+        search("timing", "support", q),
+        search("timing", "oppose", q),
+        search("timing", "oppose", f"{q} cancelled"),
+    ]
+    final = researcher(repo, run, ScriptedAsk(turns), FakeWeb(repo, run, results=[])).run(
+        [TIMING_ITEM]
+    )
+    assert [st.get("rejected") for st in final["steps"]] == [None, "duplicate query", None]
     assert final["finished"] == "2 steps in a row found nothing new"
-    assert final["items"][0]["status"] == NOT_FOUND and final["items"][0]["note"] == "not tried"
 
 
 def test_a_seller_item_cannot_be_searched_on_the_web(repo, run):
@@ -306,7 +324,7 @@ def test_a_page_about_another_company_does_not_count(repo, run):
 
 
 def test_company_check_rules():
-    assert company_check(ORG, "https://korvessa.com/n", f"{ORG} opened a site.", "", [])[0]
+    assert company_check(ORG, "https://korvessafoods.com/n", f"{ORG} opened a site.", "", [])[0]
     assert company_check(ORG, URL2, f"{ORG}, the Lisbon group.", "Lisbon", [PUBLIC])[0]
     assert not company_check(ORG, URL2, f"{ORG}, the Lisbon group.", "Lisbon", [])[0]
     assert not company_check(ORG, URL2, "Another firm in Lisbon.", "Lisbon", [PUBLIC])[0]
@@ -332,14 +350,58 @@ def test_an_undated_page_cannot_confirm_timing_but_a_publish_date_can(repo, run)
     assert f["date"] == "2026-11-03" and f["date_source"] == "publish date (page metadata)"
 
 
-def test_a_date_the_cited_text_does_not_state_is_not_an_event_date(repo, run):
+def test_an_event_date_the_quote_does_not_state_makes_the_item_undated(repo, run):
+    # The checker says 2026-12-01; the quote says 2026-11-02. Not verified: undated, even
+    # though a publish date is at hand (independent review, 2026-12-26).
     wrong = {**CONFIRM_TIMING, "event_date": "2026-12-01"}
-    final = researcher(
-        repo, run, ScriptedAsk(full_timing_turns(), [wrong]), FakeWeb(repo, run)
-    ).run([TIMING_ITEM])
-    # no publish date either: the search result's "Nov 2, 2026" is used
+    web = FakeWeb(
+        repo,
+        run,
+        pages={URL: {"text": PAGE, "published": "2026-11-03", "published_from": "page metadata"}},
+    )
+    final = researcher(repo, run, ScriptedAsk(full_timing_turns(), [wrong]), web).run([TIMING_ITEM])
+    assert final["items"][0]["status"] == NOT_FOUND
+    assert "not stated in the quote" in final["steps"][2]["check"]["reason"]
+
+
+@pytest.mark.parametrize(
+    "page,event,expected",
+    [
+        ("Korvessa Foods, the Lisbon group, opened a tender on Nov 2, 2026. More.", "2 November 2026", "2026-11-02"),
+        ("Korvessa Foods, the Lisbon group, opened a tender on 5 December 2026. More.", "Dec 5, 2026", "2026-12-05"),
+        ("Korvessa Foods, the Lisbon group, opened a tender in November 2026. More.", "November 2026", "2026-11"),
+        ("Korvessa Foods, the Lisbon group, opened a tender on 2026-11-02. More.", "2026-11-02", "2026-11-02"),
+    ],
+)  # fmt: skip
+def test_event_dates_in_normal_formats_are_verified_against_the_quote(
+    repo, run, page, event, expected
+):
+    check = {**CONFIRM_TIMING, "event_date": event}
+    web = FakeWeb(repo, run, pages={URL: {"text": page}})
+    final = researcher(repo, run, ScriptedAsk(full_timing_turns(), [check]), web).run([TIMING_ITEM])
     f = final["items"][0]["finding"]
-    assert f["date"] == "2026-11-02" and f["date_source"] == "publish date (search result)"
+    assert f and f["date"] == expected and f["date_source"].startswith("event date")
+
+
+def test_the_publish_date_is_not_used_when_the_quote_names_an_older_date(repo, run):
+    old = "Korvessa Foods, the Lisbon group, opened a tender on 5 March 2021. More."
+    check = {**CONFIRM_TIMING, "event_date": None}
+    web = FakeWeb(
+        repo,
+        run,
+        pages={URL: {"text": old, "published": "2026-11-03", "published_from": "page metadata"}},
+    )
+    final = researcher(repo, run, ScriptedAsk(full_timing_turns(), [check]), web).run([TIMING_ITEM])
+    assert final["items"][0]["status"] == NOT_FOUND
+    assert "before the window" in final["steps"][2]["check"]["reason"]
+
+
+def test_dates_in_finds_normal_formats():
+    from edge.dates import dates_in, normal_date
+
+    text = "On 5 March 2021, then March 2022, Nov 2, 2026 and 2026-11-03; also 4th July 2025."
+    assert dates_in(text) == ["2021-03-05", "2022-03", "2026-11-02", "2026-11-03", "2025-07-04"]
+    assert normal_date("Sept 9, 2026") == "2026-09-09" and normal_date("soon") is None
 
 
 def test_publish_dates_never_use_a_modified_date():
@@ -575,3 +637,73 @@ def test_counted_items_are_eligible_only_from_public_sources():
         refutations([{"id": "timing:0", "counted": True, "status": NOT_FOUND, "finding": None}])
         == []
     )
+
+
+@pytest.mark.parametrize(
+    "org,url,ok",
+    [
+        ("Burger King", "https://banking-news.com/a", False),
+        ("Burger King", "https://www.burgerking.com/news", True),
+        ("Burger King", "https://burger-king.co.uk/x", True),
+        ("Burger King", "https://kingburgerreviews.com/x", False),
+        ("Burger King Corp", "https://bk.burgerking.com/x", True),
+        ("Korvessa Foods", "https://korvessa.com/n", False),
+    ],
+)
+def test_the_domain_must_carry_the_whole_name(org, url, ok):
+    assert company_check(org, url, f"{org} opened a site.", "", [])[0] is ok
+
+
+def test_names_and_anchors_match_whole_words():
+    # "Burger Kingdom" is not "Burger King"; "Leeds" is not inside "Leedsbridge"
+    assert not company_check("Burger King", URL2, "Burger Kingdom opened.", "", [])[0]
+    assert not company_check(ORG, URL2, f"{ORG} of Leedsbridge.", "Leeds", ["Based in Leeds."])[0]
+    assert company_check(ORG, URL2, f"{ORG} of Leeds.", "Leeds", ["Based in Leeds."])[0]
+
+
+COUNTED = {
+    "id": "timing:0",
+    "kind": "timing",
+    "channel": "web",
+    "question": f"Is this still going ahead for {ORG}, or was it cancelled, postponed or denied: "
+    "Opened a tender for kitchen software (2026-11-02)?",
+    "about": "Opened a tender for kitchen software (2026-11-02)",
+    "counted": True,
+}
+
+
+def _refute(repo, run, page, same_event=True):
+    turns = [
+        search("timing:0", "support", f'"{ORG}" tender'),
+        search("timing:0", "oppose", f'"{ORG}" tender cancelled'),
+        read("timing:0"),
+    ]
+    check = {"answer": "refuted", "sentences": [1], "value": "v", "same_event": same_event,
+             "identity_sentence": 1, "identity_anchor": "Lisbon"}  # fmt: skip
+    ask = ScriptedAsk(turns, [check])
+    final = researcher(repo, run, ask, FakeWeb(repo, run, pages={URL: {"text": page}})).run(
+        [COUNTED]
+    )
+    return final, ask
+
+
+def test_the_check_for_a_counted_signal_names_that_event(repo, run):
+    page = "Korvessa Foods, the Lisbon group, cancelled its kitchen software tender. More."
+    final, ask = _refute(repo, run, page)
+    [check_prompt] = [u for n, u in ask.calls if n == CHECK_NODE]
+    assert "Opened a tender for kitchen software (2026-11-02)" in check_prompt
+    assert "this same event" in check_prompt
+    assert final["items"][0]["status"] == REFUTED
+
+
+def test_news_about_a_different_event_does_not_refute_a_counted_signal(repo, run):
+    page = "Korvessa Foods, the Lisbon group, closed its Porto bakery last week. More."
+    final, _ = _refute(repo, run, page)
+    assert final["items"][0]["status"] == NOT_FOUND
+    assert "different event" in final["steps"][2]["check"]["reason"]
+
+
+def test_a_refutation_the_checker_does_not_tie_to_the_event_does_not_count(repo, run):
+    page = "Korvessa Foods, the Lisbon group, cancelled its kitchen software tender. More."
+    final, _ = _refute(repo, run, page, same_event=False)
+    assert final["items"][0]["status"] == NOT_FOUND

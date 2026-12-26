@@ -16,12 +16,13 @@ Status, phase by phase: [PLAN.md](PLAN.md). Hosting: [DEPLOYMENT.md](DEPLOYMENT.
 |---|---|---|
 | 1 | Code | Reads the principal's documents and this run's uploaded client documents (whole when short, retrieval when long) and stores every source as numbered sentences. |
 | 2 | Company Analyst (agent) | Lists the principal's services and quoted limits, each citing source sentences. |
-| 3 | Client Collector (agent) | Fetches web and news results through the MCP tool server (Serper, cached). |
+| 3 | Client Collector (agent) | Fetches web search and news results through the MCP tool server (Serper, cached). This first evidence is **search-result snippets and headlines only**: no page is opened at this step. |
 | 4 | Client Synthesizer (agent) | Lists client needs (stated priority or passing mention), facts (headcount, regulation, financial distress) and dated timing signals, each citing sentences. Asked once more if no need verifies. |
 | 5 | Scorer (agent) | Labels every need against the services: Direct, Partial, None or Unknown, with a one-line reason. |
 | 6 | Code | Verifies every citation (the quote is copied from the cited sentences, never typed by an agent) and applies six ordered rules: **Pursue, Qualify Further, Monitor, Do Not Pursue or Insufficient Evidence**, with the rule that fired and the open gaps. Agents never set the outcome. ([decision 0012](docs/decisions/0012-qualification-outcome.md)) |
 | 7 | Advocate and Skeptic (review) | Challenge need labels, timing signals and deal-breaker findings, each challenge citing sentences; an accepted challenge marks its item disputed and code decides again. |
-| 8 | Code + Groq (cross-check) | A second model judges each quoted claim and each challenge with its surrounding sentences, without seeing the outcome. A rejected claim is disputed; a rejected challenge is dropped. **Pursue needs a Direct match and a timing signal the cross-check confirmed.** If Groq cannot run, the run reads "Not cross-checked", never passed. |
+| 8 | Code + Groq (cross-check) | A second model judges each quoted claim and each challenge with its surrounding sentences, without seeing the outcome. A rejected claim is disputed; a rejected challenge is dropped. **Pursue needs a Direct match and a timing signal the cross-check confirmed, so without Groq no run reaches Pursue:** a run that would have been Pursue ends in Qualify Further. If Groq cannot run, the run reads "Not cross-checked", never passed. |
+| 8b | Researcher (agent, LangGraph loop) | Works on at most 2 open items that could change the outcome, or that it rests on: plans, searches (a supporting and an opposing query per item), reads at most 2 whole pages a search returned, or reads the seller's documents, and stops on its own or at its caps (10 Gemini calls, 4 searches, 3 minutes). Code checks each finding's quote, company and date, then the cross-check and the rules run again; a finding the cross-check does not confirm is disputed. Skipped below 300 Serper credits or with `EDGE_RESEARCH=off`. ([decision 0014](docs/decisions/0014-researcher-agent.md)) |
 | 9 | Auditor and Reporter (agents) | Write the approver note and a short executive report. They explain the outcome; they cannot change it. |
 | 10 | Outreach Strategist (agent) | Drafts a role-specific email sequence, for Pursue and Qualify Further only. |
 | 11 | Human | Approves or rejects in the Approval step (LangGraph interrupt, checkpointed). On approval, a per-push Zoho OAuth login (India data centre) pushes the lead; the token is used once and revoked. |
@@ -36,7 +37,7 @@ There is no labelled evaluation, so this README makes no accuracy or agreement c
 
 | Fact | Value | Runs |
 |---|---|---|
-| Gemini calls per complete run | 11 in each run (9ec1f60a included outreach; the report took 2 calls in the others) | 6c121557, 95c6e06e, e6775060, 9ec1f60a |
+| Gemini calls per complete run | 11 in each run (9ec1f60a included outreach; the report took 2 calls in the others), before the Researcher existed; it adds up to 10, not yet measured live | 6c121557, 95c6e06e, e6775060, 9ec1f60a |
 | Wall time, start to awaiting approval | 89–94 s without Groq; 224 s with Groq (mostly waiting for the 8,000 tokens-a-minute limit) | same |
 | Cited items that passed verification | 12/12, 15/15, 18/18, 21/21 | same |
 | Groq cross-check | 4 requests, 8,404 tokens; 11 of 19 claims judged, 2 rejected (before the retry fix) | 9ec1f60a |
@@ -60,7 +61,7 @@ Four runs on one synthetic prospect (`inputs/burger_king.txt`, labelled syntheti
 | Search and news | Serper (web and news), cached in the database |
 | Storage | SQLAlchemy 2.0 + Alembic; SQLite locally, Postgres (Neon) in production |
 | CRM | Zoho CRM, India data centre, per-push OAuth |
-| Frontend | React 18 + Vite 5 + Tailwind 3 (the v1-style UI until Phase F replaces it) |
+| Frontend | React 19.3, Vite 8.4, Tailwind 4.3 (Phase F in progress: the shell and the runs list are built; the other screens are not) |
 
 Every Gemini and Groq call is counted per node and per run and capped per minute and per day. Gemini responses are cached by a hash of model and input and retried with backoff; Groq verdicts are cached per claim and model, and unjudged claims are retried once. The limits live in configuration ([docs/configuration.md](docs/configuration.md)).
 

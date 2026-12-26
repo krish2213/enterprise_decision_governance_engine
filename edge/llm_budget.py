@@ -49,8 +49,10 @@ class BudgetConfig:
     # About 13 for a full run (11 measured in four live runs, 2026-12-25, plus outreach
     # and a Synthesizer retry) plus a margin of 3.
     min_calls_per_run: int = 16
-    max_retries: int = 3
-    base_delay: float = 2.0
+    # Backoff 5, 10, 20 and 40 s: 75 s in all, so a per-minute 429 is outlasted
+    # (independent review, 2026-12-26).
+    max_retries: int = 4
+    base_delay: float = 5.0
     # Requests per minute for the model (15 for gemini-3.5-flash-lite on this project,
     # AI Studio, 2026-12-21). 0 turns the limiter off.
     rpm_limit: int = 15
@@ -97,6 +99,19 @@ def _retryable(e: Exception) -> bool:
     return any(s in msg for s in _RETRYABLE)
 
 
+# One per-minute window for every Gemini call in this process, whichever run or step
+# makes it (the CrewAI agents, the review, the Researcher): the limit is per project and
+# model, not per run (independent review, 2026-12-26).
+_RECENT: collections.deque[float] = collections.deque()
+_RATE_LOCK = threading.Lock()
+
+
+def reset_rate_limiter() -> None:
+    """Empty the shared window (tests)."""
+    with _RATE_LOCK:
+        _RECENT.clear()
+
+
 class LlmBudget:
     def __init__(
         self,
@@ -112,8 +127,6 @@ class LlmBudget:
         self._sleep = sleep
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._monotonic = monotonic
-        self._recent: collections.deque[float] = collections.deque()  # request times
-        self._rate_lock = threading.Lock()
         self.abort_reason: str | None = None
 
     def abort(self, reason: str) -> None:
@@ -174,26 +187,31 @@ class LlmBudget:
         limit = self.config.rpm_limit
         if limit <= 0:
             return
-        with self._rate_lock:
+        with _RATE_LOCK:
             now = self._monotonic()
-            while self._recent and now - self._recent[0] >= 60:
-                self._recent.popleft()
-            if len(self._recent) >= limit:
-                wait = 60 - (now - self._recent[0])
+            while _RECENT and now - _RECENT[0] >= 60:
+                _RECENT.popleft()
+            if len(_RECENT) >= limit:
+                wait = 60 - (now - _RECENT[0])
                 self._sleep(wait)
                 now += wait
-                while self._recent and now - self._recent[0] >= 60:
-                    self._recent.popleft()
-            self._recent.append(now)
+                while _RECENT and now - _RECENT[0] >= 60:
+                    _RECENT.popleft()
+            _RECENT.append(now)
 
     # ── calls ───────────────────────────────────────────────────────────────
-    def call(self, node: str, model: str, prompt: str, input_text: str, fn, cacheable=True):
+    def call(
+        self, node: str, model: str, prompt: str, input_text: str, fn, cacheable=True, valid=None
+    ):
+        """`valid(reply) -> bool`: a reply that fails it (malformed JSON, say) is returned but
+        never cached, and a cached reply that fails it is ignored (independent review,
+        2026-12-26)."""
         if self.abort_reason:
             raise RunAborted(self.abort_reason)
         key = llm_cache_key(model, prompt, input_text)
         if cacheable:
             hit = self.repo.cache_get(key)
-            if hit is not None:
+            if hit is not None and _passes(valid, hit):
                 self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 0, cached=True)
                 return hit
         attempt = 0
@@ -210,9 +228,48 @@ class LlmBudget:
                 attempt += 1
                 continue
             self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 1, cached=False)
-            if cacheable and isinstance(result, str):
+            if cacheable and isinstance(result, str) and _passes(valid, result):
                 self.repo.cache_put(key, PROVIDER, {"model": model, "node": node}, result)
             return result
+
+
+def _passes(valid, reply) -> bool:
+    if valid is None:
+        return True
+    try:
+        return bool(valid(reply))
+    except Exception:
+        return False
+
+
+def json_object(text) -> dict | None:
+    """The JSON object in a reply (first "{" to last "}"), or None."""
+    text = str(text or "")
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        value = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def is_json_object(text) -> bool:
+    return json_object(text) is not None
+
+
+def _fits(response_model):
+    """A check that a reply parses as the response model."""
+
+    def check(reply) -> bool:
+        data = json_object(reply)
+        if data is None:
+            return False
+        response_model.model_validate(data)
+        return True
+
+    return check
 
 
 def wrap_llm(llm, budget: LlmBudget, node_for):
@@ -252,21 +309,23 @@ def wrap_llm(llm, budget: LlmBudget, node_for):
                 **kw,
             ),
             cacheable=cacheable,
+            valid=_fits(response_model) if hasattr(response_model, "model_validate") else None,
         )
 
     llm.call = call
     return llm
 
 
-def budgeted_ask(llm, budget: LlmBudget):
+def budgeted_ask(llm, budget: LlmBudget, valid=None):
     """A plain text call for roles that are not CrewAI agents (the review's Advocate
-    and Skeptic): (node, system, user) -> reply. Goes through the same budget as the
-    agents, so it is counted per node and run, cached, retried and stopped."""
+    and Skeptic, the Researcher): (node, system, user) -> reply. Goes through the same
+    budget as the agents, so it is counted per node and run, cached, retried and stopped.
+    `valid`: replies that fail it are never cached."""
     model = str(getattr(llm, "model", "unknown"))
 
     def ask(node: str, system: str, user: str) -> str:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         prompt = json.dumps(messages, ensure_ascii=False)
-        return budget.call(node, model, prompt, "", lambda: str(llm.call(messages)))
+        return budget.call(node, model, prompt, "", lambda: str(llm.call(messages)), valid=valid)
 
     return ask

@@ -438,6 +438,29 @@ def _snippet(reply) -> str:
     return text[:160] + ("…" if len(text) > 160 else "")
 
 
+def _quotes(evidence) -> list[str]:
+    return [e["quote"] if isinstance(e, dict) else e.quote for e in evidence or []]
+
+
+def _carried_rejections(claims: list[Claim], previous: dict | None) -> dict[str, Verdict]:
+    """Claims an earlier pass rejected, with the same id and the same quotes now."""
+    if not previous:
+        return {}
+    before = {c.get("id"): c for c in previous.get("claims") or []}
+    rejected = {v.get("id"): v for v in previous.get("verdicts") or [] if not v.get("supported")}
+    out = {}
+    for c in claims:
+        v, old = rejected.get(c.id), before.get(c.id)
+        if v and old and _quotes(old.get("evidence")) == _quotes(c.evidence):
+            out[c.id] = Verdict(
+                id=c.id,
+                supported=False,
+                reason=f"Rejected in the earlier pass, same quote: {v.get('reason', '')}",
+                cached=True,
+            )
+    return out
+
+
 def cross_check(
     matrix: dict,
     outcome: dict,
@@ -449,11 +472,17 @@ def cross_check(
     prompt_tokens: int,
     cache=None,
     unavailable: str | None = None,
+    previous: dict | None = None,
 ) -> CrossCheckResult:
     """Judge every claim; return the status, the verdicts and the final disputed items.
-    `ask` failing for one batch leaves that batch's claims unchecked; the rest stand."""
+    `ask` failing for one batch leaves that batch's claims unchecked; the rest stand.
+
+    `previous` is an earlier pass on the same run (before research). A claim it rejected
+    stays rejected while its quotes are the same, whatever this pass would say or whether
+    it can run; only new evidence with a different quote is judged again."""
     review_disputed = set((review or {}).get("disputed") or [])
     claims = build_claims(matrix, outcome, review, sources)
+    carried = _carried_rejections(claims, previous)
 
     failures: list[str] = []
     sent = 0
@@ -500,12 +529,16 @@ def cross_check(
 
     if not claims:
         return result(NOT_CHECKED, "No quoted claim to check.", [])
+    kept_note = f" {len(carried)} earlier rejection(s) kept." if carried else ""
     if ask is None or not model:
-        return result(NOT_CHECKED, unavailable or "No second model is configured.", [])
+        reason = (unavailable or "No second model is configured.") + kept_note
+        return result(NOT_CHECKED, reason, list(carried.values()))
 
-    verdicts: list[Verdict] = []
+    verdicts: list[Verdict] = list(carried.values())
     todo: list[Claim] = []
     for c in claims:
+        if c.id in carried:
+            continue
         hit = cache.get(cache_key(model, c)) if cache else None
         if isinstance(hit, dict) and isinstance(hit.get("supported"), bool):
             verdicts.append(

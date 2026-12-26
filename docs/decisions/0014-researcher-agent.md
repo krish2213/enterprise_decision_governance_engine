@@ -65,6 +65,23 @@
   - When there is no eligible item.
 - **Failure handling:** if the loop fails, the original decision stands, the run continues to approval, and the artifact reads `failed` with the reason.
 
+**Changes after an independent review (2026-12-26, owner-approved):**
+- **The second cross-check** is built from the outcome as it stands after research, so every finding the Researcher added has its claim. A Researcher finding counts only once the cross-check confirms it. One that is rejected or gets no verdict is disputed, so a new deal-breaker without a verdict gives Qualify Further, never Do Not Pursue.
+- **First-pass rejections are kept** while the claim's quotes are the same, even if its wording changed or Groq cannot run. Only new evidence with a different quote is judged again.
+- **Dates:**
+  - Normal formats are recognised: "5 March 2021", "March 2021", "Nov 2, 2026", 2026-11-02.
+  - An event date counts only if the quote states that same date; otherwise the item is undated.
+  - The publish date is used only when no event date is given and the quote names no date before the window.
+- **Company check:** whole names only.
+  - A label of the page's host, hyphens removed, must be the company's whole name run together, with or without legal-form words. So burgerking.com passes for "Burger King", and banking-news.com does not.
+  - Names and anchors in sentences match as whole words.
+- **Refused actions** use a turn but are not empty steps. After a refused "finish", the next turn names the untried items. An item never tried is `not_tried`.
+- **Counted timing signals:** the question and the check prompt name the event. A refutation needs the checker to say the sentences are about the same event, and the quote must share the event's key words. News about another event is "not found".
+- **Rate limits:**
+  - One per-minute window is shared by every Gemini call in the process, whichever run or step makes it.
+  - Retries wait 5, 10, 20 and 40 s, 75 s in all, which outlasts a per-minute 429.
+- **Malformed replies are never cached:** the review's and the Researcher's replies must be a JSON object, and an agent's reply must fit its response model. A malformed reply already in the cache is ignored.
+
 **Unverified (checked on the first live run):**
 - ~~Serper's scrape endpoint~~: settled with one real read on 2026-12-26 (BLOCKERS B18). The response has `text`, `markdown`, `metadata`, `jsonld` and `credits`; that page cost 2 credits, and its publish date was `jsonld.datePublished`.
 - Real Gemini calls, Serper credits and peak memory per run.

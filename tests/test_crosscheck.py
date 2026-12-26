@@ -540,3 +540,43 @@ def test_a_signal_dated_by_its_page_says_so_in_the_claim():
     }  # fmt: skip
     [c] = build_claims(m, {}, None, {"research_page:x": "q"})
     assert c.claim.endswith("(dated 2026-11-02, the page's publish date).")
+
+
+# ── rejections kept across passes (independent review, 2026-12-26) ──────────
+
+
+def _second_pass(ask, previous, review=REVIEW):
+    disputed = (review or {}).get("disputed") or []
+    return cross_check(
+        matrix(), outcome(disputed), review, SOURCES, model="m" if ask else None, ask=ask,
+        prompt_tokens=3500, previous=previous,
+    )  # fmt: skip
+
+
+def test_a_rejection_stays_when_the_quote_is_the_same_even_if_the_wording_changed():
+    first = run(FakeAsk(reject={"N1:match"})).model_dump()
+    for c in first["claims"]:  # the claim's wording differed in the first pass
+        if c["id"] == "N1:match":
+            c["claim"] = "an older wording of the same claim"
+    second = _second_pass(FakeAsk(), first)  # this pass would call it supported
+    assert second.rejected_items == ["N1"] and "N1" in second.disputed
+    assert "N1" not in second.confirmed
+
+
+def test_a_rejection_is_judged_again_when_the_quote_is_different():
+    first = run(FakeAsk(reject={"N1:match"})).model_dump()
+    for c in first["claims"]:
+        if c["id"] == "N1:match":
+            c["evidence"][1]["quote"] = "a different service quote"
+    second = _second_pass(FakeAsk(), first)
+    assert second.rejected_items == [] and "N1" in second.confirmed
+
+
+def test_rejections_and_dropped_challenges_stay_when_groq_is_unavailable():
+    first = run(FakeAsk(reject={"N1:match", "challenge:0"})).model_dump()
+    second = _second_pass(None, first)
+    assert second.check_status == "Not cross-checked"
+    assert second.rejected_items == ["N1"] and second.disputed == [
+        "N1"
+    ]  # N2's challenge stays dropped
+    assert "earlier rejection" in second.reason
