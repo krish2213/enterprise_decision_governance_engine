@@ -1,0 +1,76 @@
+# 0014: An 8th agent, the Researcher: a bounded research loop (2026-12-26)
+
+**Context.** Until now every agent runs once, in a fixed order, and code decides the outcome. That is strong on governance but has no autonomy: no agent plans or chooses its next step. After the first decision and the cross-check, `could_change` already names the open items that would change the outcome. A bounded agent can work on those items: plan, act with tools, look at the result, and plan again. Code keeps the decision.
+
+**Decision** (owner-approved 2026-12-26):
+
+- **The 8th agent.** The **Researcher** is a LangGraph subgraph. It runs after the cross-check and before the approver note.
+  - It is not a CrewAI agent. Each step is one LLM call that returns one typed action, so each step can be validated, recorded and faked in tests.
+  - CrewAI's `max_iter` cap is not exact, which is a second reason not to use it.
+  - Hard rule 2 now reads "Keep all 8 agents".
+- **Same Gemini key and project as the other agents.** A second project's key was proposed and dropped. Google's terms forbid getting around usage limits, including by spreading one application over several projects. The Researcher's calls count against the same daily budget.
+- **Open items (code decides which are eligible).** They come from `could_change`, whatever the first outcome is, Pursue included.
+  - **The web:** the timing signal (a dated signal in the window, including an unconfirmed one), and the unknown deal-breaker checks for size, distress and regulation.
+  - **The seller's documents only, never a web search:** an unresolved mandatory supplier requirement (does the seller hold, not hold or plan it?), and an undisputed need labelled Unknown or Partial (does a seller service cover it?).
+  - **Not eligible:** disputed items and unconfirmed need matches. Those are judgements, not missing facts.
+- **What the agent decides:** which open items to work on and in what order, its queries, which search results to open, and when to stop.
+- **What code decides:** which items are eligible, the budgets, every quote check, the company check, merging into the matrix, and the outcome.
+- **Caps per run:**
+
+| Cap | Limit |
+|---|---|
+| Items | 2 |
+| Searches | 4 |
+| Page reads | 2 |
+| Gemini calls | 10 (one plan, up to seven turns, two checks) |
+| Time | 3 minutes |
+
+  - The loop stops after two steps in a row that find nothing new. Unfinished items are "not found".
+- **Against confirmation bias:**
+  - The agent gets a neutral question for each item (for example "Has X announced a dated project … since June?"), never the outcome or which way an item would change it.
+  - For a web item, a finding counts only after a supporting search and an opposing search have both run for it.
+  - Every finding is checked by a separate LLM call that sees only the question and the numbered sentences, then by the Groq cross-check, which sees only the claim and its quote.
+  - Results are confirmed, refuted or not found. "Not found" changes nothing.
+- **Evidence:**
+  - Only text read from a fetched page can change the outcome; a search snippet is only a lead.
+  - Only URLs that a search returned in this run may be opened.
+  - Page text is stored as a numbered source and wrapped as untrusted data.
+  - A timing signal needs a date: the event date if the cited text states it, otherwise the page's publish date (structured data, then the page's metadata, then the search result's date). A modified date is never used. An undated page cannot confirm timing.
+- **Company check:** a page counts only if a cited sentence names the company and one of these also holds:
+  - the page's domain contains the company's name;
+  - the sentence states a location or sector that the run's public overview sources also state.
+- **Guards (each a rejected action that still uses up a turn):**
+  - a duplicate query (normalised);
+  - a query that copies six or more words in a row from a client document, or leaves out the company's name;
+  - a URL not returned by a search;
+  - an action on an item that is not eligible, or on the wrong channel;
+  - "finish" while an eligible item is untried and budget remains.
+- **No CRM tool.** The Researcher's only tools are: search (Serper web or news), read a page (Serper's scrape endpoint), and read the seller's documents.
+- **Client documents stay out of the Researcher's prompt.**
+  - Item questions use the agents' own one-line statements and the standard's name, never quotes from client documents.
+  - Need and requirement items never reach a web search. Only seller-document items carry a statement.
+  - Web questions are built from the company name and the item type alone.
+- **After the loop:**
+  - Verified findings are added to the matrix, marked `found_by: researcher`.
+  - The cross-check runs again; claims already judged come from its cache.
+  - The six rules run again.
+  - The Advocate/Skeptic review is not run again.
+  - A `research` artifact stores the plan, every step (including rejected actions and the reason), each item's result, the stop reason, the outcome before and after, and the calls and credits used.
+- **Skipped (recorded, never silent):**
+  - When `EDGE_RESEARCH=off`.
+  - When the Serper free credits left (2,500 minus what this database has recorded) fall below 300.
+  - When the daily Gemini budget cannot fit the loop plus the rest of the run.
+  - When there is no eligible item.
+- **Failure handling:** if the loop fails, the original decision stands, the run continues to approval, and the artifact reads `failed` with the reason.
+
+**Unverified (checked on the first live run):**
+- Serper's scrape endpoint: its path, response fields and credits per page. Its client is behind an interface with a fake in tests (BLOCKERS).
+- Real Gemini calls, Serper credits and peak memory per run.
+- The credit count sees only usage recorded in this database. Searches made with the same key from another database are not counted.
+
+**Alternatives rejected:**
+- **A second Gemini project:** see above.
+- **CrewAI `Agent` with `max_iter`:** the loop is hidden inside one call and the cap is not exact.
+- **`langchain-google-genai` with a prebuilt ReAct agent:** it would be a new dependency, and the version it needs conflicts with the `google-genai` version that CrewAI 1.15.54 pins.
+- **Looping the Client Collector:** it does fixed intake. Open-ended investigation is a different role.
+- **Running the subgraph as a node in the outer graph:** the analysis is one node, because the agents share one MCP session (decision 0008). The Researcher runs inside that node. Its steps are recorded in the artifact, not checkpointed one by one: a restart during the loop fails the run like any other analysis step.
