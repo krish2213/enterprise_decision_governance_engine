@@ -20,7 +20,7 @@ with measured facts only. There are no accuracy claims.
 All four runs (2026-12-26):
 - **Cross-check:** every run was "Cross-checked", with no reply unreadable. Groq rejected 6 of the matches it judged: two because the principal's figure fell short of the client's (Quillmere N1 and N2), and four where the matched service did not state that it meets the need (for example Halal certification matched to the principal's company description).
 - **Evidence:** every cited item verified, 51 of 51.
-- **Sources:** each run used 9 Serper credits and collected 7 web sources. No news was found for the invented names, and no web fact was cited.
+- **Sources:** each run used 9 Serper credits and collected 7 web sources. No news was found for the invented names, and every fact and timing signal cited the client document.
 - **Memory:** container memory including file cache reached 512 MB, the kernel freeing cache under pressure; program memory peaked at 382.3 MB.
 
 ## Findings and fixes
