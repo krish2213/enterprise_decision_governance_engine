@@ -868,6 +868,13 @@ def test_the_researcher_finds_a_signal_and_the_run_is_decided_again(
     assert r["status"] == "completed"
     assert (r["outcome_before"]["outcome"], r["outcome_after"]["outcome"]) == ("Monitor", "Pursue")
     assert r["added"] == [{"item": "timing", "what": "timing:0"}]
+    # when research ended, for the "Research completed" event (owner, 2026-12-27)
+    research_start = next(
+        e["timestamp"]
+        for e in repo.get_state(run_id)["timeline"]
+        if e["stage"] == "Research — Started"
+    )
+    assert r["ended_at"] and r["ended_at"] >= research_start
     assert "timing:0" in repo.get_artifact(run_id, "cross_check")["confirmed"]
     signal = repo.get_artifact(run_id, "need_matrix")["timing"]["signals"][0]
     assert signal["found_by"] == "researcher" and signal["url"] == url

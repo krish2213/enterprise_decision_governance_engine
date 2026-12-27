@@ -605,16 +605,21 @@ def _reason_lines(view: dict) -> list[str]:
         return [f"reasons:       {MISSING}"]
     if r.get("go_ahead") is None and r.get("hold_back") is None:
         return [f"reasons:       {MISSING} ({_or_missing(r.get('reason'))})"]
-    out = []
-    for key, label in (("go_ahead", "go ahead"), ("hold_back", "hold back")):
+    out = [] if r.get("reason") is None else [f"reasons note:  {r['reason']}"]
+    for key, label in (("go_ahead", "go ahead"), ("hold_back", "hold back"),
+                       ("left_out", "left out")):  # fmt: skip
         items = r.get(key)
         if items is None:
-            out.append(f"{label}:      {MISSING}")
+            out.append(f"{label + ':':<15}{MISSING}")
             continue
         out.append(f"{label + ':':<15}{len(items)}")
         for i in items:
+            tag = "DECIDING " if i.get("deciding") else ""
+            basis = f" ({i['basis']})" if i.get("basis") else ""
             why = f" | why: {_short(i['why'], 80)}" if i.get("why") else ""
-            out.append(f"  [{_or_missing(i.get('item'))}] {_short(i.get('text'), 100)}{why}")
+            out.append(f"  {tag}[{i.get('item') or '-'}]{basis} {_short(i.get('text'), 100)}{why}")
+            if i.get("url"):
+                out.append(f"      link:    {i['url']}")
     return out
 
 

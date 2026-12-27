@@ -610,12 +610,13 @@ def _run_extras(repo, run_id: str, payload: dict) -> dict:
     items = open_items(outcome, matrix, client_rejected_requirements(matrix, cc)) if outcome else []
     zoho = repo.get_artifact(run_id, "zoho")
     run = repo.get_run(run_id)
+    links = source_links(repo, run_id, matrix)
     return {
         "open_items": items,
-        "sources": source_links(repo, run_id, matrix),
+        "sources": links,
         "evidence_strength": evidence_strength(cc, matrix),
         "crm_lead": crm_lead(zoho),
-        "reasons": reasons(cc, matrix, outcome),
+        "reasons": reasons(cc, matrix, outcome, links),
         "final": _final(repo, run),
         "agent_results": _agent_results(repo, run, repo.get_state(run_id)),
     }
@@ -650,8 +651,7 @@ def _agent_results(repo, run: dict, state: dict, artifacts: dict | None = None) 
     if artifacts is None:
         artifacts = repo.artifacts_for([run_id], AGENT_ARTIFACTS).get(run_id, {})
     now = _now()
-    times = agent_times(stages(state.get("timeline") or [], active, now),
-                        repo.list_steps(run_id), now)  # fmt: skip
+    times = agent_times(stages(state.get("timeline") or [], active, now), now)
     return agent_results(times, artifacts, repo.source_counts(run_id))
 
 

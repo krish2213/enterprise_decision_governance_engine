@@ -1354,6 +1354,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "outcome": _state["outcome"]["outcome"],
                 "rule": _state["outcome"]["rule"],
             }
+            # When research, with its cross-check and rules pass, ended: the time of the
+            # "Research completed" event. Runs before 2026-12-27 have none (null).
+            result_research["ended_at"] = now_utc()
             repo.save_artifact(run_id, "research", result_research)
             _audit_after_research(repo, run_id, result_research, result_cc, _state["outcome"])
             _emit(

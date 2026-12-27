@@ -136,41 +136,218 @@ def _cut(text: str, n: int = MAX_TEXT) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def reasons(cc: dict | None, matrix: dict | None, outcome: dict | None) -> dict:
-    """Reasons built only from claims the cross-check judged: confirmed ones for or against
-    going ahead, and rejected ones against. Unchecked claims and review challenges are
-    left out. Null with a reason when the run has no cross-check record."""
-    if not cc:
-        return {"go_ahead": None, "hold_back": None,
-                "reason": "The run has no cross-check record."}  # fmt: skip
-    if not cc.get("verdicts"):
-        return {"go_ahead": None, "hold_back": None,
-                "reason": "No claim was judged by the cross-check."}  # fmt: skip
+def _month(date: str | None) -> str | None:
+    """ "2027-03-15" or "2027-03" -> "March 2027"; anything else as stored."""
+    from datetime import datetime
+
+    if not date:
+        return None
+    try:
+        return datetime.strptime(str(date)[:7], "%Y-%m").strftime("%B %Y")
+    except ValueError:
+        return str(date)
+
+
+def _link(item: dict | None, links: list[dict] | None) -> tuple[str | None, str | None]:
+    """(source_id, url) behind a matrix item: its own url (a page the Researcher read),
+    else the one link known for its source; None when there is none or several."""
+    if not item:
+        return None, None
+    sid = item.get("source_id")
+    if item.get("url"):
+        return sid, item["url"]
+    found = next((x.get("links") or [] for x in links or [] if x.get("source_id") == sid), [])
+    return sid, found[0]["url"] if len(found) == 1 else None
+
+
+def _signal(matrix: dict, item: str) -> dict | None:
+    signals = ((matrix or {}).get("timing") or {}).get("signals") or []
+    if item.startswith("timing:") and item[7:].isdigit() and int(item[7:]) < len(signals):
+        return signals[int(item[7:])]
+    return None
+
+
+def _blockers(outcome: dict, matrix: dict) -> list[dict]:
+    """What the fired rule rests on, from the stored outcome: the deciding blocker(s)
+    first, in the order the rule checks them, then other unresolved items that would
+    also stop a better outcome. Empty for Pursue."""
+    from edge.outcome import subject
+
+    rule = outcome.get("rule")
+    if rule is None or rule == 6:
+        return []
+    checks = outcome.get("deal_breakers") or {}
+    reqs = outcome.get("requirements") or []
+    gaps = outcome.get("gaps") or []
+    disputed = set(outcome.get("disputed") or [])
+
+    def entry(item, kind, text, status=None):
+        return {"claim_id": None, "claim_ids": [], "item": item, "kind": kind,
+                "text": _cut(text), "why": None, "status": status, "basis": "rule",
+                "rule": rule, "deciding": False}  # fmt: skip
+
+    def check(name, c):
+        about = subject(matrix, name)
+        return entry(name, "deal_breaker", f"Deal-breaker check {name} is {c.get('status')}"
+                     + (f" ({about})." if about else "."), c.get("status"))  # fmt: skip
+
+    def req(r):
+        how = "not met, no stated plan" if r.get("gating") == "deal_breaker" else r.get("status")
+        return entry(r.get("id"), "requirement", f"Mandatory supplier requirement "
+                     f"{r.get('id')} is {how}: {r.get('statement')}", r.get("status"))  # fmt: skip
+
+    proven = [check(k, c) for k, c in checks.items() if c.get("status") == "proven"]
+    blocking = [req(r) for r in reqs if r.get("gating") == "deal_breaker"]
+    open_checks = [
+        check(k, c) for k, c in checks.items() if c.get("status") in ("unknown", "disputed")
+    ]
+    open_reqs = [req(r) for r in reqs if r.get("gating") == "open"]
+    unconfirmed = [
+        entry(g.get("id"), "unconfirmed", g.get("text") or "")
+        for g in gaps
+        if g.get("kind") == "unconfirmed"
+    ]
+    no_direct = []
+    needs = [n for n in (matrix or {}).get("needs") or [] if not n.get("unconfirmed")]
+    if rule == 4 and not any(
+        (n.get("match") or {}).get("label") == "Direct"
+        and n.get("kind") == "stated_priority"
+        and n.get("id") not in disputed
+        for n in needs
+    ):
+        no_direct = [entry(None, "need_match", "No stated priority has a Direct match.")]
+    if rule == 1:
+        deciding = proven + blocking
+    elif rule in (2, 3, 5) and not (rule == 5 and unconfirmed):
+        deciding = [entry(None, "rule", outcome.get("reason") or "")]
+    elif rule == 5:
+        deciding = unconfirmed
+    else:  # rule 4, in the order _decide names its reason
+        deciding = open_checks or open_reqs or no_direct or unconfirmed
+    for d in deciding:
+        d["deciding"] = True
+    rest = [b for b in proven + blocking + open_checks + open_reqs + no_direct + unconfirmed
+            if b not in deciding]  # fmt: skip
+    return deciding + rest
+
+
+def reasons(
+    cc: dict | None,
+    matrix: dict | None,
+    outcome: dict | None,
+    links: list[dict] | None = None,
+) -> dict:
+    """Reasons to go ahead and to hold back, built by code from stored data (owner,
+    2026-12-27).
+
+    hold_back: first what decided the outcome, from the fired rule's own stored blockers
+    (the deciding one first, `deciding: true`), then other unresolved blockers, then
+    claims the cross-check rejected; one entry per item, the claims about it merged
+    into `claim_ids`.
+    go_ahead: claims the cross-check confirmed that argue for going ahead: matches,
+    timing signals (their stored text, month and source), needs the seller covers (with
+    their source link) and checks or seller credentials that came out well.
+    left_out: every other confirmed claim, with why. So each confirmed claim appears
+    once, in one of the three lists. Unchecked claims and review challenges are not
+    reasons."""
+    m, o = matrix or {}, outcome or {}
+    hold = _blockers(o, m) if outcome else []
+    if not cc or not cc.get("verdicts"):
+        why = "The run has no cross-check record." if not cc else (
+            "No claim was judged by the cross-check.")  # fmt: skip
+        return {"go_ahead": None, "hold_back": hold if outcome else None, "left_out": None,
+                "reason": why}  # fmt: skip
     verdicts = {v["id"]: v for v in cc.get("verdicts") or []}
-    reqs = {r.get("id"): r for r in (matrix or {}).get("requirements") or []}
-    checks = (outcome or {}).get("deal_breakers") or {}
-    dropped = {d.get("item") for d in cc.get("dropped_items") or []}
-    go, hold = [], []
+    needs = {n.get("id"): n for n in m.get("needs") or []}
+    reqs = {r.get("id"): r for r in m.get("requirements") or []}
+    checks = o.get("deal_breakers") or {}
+    dropped = {d.get("item"): d for d in cc.get("dropped_items") or []}
+    by_item = {h["item"]: h for h in hold if h["item"]}
+    go, left = [], []
+
+    def to_hold(c, text, why=None):
+        h = by_item.get(c.get("item"))
+        if h is None:
+            h = {"claim_id": c["id"], "claim_ids": [], "item": c.get("item"),
+                 "kind": c.get("kind"), "text": _cut(text), "why": None, "status": None,
+                 "basis": "cross_check", "rule": None, "deciding": False}  # fmt: skip
+            hold.append(h)
+            by_item[c.get("item")] = h
+        h["claim_ids"].append(c["id"])
+        if h["claim_id"] is None:
+            h["claim_id"] = c["id"]
+        if why and not h["why"]:
+            h["why"] = _cut(why, 200)
+
     for c in cc.get("claims") or []:
         v = verdicts.get(c.get("id"))
         kind, item = c.get("kind"), c.get("item")
-        if v is None or kind == "challenge" or item in dropped:
+        if v is None or kind == "challenge":
             continue
-        entry = {"claim_id": c["id"], "item": item, "kind": kind}
+        base = {"claim_id": c["id"], "item": item, "kind": kind}
+        if item in dropped:
+            if v.get("supported"):
+                left.append(base | {"text": _cut(f"Confirmed: {c.get('claim')}"),
+                                    "why": "The item was dropped: "
+                                    + str(dropped[item].get("reason") or "its claim was rejected")})  # fmt: skip
+            continue
         if not v.get("supported"):
-            hold.append(entry | {"text": _cut(f"Not supported: {c.get('claim')}"),
-                                 "why": _cut(v.get("reason"), 200) or None})  # fmt: skip
+            to_hold(c, f"Not supported: {c.get('claim')}", v.get("reason"))
             continue
-        text = _cut(f"Confirmed: {c.get('claim')}")
-        if kind in ("match", "timing"):
-            go.append(entry | {"text": text})
+        need = needs.get(item)
+        if kind == "match":
+            sid, url = _link(need, links)
+            go.append(base | {"text": _cut(f"Confirmed: {c.get('claim')}"), "source_id": sid,
+                              "url": url})  # fmt: skip
+        elif kind == "timing":
+            s = _signal(m, item) or {}
+            sid, url = _link(s, links)
+            month = _month(s.get("date"))
+            go.append(base | {"text": _cut(f"{s.get('statement') or c.get('claim')}"
+                                           f" ({month or 'no date'}, source {sid or 'unknown'})"),
+                              "statement": s.get("statement"), "month": month,
+                              "date": s.get("date"), "source_id": sid, "url": url})  # fmt: skip
+        elif kind == "need":
+            sid, url = _link(need, links)
+            label = ((need or {}).get("match") or {}).get("label")
+            match = verdicts.get(f"{item}:match")
+            kind_text = (
+                "stated priority" if (need or {}).get("kind") == "stated_priority" else "need"
+            )
+            by = ", found by the Researcher" if (need or {}).get("found_by") == "researcher" else ""
+            text = _cut(f"Confirmed client {kind_text}{by}: {(need or {}).get('statement')}")
+            extra = {"source_id": sid, "url": url}
+            if match is not None and not match.get("supported"):
+                left.append(base | extra | {"text": text, "why": "The need is real, but the "
+                            "match to the seller's service was rejected (see hold back)."})  # fmt: skip
+            elif label in ("Direct", "Partial"):
+                go.append(base | extra | {"text": text})
+            else:
+                left.append(base | extra | {"text": text, "why": f"The need is real, but the "
+                            f"seller's services do not cover it (labelled {label})."})  # fmt: skip
         elif kind == "deal_breaker":
-            proven = (checks.get(item) or {}).get("status") == "proven"
-            (hold if proven else go).append(entry | {"text": text})
+            if (checks.get(item) or {}).get("status") == "proven":
+                to_hold(c, f"Confirmed: {c.get('claim')}")
+            else:
+                go.append(base | {"text": _cut(f"Confirmed: {c.get('claim')}")})
         elif kind == "requirement" and c["id"].endswith(":seller"):
-            met = (reqs.get(item) or {}).get("status") == "met"
-            (go if met else hold).append(entry | {"text": text})
-    return {"go_ahead": go, "hold_back": hold, "reason": None}
+            if (reqs.get(item) or {}).get("status") == "met":
+                go.append(base | {"text": _cut(f"Confirmed: {c.get('claim')}")})
+            else:
+                to_hold(c, f"Confirmed: {c.get('claim')}")
+        elif kind == "requirement":
+            if item in by_item:  # the client really has the requirement that holds it back
+                to_hold(c, f"Confirmed: {c.get('claim')}")
+            else:
+                r = reqs.get(item) or {}
+                why = ("The seller meets it (see the seller's claim)." if r.get("status") == "met"
+                       else f"A {r.get('level') or 'non-mandatory'} requirement; it does not "
+                       "gate the outcome.")  # fmt: skip
+                left.append(base | {"text": _cut(f"Confirmed: {c.get('claim')}"), "why": why})
+        else:
+            left.append(base | {"text": _cut(f"Confirmed: {c.get('claim')}"),
+                                "why": f"Claim kind {kind!r} is not a reason either way."})  # fmt: skip
+    return {"go_ahead": go, "hold_back": hold, "left_out": left, "reason": None}
 
 
 # ── the final result: decision, changed outcome and Zoho together ──
