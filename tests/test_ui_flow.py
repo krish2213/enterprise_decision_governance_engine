@@ -669,3 +669,73 @@ def test_runs_rows_carry_the_stored_reason_and_the_open_item_count(client, repo)
     assert rows[new]["outcome_reason"] == E749_OUTCOME["reason"]
     assert rows[new]["open_items"] == len(expected) > 0
     assert (rows[old]["outcome_reason"], rows[old]["open_items"]) == (None, None)
+
+
+# ── structured Researcher events (owner, 2026-12-27) ──
+
+
+def test_researcher_events_carry_structured_fields_and_keep_their_text():
+    from edge.progress import events
+
+    live = [e for e in events(TIMELINE, STEPS, None) if e["agent"] == "researcher"]
+    assert all(e["text"] for e in live)
+    refused = [e for e in live if e["kind"] == "stopped"][0]
+    assert refused["refused"] is True and refused["reason"] == "read a search result first"
+    assert refused["action"] == "read_page"
+    research = {"status": "completed", "reason": "done", "steps": [
+        {"n": 1, "action": "search", "item": "N1", "query": "q", "started_at": at(60),
+         "reason": "MODEL TEXT", "check": {"answer": "confirmed", "reason": "PAGE TEXT"}},
+        {"n": 2, "action": "read_page", "item": "N1", "url": "https://a.example/p",
+         "started_at": at(61), "rejected": "read a search result first"},
+    ]}  # fmt: skip
+    out = [e for e in events(TIMELINE, STEPS, research) if e["kind"] in ("step", "stopped")]
+    out = [e for e in out if e["agent"] == "researcher"]
+    assert "PAGE TEXT" not in str(out) and "MODEL TEXT" not in str(out)
+    assert out[0] | {"text": None, "at": None} == {
+        "at": None, "agent": "researcher", "kind": "step", "text": None, "action": "search",
+        "item": "N1", "direction": None, "query": "q", "url": None, "refused": False, "reason": None,
+        "answer": "confirmed",
+    }  # fmt: skip
+    assert (out[1]["url"], out[1]["refused"], out[1]["reason"]) == (
+        "https://a.example/p", True, "read a search result first",
+    )  # fmt: skip
+
+
+def test_an_old_researcher_line_without_the_step_shape_stays_a_plain_line():
+    from edge.progress import events
+
+    old = [{"agent": "researcher", "tool": "search", "kind": "research",
+            "detail": "searched for something", "timestamp": at(60)}]  # fmt: skip
+    [e] = [e for e in events([], old, None) if e["agent"] == "researcher"]
+    assert e == {"at": at(60), "agent": "researcher", "kind": "step",
+                 "text": "searched for something"}  # fmt: skip
+
+
+# ── first-call questions with their stored outcome change (owner, 2026-12-27) ──
+
+
+def test_outreach_questions_carry_their_item_and_only_the_stored_change(client, repo):  # noqa: F811
+    from edge.outreach import client_rejected_requirements, open_items
+
+    change = {"kind": "check", "item": "R1", "if": "R1 is found met", "outcome": "Monitor",
+              "rule": 5, "subject": "lawful", "text": "If R1 is found met: Monitor (rule 5)."}  # fmt: skip
+    outcome = E749_OUTCOME | {"could_change": [change]}
+    run_id = repo.create_run("Jollibee")
+    repo.save_artifact(run_id, "outcome", outcome)
+    repo.save_artifact(run_id, "need_matrix", E749_MATRIX)
+    repo.save_artifact(run_id, "cross_check", E749_CC)
+    items = open_items(outcome, E749_MATRIX, client_rejected_requirements(E749_MATRIX, E749_CC))
+    asked = [{"about": items[0]["id"], "open_item": items[0]["text"], "question": "Do you?"},
+             {"about": "Q9", "open_item": "Something not listed", "question": "Other?"}]  # fmt: skip
+    repo.save_artifact(run_id, "outreach", {"first_call_questions": asked})
+    got = client.get(f"/api/runs/{run_id}/outreach", headers=H).get_json()
+    first, other = got["first_call_questions"]
+    assert first["item"] == "R1"
+    assert first["changes"] == [{"if": "R1 is found met", "outcome": "Monitor", "rule": 5}]
+    assert "Pursue" not in str(first["changes"])
+    assert (other["item"], other["changes"]) == (None, [])
+    # A run without a stored outcome keeps its questions unchanged.
+    old = repo.create_run("Acme")
+    repo.save_artifact(old, "outreach", {"first_call_questions": asked})
+    got = client.get(f"/api/runs/{old}/outreach", headers=H).get_json()
+    assert got["first_call_questions"] == asked

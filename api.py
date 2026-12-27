@@ -1017,10 +1017,27 @@ def get_run_outreach(run_id):
     run = _repo().get_run(run_id)
     if not _visible(run):
         return _run_not_found()
-    data = _repo().get_artifact(run_id, "outreach")
+    repo = _repo()
+    data = repo.get_artifact(run_id, "outreach")
     if data is None:
         return jsonify({"error": "No outreach found for this run."}), 404
-    return jsonify(data)
+    return jsonify(_with_question_changes(repo, run_id, data))
+
+
+def _with_question_changes(repo, run_id: str, data: dict) -> dict:
+    """Each first-call question with its item and the outcome change stored for it
+    (owner, 2026-12-27). Built from stored data; nothing is recomputed by the rules."""
+    from edge.outreach import client_rejected_requirements, question_changes
+
+    outcome = repo.get_artifact(run_id, "outcome")
+    if not outcome or not data.get("first_call_questions"):
+        return data
+    matrix = repo.get_artifact(run_id, "need_matrix")
+    cc = repo.get_artifact(run_id, "cross_check")
+    questions = question_changes(
+        data["first_call_questions"], outcome, matrix, client_rejected_requirements(matrix, cc)
+    )
+    return data | {"first_call_questions": questions}
 
 
 @app.route("/healthz", methods=["GET"])

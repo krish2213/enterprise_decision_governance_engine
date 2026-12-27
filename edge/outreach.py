@@ -92,6 +92,38 @@ def client_rejected_requirements(matrix: dict | None, cross_check: dict | None) 
     }
 
 
+def _ranked_items(outcome: dict, matrix: dict | None, client_rejected) -> list[dict]:
+    """open_items with each item's ids beside it (see open_items)."""
+    o = outcome or {}
+    blocks = _blocker(o, matrix)
+    ranked: list[tuple[int, str, list[str]]] = []
+    used: set[str] = set()
+    for ids, text in _requirement_items(o, matrix, set(client_rejected)):
+        ranked.append((0 if any(blocks("requirement", i) for i in ids) else 2, text, ids))
+        used.update(ids)
+    for c in o.get("could_change") or []:
+        item = c.get("item")
+        if not c.get("text") or (item and item in used):
+            continue
+        text = c["text"] + (f" ({item}: {c['subject']})" if c.get("subject") else "")
+        ranked.append((0 if blocks(c.get("kind"), item) else 1, text, [item] if item else []))
+        if item:
+            used.add(item)
+    for g in o.get("gaps") or []:
+        item = g.get("id")
+        if not g.get("text") or g.get("kind") == "verification" or (item and item in used):
+            continue
+        ranked.append((0 if blocks(g.get("kind"), item) else 2, g["text"], [item] if item else []))
+        if item:
+            used.add(item)
+    seen, items = set(), []
+    for _, text, ids in sorted(ranked, key=lambda x: x[0]):
+        if text not in seen:
+            seen.add(text)
+            items.append({"id": f"Q{len(items) + 1}", "text": text, "items": ids})
+    return items
+
+
 def open_items(
     outcome: dict, matrix: dict | None = None, client_rejected: set[str] | frozenset = frozenset()
 ) -> list[dict]:
@@ -99,34 +131,34 @@ def open_items(
     2026-12-26): first the items behind the rule that fired, then what could change the
     outcome, then the other gaps. Each names what it is about; one item per subject.
     Failed verification is about EDGE's evidence, not the client, so it is left out."""
-    o = outcome or {}
-    blocks = _blocker(o, matrix)
-    ranked: list[tuple[int, str]] = []
-    used: set[str] = set()
-    for ids, text in _requirement_items(o, matrix, set(client_rejected)):
-        ranked.append((0 if any(blocks("requirement", i) for i in ids) else 2, text))
-        used.update(ids)
-    for c in o.get("could_change") or []:
-        item = c.get("item")
-        if not c.get("text") or (item and item in used):
-            continue
-        text = c["text"] + (f" ({item}: {c['subject']})" if c.get("subject") else "")
-        ranked.append((0 if blocks(c.get("kind"), item) else 1, text))
-        if item:
-            used.add(item)
-    for g in o.get("gaps") or []:
-        item = g.get("id")
-        if not g.get("text") or g.get("kind") == "verification" or (item and item in used):
-            continue
-        ranked.append((0 if blocks(g.get("kind"), item) else 2, g["text"]))
-        if item:
-            used.add(item)
-    seen, items = set(), []
-    for _, text in sorted(ranked, key=lambda x: x[0]):
-        if text not in seen:
-            seen.add(text)
-            items.append({"id": f"Q{len(items) + 1}", "text": text})
-    return items
+    return [
+        {"id": i["id"], "text": i["text"]} for i in _ranked_items(outcome, matrix, client_rejected)
+    ]
+
+
+def question_changes(
+    questions: list[dict],
+    outcome: dict,
+    matrix: dict | None = None,
+    client_rejected: set[str] | frozenset = frozenset(),
+) -> list[dict]:
+    """Each stored first-call question with the item it is about and the outcome change
+    stored for that item in `could_change` (owner, 2026-12-27). Matched by the open
+    item's text; a question whose item has no stored change gets an empty list, so the
+    UI never promises an outcome the rules did not compute. Old runs keep their questions."""
+    by_text = {i["text"]: i["items"] for i in _ranked_items(outcome, matrix, client_rejected)}
+    stored: dict[str, list[dict]] = {}
+    for c in (outcome or {}).get("could_change") or []:
+        if c.get("item") and c.get("outcome"):
+            stored.setdefault(c["item"], []).append(
+                {"if": c.get("if") or c.get("text"), "outcome": c["outcome"], "rule": c.get("rule")}
+            )
+    out = []
+    for q in questions or []:
+        ids = by_text.get(q.get("open_item")) or []
+        changes = [ch for i in ids for ch in stored.get(i, [])]
+        out.append(q | {"item": ", ".join(ids) or None, "changes": changes})
+    return out
 
 
 def keep_questions(questions: list[dict], items: list[dict]) -> tuple[list[dict], int]:
