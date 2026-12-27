@@ -26,6 +26,7 @@ Read `CLAUDE.md` first. Hosting: `DEPLOYMENT.md`. Why things are as they are: `d
 | — | Outreach rests on verified items; outreach by run; 24-hour search cache; CRM mode before approval; Researcher step times | `fix-backend-round-2` |
 | — | Runs private by default, public samples (decision 0015) | `fix-backend-round-2` |
 | — | Data for the UI: progress, audit across runs, safe error log, open items, source links, run figures, evidence strength, Zoho lead id | `ui-data` |
+| F | The approved design (owner, 2026-12-27): sign in, runs, new analysis, run in progress, result, decide, send to Zoho, finished, audit log, loading and small states; final report, audit log and error log as A4 PDFs through print; `frontend/vercel.json` | `new-ui` |
 
 ## Not built yet
 ### Phase E4 leftovers
@@ -35,20 +36,17 @@ Read `CLAUDE.md` first. Hosting: `DEPLOYMENT.md`. Why things are as they are: `d
 - [ ] Small evaluation of the Researcher (about 10 saved cases). Needs owner labels for "wrong flip"; never invented.
 
 ### Phase F — UI screens
-The routes exist but show a page saying the screen is not available yet.
-- [ ] New analysis (inputs, upload with page and character counts, data note).
-- [ ] Run (stage timeline from `GET /api/runs/<id>/progress`).
-- [ ] Review (outcome and rule, need matrix with both quotes highlighted in their sources, per-claim check status, challenges, evidence strength).
-- [ ] Approval (outcome, open items, cross-check status, what could change it, approve or reject, override with reason, Connect Zoho).
-- [ ] Audit log (from `GET /api/audit`).
-- [ ] Old runs render as rubric v1.
-- [ ] On every screen: loading, empty and error states; keyboard navigation; visible focus; mobile layout.
+Built on branch `new-ui` (2026-12-27) from the approved design. Still to do:
+- [ ] Compare every screen with the design pictures in a browser at 1440, 768 and 390 px (no browser was available while building).
+- [ ] A keyboard-only run-through and a screen-reader pass on a real browser.
+- [ ] Print the final report, audit log and error log from Chrome and check the A4 pages (no cut rows, page numbers).
 
 **Accept:** `npm run build` is clean, a keyboard-only run-through works, no unused dependencies.
 
 ### Phase G — Go live and hand in
 - [ ] Owner: Vercel project `edge-business`; Zoho API Console client (zoho.in) with redirect `https://edge-business.vercel.app/api/crm/zoho/callback`; Zoho custom fields if the Free edition allows them (B16).
-- [ ] `frontend/vercel.json`; `EDGE_TRUSTED_PROXIES` checked through Vercel with `proxy-check`; runbook.
+- [x] `frontend/vercel.json` written (2026-12-27, not deployed).
+- [ ] `EDGE_TRUSTED_PROXIES` checked through Vercel with `proxy-check`; runbook.
 - [ ] Smoke on the live URLs: one full run from a sleeping backend, approve, the first real Zoho push (closes B6 and B16); confirm the Zoho lead-link format, then return the link.
 - [ ] Competition: judges' access code (rotated after), a recorded walkthrough, the write-up once the owner supplies the rules.
 - [ ] README: live URL and an architecture diagram.

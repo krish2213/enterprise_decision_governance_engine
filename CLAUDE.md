@@ -1,7 +1,7 @@
 # EDGE — Enterprise Decision Governance Engine
 
 ## What this is
-A Flask + CrewAI B2B lead-qualification pipeline: it collects public and uploaded context about a prospect, matches the prospect's needs to a principal company's services, decides a qualification outcome from verified evidence, reviews it, drafts outreach, and can push the lead to Zoho CRM. Frontend: React (Vite + Tailwind).
+A Flask + CrewAI B2B lead-qualification pipeline: it collects public and uploaded context about a prospect, matches the prospect's needs to a principal company's services, decides a qualification outcome from verified evidence, reviews it, drafts outreach, and can push the lead to Zoho CRM. Frontend: React (Vite, plain CSS).
 
 Two versions exist:
 - **v1 (legacy)** — the original app, **archived**: preserved on tag `v1.0.0` and branch `release/v1.x`, runnable locally, **not deployed publicly and not maintained**.

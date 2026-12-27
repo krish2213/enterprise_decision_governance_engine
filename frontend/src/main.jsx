@@ -6,9 +6,9 @@ import Shell from './components/Shell'
 import './index.css'
 import { BackendProvider, useSession } from './lib/backend'
 import Audit from './pages/Audit'
-import Building from './pages/Building'
 import Decision from './pages/Decision'
 import New from './pages/New'
+import { ErrorLogPage, ReportPage } from './pages/Report'
 import NotFound from './pages/NotFound'
 import Run from './pages/Run'
 import Runs from './pages/Runs'
@@ -38,6 +38,16 @@ function DecisionRoute() {
   )
 }
 
+// The PDFs (final report, error log): A4 pages printed from the browser.
+function DocRoute({ page: Page }) {
+  const { runId } = useParams()
+  return (
+    <main id="main" className="doc-main">
+      <Page key={runId} runId={runId} />
+    </main>
+  )
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BackendProvider>
@@ -50,7 +60,8 @@ createRoot(document.getElementById('root')).render(
             <Route path="new" element={<New />} />
             <Route path="runs/:runId" element={<RunRoute />} />
             <Route path="runs/:runId/decision" element={<DecisionRoute />} />
-            <Route path="runs/:runId/*" element={<Building title="Run" />} />
+            <Route path="runs/:runId/report" element={<DocRoute page={ReportPage} />} />
+            <Route path="runs/:runId/errors" element={<DocRoute page={ErrorLogPage} />} />
             <Route path="audit" element={<Audit />} />
             <Route path="*" element={<NotFound />} />
           </Route>

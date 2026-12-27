@@ -2281,3 +2281,331 @@ svg {
     font-size: 36px;
   }
 }
+
+/* ── documents: final report, error log (A4 when printed) ── */
+.doc-main {
+  background: var(--panel);
+  padding-bottom: 64px;
+}
+.doc-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding-block: 24px;
+}
+.doc {
+  box-sizing: border-box;
+  width: min(210mm, calc(100% - 32px));
+  margin: 0 auto;
+  padding: 18mm 16mm;
+  background: #fff;
+  box-shadow: 0 14px 36px rgba(20, 18, 31, 0.12);
+  font-size: 15px;
+}
+.doc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--ink);
+}
+.doc-head p {
+  margin: 0;
+  text-align: right;
+  color: var(--body);
+  font-size: 14px;
+}
+.doc-kicker {
+  margin: 28px 0 0;
+  font-size: 15px;
+  color: var(--body);
+}
+.doc-h1 {
+  margin: 4px 0 0;
+  font-size: 30px;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+}
+.doc-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 236px;
+  gap: 28px;
+  align-items: start;
+  margin-top: 24px;
+}
+.doc-top .doc-kicker {
+  margin-top: 40px;
+}
+.doc-top .gauge {
+  padding: 16px;
+}
+.doc-top .gauge .h-sm {
+  display: none;
+}
+.doc-top .gauge-pc {
+  font-size: 28px;
+}
+.doc-top .gauge-note {
+  font-size: 12px;
+}
+.doc-out {
+  margin: 2px 0 0;
+  font-size: 24px;
+  font-weight: 600;
+}
+.doc-p {
+  margin: 8px 0 0;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.doc-small {
+  display: block;
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.doc-note {
+  margin-top: 18px;
+}
+.doc-h2 {
+  margin: 30px 0 10px;
+  font-size: 19px;
+  font-weight: 600;
+}
+.doc-h2.ruled {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ink);
+}
+.doc-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.doc-table th,
+.doc-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 10px 10px 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.doc-table thead th {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--body);
+  border-bottom-color: var(--ink);
+}
+.doc-table tbody th {
+  font-weight: 600;
+}
+.doc-mark {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.doc-quotes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.doc-quotes li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.doc-quotes .q {
+  font-size: 16px;
+}
+.doc-quotes .src {
+  font-size: 12.5px;
+}
+.doc-list,
+.doc-ol {
+  margin: 0;
+  padding-left: 20px;
+  line-height: 1.55;
+}
+.doc-list li,
+.doc-ol li {
+  margin-top: 4px;
+}
+.doc-dec {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 20px;
+  margin: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--ink);
+}
+.doc-dec .wide {
+  grid-column: 1 / -1;
+}
+.doc-dec dt {
+  font-size: 13px;
+  color: var(--body);
+}
+.doc-dec dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
+.doc-foot {
+  margin: 28px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.doc .errlog li {
+  break-inside: avoid;
+}
+@media (max-width: 700px) {
+  .doc {
+    padding: 24px 18px;
+  }
+  .doc-top,
+  .doc-dec {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .doc-table thead {
+    display: none;
+  }
+  .doc-table,
+  .doc-table tbody,
+  .doc-table tr,
+  .doc-table th,
+  .doc-table td {
+    display: block;
+    width: 100%;
+  }
+  .doc-table tr {
+    border-bottom: 1px solid var(--line);
+    padding: 8px 0;
+  }
+  .doc-table th,
+  .doc-table td {
+    border: 0;
+    padding: 2px 0;
+  }
+}
+
+/* ── print: the report, the error log and the audit log on A4 ── */
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm 16mm 18mm;
+    @bottom-right {
+      content: 'Page ' counter(page) ' of ' counter(pages);
+      font-family: 'Schibsted Grotesk', Arial, sans-serif;
+      font-size: 9pt;
+      color: #565268;
+    }
+    @bottom-left {
+      font-family: 'Schibsted Grotesk', Arial, sans-serif;
+      font-size: 9pt;
+      color: #565268;
+    }
+  }
+  html,
+  body {
+    background: #fff;
+  }
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .top,
+  .skip,
+  .no-print,
+  .no-screen-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block;
+  }
+  .doc-main {
+    background: #fff;
+    padding: 0;
+  }
+  .doc {
+    width: auto;
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+    font-size: 10.5pt;
+  }
+  .doc-page {
+    break-before: page;
+  }
+  .keep,
+  .doc-table tr,
+  .doc-quotes li,
+  .doc-dec,
+  .errlog li,
+  .ev,
+  .q {
+    break-inside: avoid;
+  }
+  .keep-head h2,
+  .doc-h2 {
+    break-after: avoid;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  .gauge-svg * {
+    animation: none !important;
+  }
+  /* the audit log */
+  .au {
+    padding: 0;
+  }
+  .au-grid {
+    display: block;
+    margin-top: 12px;
+  }
+  .au-print-h {
+    margin: 0 0 16px;
+    font-size: 14pt;
+    font-weight: 600;
+  }
+  .au-head .dh {
+    font-size: 24pt;
+  }
+  .ev-w {
+    max-width: none;
+  }
+}
+
+/* ── phones ── */
+@media (max-width: 600px) {
+  .discs {
+    gap: 8px;
+  }
+  .disc-labels p {
+    min-width: 0;
+    font-size: 13px;
+  }
+  .disc-labels strong {
+    font-size: 22px;
+  }
+  .dm2 {
+    gap: 24px;
+  }
+  .dm2 strong {
+    font-size: 24px;
+  }
+  .band-clock {
+    font-size: 28px;
+  }
+  .opt-t {
+    font-size: 22px;
+  }
+  .rail li {
+    font-size: 15px;
+  }
+}

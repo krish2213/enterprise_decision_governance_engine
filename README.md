@@ -39,6 +39,22 @@ Checks (also run in CI on SQLite and Postgres): `pytest -q`, `ruff check . && ru
 
 Settings: [docs/configuration.md](docs/configuration.md). API: [docs/api.md](docs/api.md). Hosting: [DEPLOYMENT.md](DEPLOYMENT.md).
 
+### Look at the UI with a copy of your data
+This opens the UI on a copy of the local database, with Zoho sending off and new runs blocked, so nothing you click reaches Zoho or starts a run that uses the free quotas (PowerShell, from the repository folder):
+
+```powershell
+Copy-Item edge.db edge-ui-check.db          # with the backend stopped; edge.db is never touched
+$env:DATABASE_URL = "sqlite:///edge-ui-check.db"
+$env:EDGE_CRM_MODE = "off"                  # approving records the decision and sends nothing
+$env:EDGE_DAILY_RUN_CAP = "0"               # "Start analysis" answers "today's limit is used up"
+$env:EDGE_UPLOADS_ENABLED = "false"         # no uploads, so no document is sent to Gemini's embedding API
+$env:EDGE_ACCESS_CODE = "local-ui-check-code"
+.venv\Scripts\python api.py
+```
+In a second terminal: `cd frontend; npm ci; npm run dev`, open http://localhost:5173 and sign in with any name and the code `local-ui-check-code`. Settings in the shell win over `.env`. Decisions made here change only the copy; delete `edge-ui-check.db` when done.
+
+The UI follows the approved design (owner, 2026-12-27): plain CSS in `frontend/src/index.css`, Schibsted Grotesk and Newsreader through `@fontsource`, inline icons, light theme only. The final report, the audit log and the error log are A4 pages printed from the browser ("Save as PDF").
+
 ## Measured facts
 There is no labelled evaluation, so there are no accuracy claims. From live runs on the free hosts (details and run ids in [docs/live-runs.md](docs/live-runs.md)):
 - Gemini calls per complete run since the outcome rules (decision 0012): 9 to 13 in the runs with recorded figures.
@@ -55,7 +71,7 @@ There is no labelled evaluation, so there are no accuracy claims. From live runs
 - All measurements come from synthetic prospects, one run each.
 
 ## Status
-v2 is live as a backend on Render with Neon. Built: the full pipeline, approval, per-push Zoho OAuth, access code, private runs, and the UI shell with the Home screen. **Not built yet:** the New analysis, Run, Review, Approval and Audit screens, the Vercel deployment, and the first real Zoho push. See [PLAN.md](PLAN.md).
+v2 is live as a backend on Render with Neon. Built: the full pipeline, approval, per-push Zoho OAuth, access code, private runs, and every UI screen of the approved design (sign in, runs, new analysis, run in progress, result, decide, send to Zoho, finished, audit log, and the PDFs). **Not done yet:** checking the screens against the design in a browser, the Vercel deployment (`frontend/vercel.json` is written) and the first real Zoho push. See [PLAN.md](PLAN.md).
 
 v1 is archived on tag `v1.0.0` and branch `release/v1.x`, not deployed or maintained ([known limitations](docs/v1-known-limitations.md)).
 

@@ -17,7 +17,7 @@ import { useApi } from '../lib/useApi'
 const reduced = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
 // One honest headline per outcome, true for every rule that can lead to it.
-function headline(outcome, org, principal) {
+export function headline(outcome, org, principal) {
   const o = org || 'The prospect'
   const p = principal || 'your company'
   const rule = outcome?.rule
@@ -55,7 +55,7 @@ const BANDS = [
   ['High', 80.8, 100, [356, 149, 'start']],
 ]
 
-function Gauge({ strength, rejectedMatches }) {
+export function Gauge({ strength, rejectedMatches }) {
   if (!strength || strength.percent == null) {
     return (
       <div className="gauge">
@@ -102,7 +102,7 @@ const KIND_WORDS = {
   client_doc: 'Prospect document',
   principal_doc: 'Your company documents',
 }
-function sourceOf(run, sourceId) {
+export function sourceOf(run, sourceId) {
   if (!sourceId) return null
   const kind = String(sourceId).split(':')[0]
   const row = (run.sources || []).find((s) => s.source_id === sourceId)
@@ -148,7 +148,7 @@ function itemOf(m, id) {
 }
 
 // One row per item: what is proven first, then what is not, the deciding blocker first.
-function claimRows(run) {
+export function claimRows(run) {
   const m = run.need_matrix
   const r = run.reasons || {}
   const services = Object.fromEntries((m?.services || []).map((s) => [s.id, s]))
@@ -618,9 +618,29 @@ function Sources({ evidence }) {
 }
 
 // ── the error log (safe rows only: time, stage, agent, type, message) ──
+export function ErrorRows({ rows }) {
+  if (!rows.length) return <p className="muted">No errors were recorded.</p>
+  return (
+    <ol className="errlog">
+      {rows.map((r, i) => (
+        <li key={i}>
+          <p className="num muted">
+            {shortDate(r.timestamp)}
+            {r.stage ? ` \u00b7 ${r.stage}` : ''}
+            {r.agent ? ` \u00b7 ${r.agent}` : ''}
+          </p>
+          <p className="wrap-any">
+            {r.error_type ? `${r.error_type}: ` : ''}
+            {r.message}
+          </p>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
 function ErrorLog({ runId, open, onClose }) {
   const { data, error, loading, reload } = useApi(`/api/runs/${encodeURIComponent(runId)}/errors`, { skip: !open })
-  const rows = data?.errors || []
   return (
     <Dialog open={open} onClose={onClose} labelledBy="errlog-h">
       <div className="dlg-body">
@@ -629,25 +649,14 @@ function ErrorLog({ runId, open, onClose }) {
         </h2>
         {loading && <p className="muted">Loading the error log.</p>}
         {error && <ErrorState error={error} onRetry={reload} />}
-        {data && !rows.length && <p className="muted">No errors were recorded.</p>}
-        {rows.length > 0 && (
-          <ol className="errlog">
-            {rows.map((r, i) => (
-              <li key={i}>
-                <p className="num muted">
-                  {shortDate(r.timestamp)}
-                  {r.stage ? ` \u00b7 ${r.stage}` : ''}
-                  {r.agent ? ` \u00b7 ${r.agent}` : ''}
-                </p>
-                <p className="wrap-any">
-                  {r.error_type ? `${r.error_type}: ` : ''}
-                  {r.message}
-                </p>
-              </li>
-            ))}
-          </ol>
-        )}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 20 }}>
+        {data && <ErrorRows rows={data.errors || []} />}
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10, marginTop: 20 }}>
+          {data && (data.errors || []).length > 0 && (
+            <Link to={`/runs/${encodeURIComponent(runId)}/errors`} className="btn btn-sm">
+              <Icon name="download" />
+              Download as PDF
+            </Link>
+          )}
           <button type="button" className="btn btn-sm" onClick={onClose}>
             Close
           </button>

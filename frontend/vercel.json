@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "https://edge-api-qkph.onrender.com/api/$1" },
+    { "source": "/healthz", "destination": "https://edge-api-qkph.onrender.com/healthz" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
