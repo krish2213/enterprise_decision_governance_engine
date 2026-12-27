@@ -1,11 +1,13 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
 
 import Shell from './components/Shell'
 import './index.css'
 import { BackendProvider, useSession } from './lib/backend'
+import Audit from './pages/Audit'
 import Building from './pages/Building'
+import Decision from './pages/Decision'
 import New from './pages/New'
 import NotFound from './pages/NotFound'
 import Run from './pages/Run'
@@ -20,7 +22,20 @@ function Home() {
 // Keyed by id so moving between runs starts fresh.
 function RunRoute() {
   const { runId } = useParams()
-  return <Run key={runId} runId={runId} />
+  return (
+    <main id="main">
+      <Run key={runId} runId={runId} />
+    </main>
+  )
+}
+
+function DecisionRoute() {
+  const { runId } = useParams()
+  return (
+    <main id="main">
+      <Decision key={runId} runId={runId} />
+    </main>
+  )
 }
 
 createRoot(document.getElementById('root')).render(
@@ -34,8 +49,9 @@ createRoot(document.getElementById('root')).render(
             <Route path="runs" element={<Runs />} />
             <Route path="new" element={<New />} />
             <Route path="runs/:runId" element={<RunRoute />} />
+            <Route path="runs/:runId/decision" element={<DecisionRoute />} />
             <Route path="runs/:runId/*" element={<Building title="Run" />} />
-            <Route path="audit" element={<Building title="Audit log" />} />
+            <Route path="audit" element={<Audit />} />
             <Route path="*" element={<NotFound />} />
           </Route>
         </Routes>

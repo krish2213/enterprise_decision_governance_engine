@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 import { Icon, NotProven, Proven, Alert as AlertMark } from '../components/Icon'
 import { ErrorState, StateBlock } from '../components/States'
@@ -210,6 +210,8 @@ export default function Runs() {
   const groups = groupRuns(data?.runs)
   const waiting = groups.filter((g) => g[0].status === 'awaiting_approval').length
   const readOnly = data?.read_only
+  const [params] = useSearchParams()
+  const badZohoLink = params.get('crm') === 'invalid_state'
 
   let heading = 'Runs'
   if (data && !readOnly) {
@@ -231,6 +233,12 @@ export default function Runs() {
           </Link>
         )}
       </div>
+      {badZohoLink && (
+        <p className="notice" role="status" style={{ marginBottom: 24 }}>
+          <AlertMark size={24} />
+          <span>That Zoho sign-in link was not valid or was already used. Nothing was sent. Open the run to connect again.</span>
+        </p>
+      )}
       {readOnly && (
         <p className="notice" style={{ marginBottom: 24 }}>
           <AlertMark size={24} />

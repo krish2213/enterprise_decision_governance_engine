@@ -58,7 +58,7 @@ def test_callback_pushes_revokes_and_redirects_to_the_run(setup, repo):
         "authorize_url"
     ]
     r = _callback(client, _state(url))
-    assert r.status_code == 302 and r.headers["Location"] == f"/runs/{run_id}?crm=pushed"
+    assert r.status_code == 302 and r.headers["Location"] == f"/runs/{run_id}/decision?crm=pushed"
     assert TOKEN not in r.get_data(as_text=True)
     body = client.get(f"/api/runs/{run_id}").get_json()
     assert body["status"] == "completed"
@@ -86,7 +86,7 @@ def test_non_india_login_is_refused_and_the_run_keeps_waiting(setup, repo):
         "authorize_url"
     ]
     r = _callback(client, _state(url), location="us", server="https://accounts.zoho.com")
-    assert r.headers["Location"] == f"/runs/{run_id}?crm=india_only"
+    assert r.headers["Location"] == f"/runs/{run_id}/decision?crm=india_only"
     assert not http.calls  # the code was never exchanged
     assert repo.get_run(run_id)["status"] == "approved"
     assert repo.list_audit(run_id)[-1]["event"] == "crm_login_failed"
@@ -94,7 +94,7 @@ def test_non_india_login_is_refused_and_the_run_keeps_waiting(setup, repo):
     r = client.post(f"/api/runs/{run_id}/crm/connect")
     assert r.status_code == 200
     ok = _callback(client, _state(r.get_json()["authorize_url"]))
-    assert ok.headers["Location"] == f"/runs/{run_id}?crm=pushed"
+    assert ok.headers["Location"] == f"/runs/{run_id}/decision?crm=pushed"
 
 
 def test_cancelled_login_keeps_the_run_waiting(setup, repo):
@@ -105,7 +105,7 @@ def test_cancelled_login_keeps_the_run_waiting(setup, repo):
     r = client.get(
         "/api/crm/zoho/callback", query_string={"state": _state(url), "error": "access_denied"}
     )
-    assert r.headers["Location"] == f"/runs/{run_id}?crm=cancelled"
+    assert r.headers["Location"] == f"/runs/{run_id}/decision?crm=cancelled"
     assert repo.get_run(run_id)["status"] == "approved" and not http.calls
 
 
@@ -116,12 +116,14 @@ def test_failed_push_redirects_as_failed_and_can_be_retried(setup, repo):
         "authorize_url"
     ]
     r = _callback(client, _state(url))
-    assert r.headers["Location"] == f"/runs/{run_id}?crm=failed"
+    assert r.headers["Location"] == f"/runs/{run_id}/decision?crm=failed"
     assert repo.get_run(run_id)["status"] == "approved"
     assert http.urls("/token/revoke")
     http.upsert_status = 200
     url = client.post(f"/api/runs/{run_id}/crm/connect").get_json()["authorize_url"]
-    assert _callback(client, _state(url)).headers["Location"] == f"/runs/{run_id}?crm=pushed"
+    assert (
+        _callback(client, _state(url)).headers["Location"] == f"/runs/{run_id}/decision?crm=pushed"
+    )
 
 
 def test_connect_refused_when_the_run_is_not_waiting(setup):

@@ -103,7 +103,10 @@ def test_finish_without_sending_ends_an_approved_run(crm_setup, repo):  # noqa: 
     last = repo.list_audit(run_id)[-1]
     assert last["event"] == "crm_not_sent" and last["actor"] == "Priya"
     # The old sign-in link can no longer send it, and nothing reached Zoho.
-    assert _callback(web, _state(url)).headers["Location"] == f"/runs/{run_id}?crm=not_waiting"
+    assert (
+        _callback(web, _state(url)).headers["Location"]
+        == f"/runs/{run_id}/decision?crm=not_waiting"
+    )
     assert not http.urls("/Leads/upsert")
     assert web.post(f"/api/runs/{run_id}/crm/connect").status_code == 409
     assert web.post(f"/api/runs/{run_id}/crm/skip", json={"actor": "P"}).status_code == 409
@@ -170,11 +173,12 @@ def test_an_expired_sign_in_returns_to_its_run(crm_setup, repo, monkeypatch):  #
     _approve(web, run_id)
     expired = repo.create_oauth_state(run_id, ttl_seconds=-1)
     r = _callback(web, expired)
-    assert r.headers["Location"] == f"/runs/{run_id}?crm=expired" and not http.calls
-    # One constant decides the path, for the UI branch to switch later.
-    monkeypatch.setattr(api, "CRM_RETURN_PATH", "/runs/{run_id}/decision")
+    assert r.headers["Location"] == f"/runs/{run_id}/decision?crm=expired" and not http.calls
+    # One constant decides the path: the run's Decide screen (owner, 2026-12-27).
+    assert api.CRM_RETURN_PATH == "/runs/{run_id}/decision"
+    monkeypatch.setattr(api, "CRM_RETURN_PATH", "/elsewhere/{run_id}")
     assert _callback(web, repo.create_oauth_state(run_id, -1)).headers["Location"] == (
-        f"/runs/{run_id}/decision?crm=expired"
+        f"/elsewhere/{run_id}?crm=expired"
     )
     assert _callback(web, "never-issued").headers["Location"] == "/?crm=invalid_state"
 

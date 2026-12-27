@@ -785,9 +785,9 @@ def _crm_login_link(run_id: str) -> str:
     return oauth.authorize_url(_repo().create_oauth_state(run_id))
 
 
-# Where Zoho's sign-in returns the browser, with ?crm=<result>. One place, so the UI can
-# move it (for example to "/runs/{run_id}/decision") without touching the callback.
-CRM_RETURN_PATH = "/runs/{run_id}"
+# Where Zoho's sign-in returns the browser, with ?crm=<result>: the run's Decide screen,
+# which shows the result (owner, 2026-12-27). One place, so the callback never changes.
+CRM_RETURN_PATH = "/runs/{run_id}/decision"
 
 # A push and "finish without sending" never run at the same time (one process serves the
 # API, so a lock is enough; each also re-checks that the run is still waiting).
