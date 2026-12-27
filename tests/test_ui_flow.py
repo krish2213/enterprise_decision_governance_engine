@@ -148,10 +148,10 @@ def test_with_zoho_off_approval_already_finished_without_sending(repo, db_url, m
 
 
 def test_a_run_left_waiting_when_zoho_is_switched_off_can_still_finish(
-    crm_setup,
+    crm_setup,  # noqa: F811
     repo,
     db_url,
-    monkeypatch,  # noqa: F811
+    monkeypatch,
 ):
     import api
 
