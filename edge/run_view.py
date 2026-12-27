@@ -424,3 +424,18 @@ def research_row(research: dict | None) -> dict:
         result = status
     return {"research": result, "outcome_before_research": before,
             "outcome_after_research": after}  # fmt: skip
+
+
+# ── the outcome in the runs list (owner, 2026-12-27) ──
+
+
+def outcome_row(outcome: dict | None, matrix: dict | None, cc: dict | None) -> dict:
+    """The stored outcome's short reason (written by code when the rules ran) and how many
+    open items it leaves, counted as on the run page. Both null for a run without a
+    stored outcome (failed early, or made before decision 0012)."""
+    from edge.outreach import client_rejected_requirements, open_items
+
+    if not outcome or not outcome.get("outcome"):
+        return {"outcome_reason": None, "open_items": None}
+    items = open_items(outcome, matrix, client_rejected_requirements(matrix, cc))
+    return {"outcome_reason": outcome.get("reason"), "open_items": len(items)}

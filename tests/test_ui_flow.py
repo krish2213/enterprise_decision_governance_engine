@@ -649,3 +649,23 @@ def test_the_research_completed_event_has_its_stored_time_or_null():
     old = {"status": "completed", "reason": "done", "steps": []}  # stored before the fix
     [done] = [e for e in events(TIMELINE, [], old) if e["text"].startswith("Research")]
     assert done["at"] is None
+
+
+# ── the runs list: the outcome's reason and its open items (owner, 2026-12-27) ──
+
+
+def test_runs_rows_carry_the_stored_reason_and_the_open_item_count(client, repo):  # noqa: F811
+    from edge.outreach import client_rejected_requirements, open_items
+
+    new = repo.create_run("Jollibee")
+    repo.save_artifact(new, "outcome", E749_OUTCOME)
+    repo.save_artifact(new, "need_matrix", E749_MATRIX)
+    repo.save_artifact(new, "cross_check", E749_CC)
+    old = repo.create_run("Acme")  # no stored outcome: made before 0012, or failed early
+    rows = {r["run_id"]: r for r in client.get("/api/runs", headers=H).get_json()["runs"]}
+    expected = open_items(
+        E749_OUTCOME, E749_MATRIX, client_rejected_requirements(E749_MATRIX, E749_CC)
+    )
+    assert rows[new]["outcome_reason"] == E749_OUTCOME["reason"]
+    assert rows[new]["open_items"] == len(expected) > 0
+    assert (rows[old]["outcome_reason"], rows[old]["open_items"]) == (None, None)

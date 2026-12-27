@@ -6,7 +6,9 @@ import Shell from './components/Shell'
 import './index.css'
 import { BackendProvider, useSession } from './lib/backend'
 import Building from './pages/Building'
+import New from './pages/New'
 import NotFound from './pages/NotFound'
+import Runs from './pages/Runs'
 import SignIn from './pages/SignIn'
 
 function Home() {
@@ -22,8 +24,8 @@ createRoot(document.getElementById('root')).render(
           <Route index element={<Home />} />
           <Route path="signin" element={<SignIn />} />
           <Route element={<Shell />}>
-            <Route path="runs" element={<Building title="Runs" />} />
-            <Route path="new" element={<Building title="New analysis" />} />
+            <Route path="runs" element={<Runs />} />
+            <Route path="new" element={<New />} />
             <Route path="runs/:runId/*" element={<Building title="Run" />} />
             <Route path="audit" element={<Building title="Audit log" />} />
             <Route path="*" element={<NotFound />} />

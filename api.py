@@ -524,13 +524,15 @@ def list_runs():
     """Past runs, newest first: all with the code; for visitors, public samples only."""
     from edge.needs import evidence_summary
     from edge.public_view import cross_check_counts, evidence_strength, run_summary
-    from edge.run_view import research_row
+    from edge.run_view import outcome_row, research_row
 
     repo = _repo()
     public = repo.public_run_ids()
     runs = repo.list_runs(limit=50, run_ids=None if _owner() else public)
     ids = [r["run_id"] for r in runs]
-    arts = repo.artifacts_for(ids, ("pipeline", "need_matrix", "cross_check", "research"))
+    arts = repo.artifacts_for(
+        ids, ("pipeline", "need_matrix", "cross_check", "research", "outcome")
+    )
     states = repo.states_for(ids)
     rows = []
     for run in runs:
@@ -539,13 +541,17 @@ def list_runs():
         row = run_summary(run, a.get("pipeline"), repo.get_decision(rid), rid in public)
         matrix, cc = a.get("need_matrix"), a.get("cross_check")
         claims = evidence_summary(matrix) if matrix else None
-        row |= {
-            "run_seconds": _run_seconds(run, states.get(rid) or {}),
-            "claims_verified": claims["verified"] if claims else None,
-            "claims_total": claims["total"] if claims else None,
-            "cross_check": cross_check_counts(cc),
-            "evidence_strength": evidence_strength(cc, matrix),
-        } | research_row(a.get("research"))
+        row |= (
+            {
+                "run_seconds": _run_seconds(run, states.get(rid) or {}),
+                "claims_verified": claims["verified"] if claims else None,
+                "claims_total": claims["total"] if claims else None,
+                "cross_check": cross_check_counts(cc),
+                "evidence_strength": evidence_strength(cc, matrix),
+            }
+            | research_row(a.get("research"))
+            | outcome_row(a.get("outcome"), matrix, cc)
+        )
         rows.append(row)
     return jsonify({"runs": rows, "read_only": not _owner()})
 
