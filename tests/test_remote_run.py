@@ -22,6 +22,17 @@ class FakeHttp:
         return r
 
 
+class RouteHttp:
+    """Answers by path; an unknown path is a 404. Records every request."""
+
+    def __init__(self, routes):
+        self.routes, self.sent = routes, []
+
+    def request(self, method, path, body=None, headers=None, data=None, content_type=None):
+        self.sent.append({"method": method, "path": path, "body": body, "headers": headers})
+        return self.routes.get(path, (404, {"error": "Run not found."}))
+
+
 class Clock:
     def __init__(self):
         self.t = 0.0
@@ -199,15 +210,17 @@ def test_run_waits_for_the_memory_snapshot():
 
 
 def test_show_prints_a_run(capsys):
-    http = FakeHttp([(200, {"run_id": "r9", "status": "awaiting_approval", "scoring": SCORING})])
+    http = RouteHttp({"/api/runs/r9": (200, {"run_id": "r9", "status": "awaiting_approval",
+                                             "scoring": SCORING})})  # fmt: skip
     assert remote_run.show(http, "r9") == 0
     out = capsys.readouterr().out
     assert "r9" in out and "wall time:     n/a" in out
 
 
 def test_show_unknown_run():
-    http = FakeHttp([(404, {"error": "Run not found."})])
+    http = RouteHttp({})
     assert remote_run.show(http, "nope") == 1
+    assert len(http.sent) == 1
 
 
 def test_every_command_wakes_the_server_first(monkeypatch):
@@ -465,18 +478,19 @@ def test_show_prints_first_call_questions(capsys):
         ],
         "first_call_questions_dropped": 1,
     }
-    http = FakeHttp([(200, view), (200, outreach)])
+    http = RouteHttp({"/api/runs/r9": (200, view), "/api/runs/r9/outreach": (200, outreach)})
     assert remote_run.show(http, "r9") == 0
-    assert http.sent[1]["path"] == "/api/runs/r9/outreach"  # this run's, not the org's latest
+    # this run's questions, not the org's latest
+    assert http.sent[-1]["path"] == "/api/runs/r9/outreach"
     out = capsys.readouterr().out
     assert "first-call questions: 1 (dropped 1)" in out and "Q1: Is a tender planned?" in out
 
 
 def test_no_questions_fetched_without_outreach(capsys):
     view = {"run_id": "r9", "status": "awaiting_approval", "outcome": {"outcome": "Monitor"}}
-    http = FakeHttp([(200, view)])
+    http = RouteHttp({"/api/runs/r9": (200, view)})
     assert remote_run.show(http, "r9") == 0
-    assert len(http.sent) == 1
+    assert all("outreach" not in r["path"] for r in http.sent)
 
 
 def test_report_prints_the_researchers_steps_and_results():
@@ -558,3 +572,204 @@ def test_public_and_private_commands_ask_for_the_code(monkeypatch, command, on):
 def test_public_needs_a_run_id():
     with pytest.raises(SystemExit):
         remote_run.main(["--url", "https://x.invalid", "public"])
+
+
+# ── show: read-only, everything the UI flow stores, MISSING for what is absent ──
+UI_VIEW = {
+    "run_id": "e749",
+    "status": "awaiting_approval",
+    "outcome": {"outcome": "Qualify Further", "rule": 4, "rule_text": "r", "reason": "x"},
+    "research": {
+        "status": "completed",
+        "reason": "done",
+        "outcome_before": {"outcome": "Insufficient Evidence", "rule": 6},
+        "outcome_after": {"outcome": "Qualify Further", "rule": 4},
+        "added": [{"item": "N3", "what": "need"}],
+    },
+    "cross_check": {
+        "check_status": "Cross-checked",
+        "claims": [
+            {"id": "N1:match", "kind": "match", "claim": "S1 meets N1"},
+            {"id": "N2:match", "kind": "match", "claim": "S2 meets N2"},
+            {"id": "T1", "kind": "timing", "claim": "tender in March"},
+            {"id": "C1", "kind": "challenge", "claim": "challenge"},
+        ],
+        "verdicts": [
+            {"id": "N1:match", "supported": True},
+            {"id": "N2:match", "supported": False, "reason": "not stated"},
+            {"id": "C1", "supported": False},
+        ],
+    },
+    "need_matrix": {"stated_priorities": 1, "counts": {"direct": 1}, "needs": []},
+    "evidence_strength": {"percent": 62, "confirmed": 5, "total": 8, "band": "Medium"},
+    "review": {"review_status": "completed", "accepted": [{"role": "Skeptic"}], "rejected": []},
+    "agent_results": [
+        {
+            "agent": "scorer",
+            "name": "Scorer",
+            "status": "done",
+            "started_at": "2026-12-27T10:01:02+00:00",
+            "ended_at": "2026-12-27T10:01:30+00:00",
+            "duration_seconds": 28.0,
+            "result": "Needs labelled: 1 Direct",
+        },
+        {
+            "agent": "advocate",
+            "name": "Advocate",
+            "status": None,
+            "started_at": None,
+            "ended_at": None,
+            "duration_seconds": None,
+            "result": None,
+            "shared_with": "skeptic",
+        },
+    ],  # fmt: skip
+    "reasons": {
+        "go_ahead": [{"item": "N1", "text": "Confirmed: S1 meets N1"}],
+        "hold_back": [{"item": "N2", "text": "Not supported: S2 meets N2", "why": "not stated"}],
+        "reason": None,
+    },
+    "audit": [
+        {
+            "event": "run_started",
+            "actor": "Owner",
+            "source": "person",
+            "detail": {"org_name": "Jollibee"},
+            "created_at": "2026-12-27T10:00:00+00:00",
+        },
+        {
+            "event": "first_outcome",
+            "actor": "",
+            "detail": {"rule": 6},
+            "created_at": "2026-12-27T10:02:00+00:00",
+        },
+    ],  # fmt: skip
+    "final": {
+        "status": "awaiting_approval",
+        "finished": False,
+        "decision": None,
+        "outcome": {"final": "Qualify Further", "changed": False},
+        "crm": None,
+    },  # fmt: skip
+}
+UI_PROGRESS = {
+    "events": [
+        {"at": "2026-12-27T10:01:40+00:00", "agent": "researcher", "kind": "stopped",
+         "text": "Step 2: read [N3] https://x.example (refused: no search returned it)"},
+        {"at": None, "agent": "researcher", "kind": "milestone", "text": "Research completed"},
+    ]
+}  # fmt: skip
+UI_PREVIEW = {
+    "run_id": "e749",
+    "crm_mode": "zoho",
+    "lead": {
+        "module": "Leads",
+        "operation": "upsert",
+        "duplicate_check_fields": ["Company"],
+        "custom_fields": False,
+        "fields": {"Company": "Jollibee", "Last_Name": "Jollibee", "Description": ""},
+    },
+}
+
+
+def _routes(view=UI_VIEW, progress=(200, UI_PROGRESS), preview=(200, UI_PREVIEW)):
+    return {
+        "/api/version": (200, {"version": "2.0.0", "git_sha": "722e9a53f7b6"}),
+        "/api/runs/e749": (200, view),
+        "/api/runs/e749/progress": progress,
+        "/api/runs/e749/crm/preview": preview,
+    }
+
+
+def test_show_is_read_only_and_never_prints_the_code(monkeypatch, capsys):
+    """Only GET requests, and only to the run, its progress, its Zoho preview and the
+    server version: never run, approve, reject, skip or connect."""
+    http = RouteHttp(_routes())
+    http.code = "secret-code-12345"
+    assert remote_run.show(http, "e749") == 0
+    out = capsys.readouterr().out
+    assert {r["method"] for r in http.sent} == {"GET"}
+    assert all(r["body"] is None for r in http.sent)
+    assert {r["path"] for r in http.sent} <= {
+        "/api/version", "/api/runs/e749", "/api/runs/e749/progress",
+        "/api/runs/e749/crm/preview", "/api/runs/e749/outreach",
+    }  # fmt: skip
+    assert "secret-code" not in out
+
+
+def test_show_prints_everything_the_ui_flow_stores(capsys):
+    assert remote_run.show(RouteHttp(_routes()), "e749") == 0
+    out = capsys.readouterr().out
+    assert "server:        version 2.0.0, commit 722e9a5" in out
+    assert "ui-flow:       yes" in out
+    assert "OUTCOME:       Qualify Further (rule 4" in out
+    assert "before research: Insufficient Evidence (rule 6)" in out
+    assert "after research:  Qualify Further (rule 4)" in out
+    assert "research result: changed_outcome" in out
+    assert "evidence strength: Medium 62% (5 of 8 claims confirmed)" in out
+    assert "claims checked:    1 confirmed, 1 rejected, 1 unchecked (of 3" in out
+    assert "needs:         1 stated priorities" in out
+    assert "review:        completed: 1 challenges, 1 accepted by the arbiter" in out
+    assert "Scorer" in out and "10:01:02 -> 10:01:30" in out and "28 s" in out
+    assert "result:  Needs labelled: 1 Direct" in out
+    assert "MISSING -> MISSING" in out and "result:  MISSING" in out  # Advocate never ran
+    assert "events:        2 (1 refused by a rule" in out
+    assert "REFUSED   researcher: Step 2: read [N3]" in out
+    assert "go ahead:      1" in out and "[N1] Confirmed: S1 meets N1" in out
+    assert "hold back:     1" in out and "why: not stated" in out
+    assert "run_started          source person  actor Owner" in out
+    assert "first_outcome        source MISSING" in out  # no source: printed, not guessed
+    assert "decision:    none yet" in out
+    assert "zoho preview:  nothing sent; crm mode zoho; Leads upsert" in out
+    assert "Company:" in out and "Jollibee" in out
+    assert "Description:           MISSING" in out
+    assert "score:" not in out and "scoring:" not in out
+
+
+def test_show_names_what_an_older_server_lacks(capsys):
+    """A server without the ui-flow change: its fields are absent, not null."""
+    old = {k: v for k, v in UI_VIEW.items()
+           if k not in ("final", "reasons", "agent_results", "evidence_strength")}  # fmt: skip
+    routes = _routes(view=old, progress=(200, {"stages": []}), preview=(404, {"error": "nf"}))
+    assert remote_run.show(RouteHttp(routes), "e749") == 0
+    out = capsys.readouterr().out
+    assert (
+        "ui-flow:       NO: the server lacks final, reasons, agent_results, progress.events" in out
+    )
+    assert "agents:        MISSING" in out and "events:        MISSING" in out
+    assert "reasons:       MISSING" in out and "final:         MISSING" in out
+    assert "evidence strength: MISSING" in out
+    assert "zoho preview:  MISSING (HTTP 404: nf)" in out
+
+
+def test_show_prints_missing_for_a_run_without_data(capsys):
+    view = {"run_id": "e749", "status": "failed", "final": None, "reasons": None,
+            "agent_results": None, "evidence_strength": {"reason": "Not cross-checked."},
+            "audit": []}  # fmt: skip
+    routes = _routes(view=view, progress=(200, {"events": []}),
+                     preview=(409, {"error": "The analysis has not finished."}))  # fmt: skip
+    assert remote_run.show(RouteHttp(routes), "e749") == 0
+    out = capsys.readouterr().out
+    assert "ui-flow:       yes" in out
+    for line in ("OUTCOME:       MISSING", "cross-check:   MISSING", "research:      MISSING",
+                 "needs:         MISSING", "before/after:  MISSING",
+                 "evidence strength: MISSING (Not cross-checked.)",
+                 "claims checked:    MISSING", "agents:        MISSING",
+                 "reasons:       MISSING", "final:         MISSING",
+                 "zoho preview:  MISSING (HTTP 409: The analysis has not finished.)"):  # fmt: skip
+        assert line in out, line
+    assert "events:        0" in out and "audit:         0 events" in out
+
+
+def test_show_keeps_printing_when_one_request_fails(capsys):
+    class Flaky(RouteHttp):
+        def request(self, method, path, **kw):
+            if path.endswith("/progress"):
+                raise TimeoutError("timed out")
+            return super().request(method, path, **kw)
+
+    assert remote_run.show(Flaky(_routes()), "e749") == 0
+    out = capsys.readouterr().out
+    assert "events:        MISSING (progress HTTP None)" in out
+    assert "progress (not fetched)" in out
+    assert "zoho preview:  nothing sent" in out

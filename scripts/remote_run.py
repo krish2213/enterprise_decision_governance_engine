@@ -16,8 +16,12 @@ wake:         times GET /healthz until the server answers (the free instance sle
 principal:    uploads the principal document unless the server already has one.
 run:          uploads the client document, starts a run, polls until it stops, then
               prints duration, LLM calls per stage, Serper credits, claims and memory.
-show RUN_ID:  prints a finished run again (scoring per dimension, review, open errors,
-              memory), unredacted with the access code.
+show RUN_ID:  read-only (GET requests only): prints a run again with the access code:
+              whether the server has the ui-flow changes, outcome and rule before and
+              after research, evidence strength, cross-check counts, need matrix, each
+              agent's times and result, live events with rule refusals, reasons to go
+              ahead and hold back, audit events with their source and the Zoho lead
+              preview (nothing is sent). Anything absent prints as MISSING.
 public RUN_ID / private RUN_ID:
               turn the run's public-sample setting on or off. Runs are private by
               default: visitors without the code see public samples only.
@@ -152,10 +156,7 @@ def report(run: dict, seconds: float) -> list[str]:
             f"{review.get('reviewed_score')} ({review.get('classification')})"
         )
     if review.get("review_status"):
-        out.append(
-            f"review:        {review.get('review_status')}: "
-            f"{review.get('summary') or review.get('adjustment_reason') or ''}"
-        )
+        out.append(f"review:        {review.get('review_status')}: {_review_text(review)}")
     out += _scoring_lines(run.get("scoring"))
     summary = (run.get("evidence") or {}).get("summary") or {}
     if summary.get("total") is not None:
@@ -211,10 +212,25 @@ def _short(text, limit: int = 90) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+MISSING = "MISSING"
+
+
+def _review_text(review: dict) -> str:
+    """The review's summary, or (need-matrix runs, which have none) its challenge counts."""
+    text = review.get("summary") or review.get("adjustment_reason")
+    if text:
+        return _short(text, 110)
+    accepted, rejected = review.get("accepted"), review.get("rejected")
+    if accepted is None and rejected is None:
+        return f"summary {MISSING}"
+    accepted, rejected = accepted or [], rejected or []
+    return f"{len(accepted) + len(rejected)} challenges, {len(accepted)} accepted by the arbiter"
+
+
 def _outcome_lines(o: dict | None) -> list[str]:
     """The decision 0012 outcome: the rule that fired, each deal-breaker check, the gaps."""
     if not o:
-        return []
+        return [f"OUTCOME:       {MISSING}"]
     out = [
         f"OUTCOME:       {o.get('outcome')} (rule {o.get('rule')}: {o.get('rule_text')})",
         f"  why:         {o.get('reason')}",
@@ -232,7 +248,7 @@ def _outcome_lines(o: dict | None) -> list[str]:
 def _cross_check_lines(cc: dict | None) -> list[str]:
     """The Groq cross-check: status and why, then each claim it rejected."""
     if not cc:
-        return []
+        return [f"cross-check:   {MISSING}"]
     reason = cc.get("reason") or ""
     if cc.get("failures"):  # the failures are printed one per line below
         reason = reason.split(". ", 1)[0] + "."
@@ -257,7 +273,7 @@ def _research_lines(r: dict | None) -> list[str]:
     """The Researcher (decision 0014): status, outcome before and after, each item's
     result, the plan and every step, rejected ones included."""
     if not r:
-        return []
+        return [f"research:      {MISSING}"]
     before = r.get("outcome_before") or {}
     after = r.get("outcome_after") or {}
     u = r.get("usage") or {}
@@ -303,7 +319,7 @@ def _need_lines(m: dict | None) -> list[str]:
     """The need matrix (decision 0012): each need with its label, timing signals, client
     facts, deal-breaker settings and every dropped item with its reason."""
     if not m:
-        return []
+        return [f"needs:         {MISSING}"]
     out = [
         f"needs:         {m.get('stated_priorities', 0)} stated priorities; counts {m.get('counts')}"
     ]
@@ -455,12 +471,254 @@ def _question_lines(http, view: dict) -> list[str]:
     return out
 
 
+# ── show: read-only, GET requests only ──
+# Fields the ui-flow change (PR #48) added. A server without them runs older code; a
+# server with them but null values has no such data stored for this run.
+UI_FLOW_RUN_FIELDS = ("final", "reasons", "agent_results")
+UI_FLOW_PROGRESS_FIELDS = ("events",)
+
+
+def _or_missing(value) -> str:
+    return MISSING if value is None or value == "" else str(value)
+
+
+def _clock(at) -> str:
+    """The time of an ISO timestamp (HH:MM:SS), or MISSING."""
+    if not at:
+        return MISSING
+    text = str(at)
+    return text[11:19] if len(text) >= 19 and text[10] in "T " else text
+
+
+def _server_lines(version: dict | None, view: dict, prog: dict | None) -> list[str]:
+    v = version or {}
+    sha = v.get("git_sha")
+    out = [
+        f"server:        version {_or_missing(v.get('version'))}, commit "
+        f"{sha[:7] if sha else MISSING}"
+    ]
+    missing = [k for k in UI_FLOW_RUN_FIELDS if k not in view]
+    if prog is None:
+        missing.append("progress (not fetched)")
+    else:
+        missing += [f"progress.{k}" for k in UI_FLOW_PROGRESS_FIELDS if k not in prog]
+    if missing:
+        out.append(
+            f"ui-flow:       NO: the server lacks {', '.join(missing)} ({MISSING}); it runs "
+            "code older than the ui-flow change"
+        )
+    else:
+        out.append("ui-flow:       yes (run view: final, reasons, agent_results; progress: events)")
+    return out
+
+
+def _research_result(r: dict | None) -> list[str]:
+    """Outcome before and after research and what research did (as the runs list says)."""
+    if not r:
+        return [f"before/after:  {MISSING} (no research record)"]
+    before, after = r.get("outcome_before") or {}, r.get("outcome_after") or {}
+    status = r.get("status")
+    if status == "completed":
+        changed = bool(before and after and before.get("outcome") != after.get("outcome"))
+        found = bool(r.get("added") or r.get("disputes"))
+        result = "changed_outcome" if changed else "found_new" if found else "found_nothing_new"
+    else:
+        result = _or_missing(status)
+
+    def one(o: dict) -> str:
+        if not o:
+            return MISSING
+        return f"{_or_missing(o.get('outcome'))} (rule {_or_missing(o.get('rule'))})"
+
+    return [
+        f"before research: {one(before)}",
+        f"after research:  {one(after)}",
+        f"research result: {result}",
+    ]
+
+
+def _evidence_lines(view: dict) -> list[str]:
+    out = []
+    if "evidence_strength" not in view:
+        out.append(f"evidence strength: {MISSING}")
+    else:
+        e = view.get("evidence_strength") or {}
+        if e.get("band"):
+            out.append(
+                f"evidence strength: {e['band']} {e.get('percent')}% "
+                f"({e.get('confirmed')} of {e.get('total')} claims confirmed)"
+            )
+        else:
+            out.append(f"evidence strength: {MISSING} ({_or_missing(e.get('reason'))})")
+    cc = view.get("cross_check")
+    if not cc:
+        out.append(f"claims checked:    {MISSING} (no cross-check record)")
+        return out
+    verdicts = {v.get("id"): v.get("supported") for v in cc.get("verdicts") or []}
+    ids = [c.get("id") for c in cc.get("claims") or [] if c.get("kind") != "challenge"]
+    confirmed = sum(verdicts.get(i) is True for i in ids)
+    rejected = sum(verdicts.get(i) is False for i in ids)
+    out.append(
+        f"claims checked:    {confirmed} confirmed, {rejected} rejected, "
+        f"{len(ids) - confirmed - rejected} unchecked (of {len(ids)}; challenges left out)"
+    )
+    return out
+
+
+def _agent_lines(view: dict) -> list[str]:
+    rows = view.get("agent_results")
+    if rows is None:
+        return [f"agents:        {MISSING}"]
+    out = [f"agents:        {len(rows)}"]
+    for a in rows:
+        secs = a.get("duration_seconds")
+        dur = f"{secs:.0f} s" if isinstance(secs, (int, float)) else MISSING
+        shared = f" (shared with {a['shared_with']})" if a.get("shared_with") else ""
+        out.append(
+            f"  {_or_missing(a.get('name') or a.get('agent')):<22} "
+            f"{_or_missing(a.get('status')):<8} {_clock(a.get('started_at'))} -> "
+            f"{_clock(a.get('ended_at'))}  {dur:>7}{shared}"
+        )
+        out.append(f"      result:  {_short(a.get('result'), 110) or MISSING}")
+    return out
+
+
+def _event_lines(prog: dict | None, status: int | None) -> list[str]:
+    if prog is None:
+        return [f"events:        {MISSING} (progress HTTP {status})"]
+    events = prog.get("events")
+    if events is None:
+        return [f"events:        {MISSING}"]
+    stops = sum(e.get("kind") == "stopped" for e in events)
+    out = [f"events:        {len(events)} ({stops} refused by a rule; at most the last 60)"]
+    for e in events:
+        tag = "REFUSED" if e.get("kind") == "stopped" else _or_missing(e.get("kind"))
+        out.append(
+            f"  {_clock(e.get('at'))} {tag:<9} {e.get('agent') or '-'}: {_short(e.get('text'), 110)}"
+        )
+    return out
+
+
+def _reason_lines(view: dict) -> list[str]:
+    r = view.get("reasons")
+    if r is None:
+        return [f"reasons:       {MISSING}"]
+    if r.get("go_ahead") is None and r.get("hold_back") is None:
+        return [f"reasons:       {MISSING} ({_or_missing(r.get('reason'))})"]
+    out = []
+    for key, label in (("go_ahead", "go ahead"), ("hold_back", "hold back")):
+        items = r.get(key)
+        if items is None:
+            out.append(f"{label}:      {MISSING}")
+            continue
+        out.append(f"{label + ':':<15}{len(items)}")
+        for i in items:
+            why = f" | why: {_short(i['why'], 80)}" if i.get("why") else ""
+            out.append(f"  [{_or_missing(i.get('item'))}] {_short(i.get('text'), 100)}{why}")
+    return out
+
+
+def _audit_lines(view: dict) -> list[str]:
+    entries = view.get("audit")
+    if entries is None:
+        return [f"audit:         {MISSING}"]
+    out = [f"audit:         {len(entries)} events"]
+    for a in entries:
+        detail = json.dumps(a.get("detail") or {}, ensure_ascii=False, sort_keys=True)
+        out.append(
+            f"  {_clock(a.get('created_at'))} {_or_missing(a.get('event')):<20} "
+            f"source {_or_missing(a.get('source')):<7} actor {a.get('actor') or '-'} | "
+            f"{_short(detail, 100)}"
+        )
+    return out
+
+
+def _final_lines(view: dict) -> list[str]:
+    f = view.get("final")
+    if f is None:
+        return [f"final:         {MISSING}"]
+    d, o, crm = f.get("decision"), f.get("outcome"), f.get("crm")
+    out = [f"final:         status {_or_missing(f.get('status'))}, finished {f.get('finished')}"]
+    out.append(
+        f"  decision:    {_or_missing(d.get('decision'))} at {_or_missing(d.get('created_at'))}"
+        if d
+        else "  decision:    none yet"
+    )
+    if o:
+        out.append(
+            f"  outcome:     {_or_missing(o.get('final'))}"
+            + (f" (changed: {_short(o.get('override_reason'), 80)})" if o.get("changed") else "")
+        )
+    else:
+        out.append(f"  outcome:     {MISSING}")
+    if crm:
+        out.append(
+            f"  zoho:        {_or_missing(crm.get('result'))}: {_or_missing(crm.get('text'))}"
+        )
+    return out
+
+
+def _preview_lines(status: int | None, body: dict | None) -> list[str]:
+    if status != 200 or not body:
+        error = (body or {}).get("error")
+        return [f"zoho preview:  {MISSING} (HTTP {status}: {_or_missing(error)})"]
+    lead = body.get("lead") or {}
+    out = [
+        f"zoho preview:  nothing sent; crm mode {_or_missing(body.get('crm_mode'))}; "
+        f"{_or_missing(lead.get('module'))} {_or_missing(lead.get('operation'))}, duplicates "
+        f"checked on {lead.get('duplicate_check_fields') or MISSING}, custom fields "
+        f"{_or_missing(lead.get('custom_fields'))}"
+    ]
+    fields = lead.get("fields")
+    if not fields:
+        out.append(f"  fields:      {MISSING}")
+    for k, v in (fields or {}).items():
+        out.append(f"  {k + ':':<22} {_short(v, 100) or MISSING}")
+    return out
+
+
+def _get(http, path: str) -> tuple[int | None, dict | None]:
+    """One GET; a network error becomes (None, None) so the rest still prints."""
+    try:
+        status, body = http.request("GET", path)
+    except OSError as e:
+        return None, {"error": type(e).__name__}
+    return status, body
+
+
+def show_lines(version, view, prog, prog_status, preview_status, preview) -> list[str]:
+    out = _server_lines(version, view, prog)
+    out += report(view, float("nan"))
+    out += _research_result(view.get("research"))
+    out += _evidence_lines(view)
+    out += _agent_lines(view)
+    out += _event_lines(prog, prog_status)
+    out += _reason_lines(view)
+    out += _audit_lines(view)
+    out += _final_lines(view)
+    out += _preview_lines(preview_status, preview)
+    return out
+
+
 def show(http, run_id: str) -> int:
-    status, view = http.request("GET", f"/api/runs/{run_id}")
+    """Read-only: GET requests only. Never starts, approves, rejects, skips or sends."""
+    run = urllib.parse.quote(run_id, safe="")
+    status, view = http.request("GET", f"/api/runs/{run}")
     if status != 200:
         print(f"HTTP {status} {view.get('error')}")
         return 1
-    print("\n".join(report(view, float("nan")) + _question_lines(http, view)))
+    _, version = _get(http, "/api/version")
+    prog_status, prog = _get(http, f"/api/runs/{run}/progress")
+    preview_status, preview = _get(http, f"/api/runs/{run}/crm/preview")
+    lines = show_lines(
+        version,
+        view,
+        prog if prog_status == 200 else None,
+        prog_status,
+        preview_status,
+        preview,
+    )
+    print("\n".join(lines + _question_lines(http, view)))
     return 0
 
 
