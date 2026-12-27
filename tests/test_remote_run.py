@@ -625,10 +625,28 @@ UI_VIEW = {
         },
     ],  # fmt: skip
     "reasons": {
-        "go_ahead": [{"item": "N1", "text": "Confirmed: S1 meets N1"}],
-        "hold_back": [{"item": "N2", "text": "Not supported: S2 meets N2", "why": "not stated"}],
+        "go_ahead": [
+            {"item": "N1", "text": "Confirmed: S1 meets N1"},
+            {"item": "N3", "text": "Confirmed client stated priority", "url": "https://j.example"},
+        ],
+        "hold_back": [
+            {
+                "item": "R1",
+                "text": "Mandatory supplier requirement R1 is unknown: lawful",
+                "basis": "rule",
+                "deciding": True,
+            },
+            {
+                "item": "N2",
+                "text": "Not supported: S2 meets N2",
+                "why": "not stated",
+                "basis": "cross_check",
+                "deciding": False,
+            },
+        ],
+        "left_out": [{"item": "N4", "text": "Confirmed client need", "why": "labelled None"}],
         "reason": None,
-    },
+    },  # fmt: skip
     "audit": [
         {
             "event": "run_started",
@@ -715,8 +733,12 @@ def test_show_prints_everything_the_ui_flow_stores(capsys):
     assert "MISSING -> MISSING" in out and "result:  MISSING" in out  # Advocate never ran
     assert "events:        2 (1 refused by a rule" in out
     assert "REFUSED   researcher: Step 2: read [N3]" in out
-    assert "go ahead:      1" in out and "[N1] Confirmed: S1 meets N1" in out
-    assert "hold back:     1" in out and "why: not stated" in out
+    assert "go ahead:      2" in out and "[N1] Confirmed: S1 meets N1" in out
+    assert "      link:    https://j.example" in out
+    assert "hold back:     2" in out
+    assert "  DECIDING [R1] (rule) Mandatory supplier requirement R1 is unknown" in out
+    assert "  [N2] (cross_check) Not supported: S2 meets N2 | why: not stated" in out
+    assert "left out:      1" in out and "why: labelled None" in out
     assert "run_started          source person  actor Owner" in out
     assert "first_outcome        source MISSING" in out  # no source: printed, not guessed
     assert "decision:    none yet" in out

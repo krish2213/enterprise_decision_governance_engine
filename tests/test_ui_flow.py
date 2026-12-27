@@ -208,14 +208,18 @@ def test_agent_times_come_from_their_stages():
     from edge.progress import agent_times, stages
 
     now = T0 + timedelta(seconds=100)
-    times = {a["agent"]: a for a in agent_times(stages(TIMELINE, False, now), STEPS, now)}
+    times = {a["agent"]: a for a in agent_times(stages(TIMELINE, False, now), now)}
     assert times["company_analyst"]["started_at"] == at(1)
     assert times["company_analyst"]["ended_at"] == at(21)
     assert times["company_analyst"]["duration_seconds"] == 20.0
     assert times["advocate"]["shared_with"] == "skeptic"
     assert times["advocate"]["duration_seconds"] == times["skeptic"]["duration_seconds"] == 10.0
-    assert (times["auditor"]["ended_at"], times["reporter"]["started_at"]) == (at(80), at(80))
-    assert times["reporter"]["duration_seconds"] == 10.0
+    # The Auditor and the Reporter run in one step: both get its whole time, shared; the
+    # Auditor's note (at 80) is stored when the step ends and does not split it.
+    for agent, other in (("auditor", "reporter"), ("reporter", "auditor")):
+        assert times[agent]["shared_with"] == other
+        assert (times[agent]["started_at"], times[agent]["ended_at"]) == (at(70), at(90))
+        assert times[agent]["duration_seconds"] == 20.0
     assert times["researcher"]["started_at"] is None  # its stage never started
 
 
@@ -420,7 +424,12 @@ def test_reasons_come_only_from_judged_claims():
     assert [x["claim_id"] for x in r["hold_back"]] == ["N2:match", "size"]
     assert r["hold_back"][0]["text"] == "Not supported: S covers N2."
     assert r["hold_back"][0]["why"] == "No beef."
+    # N1 is a real need, but nothing in this matrix says the seller covers it
+    assert [(x["claim_id"], x["why"]) for x in r["left_out"]] == [
+        ("N1", "The need is real, but the seller's services do not cover it (labelled None).")
+    ]
     assert reasons(None, None, None)["go_ahead"] is None
+    assert reasons(None, None, None)["hold_back"] is None
 
 
 def test_the_run_view_returns_reasons_and_agent_results(client, repo):  # noqa: F811
@@ -459,3 +468,184 @@ def test_preview_with_custom_fields_and_before_the_analysis(client, repo, monkey
         == fields
     )
     assert ENV  # the fake Zoho settings stay test-only
+
+
+# ── fixes after the review of live run e749db64 (owner, 2026-12-27) ──
+# Shaped like that run: rule 4 cited mandatory requirement R1 (unknown); 5 claims were
+# confirmed; the Researcher found a stated priority on a page it read.
+E749_MATRIX = {
+    "needs": [
+        {"id": "N1", "kind": "stated_priority", "statement": "Faster drive-thru service",
+         "source_id": "web_company_overview:0", "match": {"label": "Direct", "service_id": "S1"}},
+        {"id": "N2", "kind": "passing_mention", "statement": "Plant-based menu",
+         "source_id": "news:1", "match": {"label": "Partial", "service_id": "S2"}},
+        {"id": "N3", "kind": "stated_priority", "statement": "Expand to 500 stores in Europe",
+         "source_id": "research_page:0", "url": "https://jollibee.example/plans",
+         "found_by": "researcher", "match": {"label": "Partial", "service_id": "S1"}},
+    ],
+    "services": [{"id": "S1", "statement": "Kitchen automation"},
+                 {"id": "S2", "statement": "Menu R&D"}],
+    "requirements": [{"id": "R1", "statement": "Suppliers must do business lawfully",
+                      "level": "mandatory", "scope": "all", "status": "unknown",
+                      "source_id": "web_enterprise_procurement_context:0"}],
+    "timing": {"window_months": 6, "signals": [
+        {"statement": "Jollibee opens a supplier tender for kitchen equipment",
+         "date": "2027-03-02", "within_window": True, "source_id": "news:0"},
+    ]},
+}  # fmt: skip
+E749_OUTCOME = {
+    "outcome": "Qualify Further",
+    "rule": 4,
+    "reason": "Mandatory supplier requirement(s) unresolved: R1 (unknown).",
+    "deal_breakers": {"size": {"status": "clear"}, "regulation": {"status": "not_applicable"},
+                      "distress": {"status": "clear"}},
+    "requirements": [{"id": "R1", "statement": "Suppliers must do business lawfully",
+                      "level": "mandatory", "scope": "all", "status": "unknown",
+                      "plan": False, "gating": "open"}],
+    "disputed": [],
+    "gaps": [{"kind": "requirement", "id": "R1",
+              "text": "R1 (unknown): Suppliers must do business lawfully"}],
+}  # fmt: skip
+E749_CC = {
+    "claims": [
+        {"id": "N1", "item": "N1", "kind": "need", "claim": "The client needs: faster service."},
+        {"id": "N1:match", "item": "N1", "kind": "match", "claim": "S1 addresses N1."},
+        {"id": "N2:match", "item": "N2", "kind": "match", "claim": "S2 covers part of N2."},
+        {"id": "N3", "item": "N3", "kind": "need", "claim": "The client needs: Europe."},
+        {"id": "R1", "item": "R1", "kind": "requirement", "claim": "Jollibee requires: lawful."},
+        {"id": "timing:0", "item": "timing:0", "kind": "timing",
+         "claim": "The client has a current buying signal: tender (dated 2027-03-02)."},
+        {"id": "challenge:0", "item": "N2", "kind": "challenge", "claim": "Wrong."},
+    ],
+    "verdicts": [
+        {"id": "N1", "supported": True}, {"id": "N1:match", "supported": True},
+        {"id": "N2:match", "supported": False, "reason": "The menu text is about a rival."},
+        {"id": "N3", "supported": True}, {"id": "R1", "supported": True},
+        {"id": "timing:0", "supported": True}, {"id": "challenge:0", "supported": True},
+    ],
+}  # fmt: skip
+E749_LINKS = [
+    {"source_id": "news:0", "kind": "news", "links": [{"url": "https://news.example/t"}]},
+    {"source_id": "research_page:0", "kind": "research_page",
+     "links": [{"url": "https://jollibee.example/plans"}]},
+]  # fmt: skip
+
+
+def test_hold_back_starts_with_the_blocker_that_decided_the_outcome():
+    from edge.run_view import reasons
+
+    r = reasons(E749_CC, E749_MATRIX, E749_OUTCOME, E749_LINKS)
+    first = r["hold_back"][0]
+    assert (first["item"], first["deciding"], first["basis"], first["rule"]) == (
+        "R1", True, "rule", 4)  # fmt: skip
+    assert first["text"] == (
+        "Mandatory supplier requirement R1 is unknown: Suppliers must do business lawfully"
+    )
+    assert first["status"] == "unknown"
+    assert first["claim_ids"] == ["R1"]  # the confirmed client claim, merged, not repeated
+    # then the rejected claim, once
+    assert [(h["item"], h["deciding"], h["basis"]) for h in r["hold_back"]] == [
+        ("R1", True, "rule"), ("N2", False, "cross_check")]  # fmt: skip
+    assert r["hold_back"][1]["why"] == "The menu text is about a rival."
+
+
+def test_every_confirmed_claim_is_listed_once_with_the_researchers_priority_and_its_link():
+    from edge.run_view import reasons
+
+    r = reasons(E749_CC, E749_MATRIX, E749_OUTCOME, E749_LINKS)
+    confirmed = {v["id"] for v in E749_CC["verdicts"] if v["supported"]} - {"challenge:0"}
+    listed = [x["claim_id"] for x in r["go_ahead"] + r["left_out"]]
+    listed += [i for h in r["hold_back"] for i in h["claim_ids"] if i in confirmed]
+    assert sorted(listed) == sorted(confirmed) and len(listed) == 5
+    go = {x["claim_id"]: x for x in r["go_ahead"]}
+    assert set(go) == {"N1", "N1:match", "N3", "timing:0"}
+    n3 = go["N3"]
+    assert n3["text"] == (
+        "Confirmed client stated priority, found by the Researcher: Expand to 500 stores in Europe"
+    )
+    assert (n3["source_id"], n3["url"]) == ("research_page:0", "https://jollibee.example/plans")
+    assert r["left_out"] == []
+
+
+def test_a_confirmed_claim_left_out_says_why():
+    from edge.run_view import reasons
+
+    cc = {**E749_CC, "verdicts": [{**v, "supported": True} if v["id"] == "N2:match" else v
+                                  for v in E749_CC["verdicts"]]}  # fmt: skip
+    cc["claims"] = cc["claims"] + [{"id": "N2", "item": "N2", "kind": "need", "claim": "x"}]
+    cc["verdicts"] = cc["verdicts"] + [{"id": "N2", "supported": True}]
+    matrix = {**E749_MATRIX, "needs": [
+        {**n, "match": {"label": "None"}} if n["id"] == "N2" else n for n in E749_MATRIX["needs"]
+    ]}  # fmt: skip
+    r = reasons(cc, matrix, E749_OUTCOME, E749_LINKS)
+    assert [(x["claim_id"], x["why"]) for x in r["left_out"]] == [
+        ("N2", "The need is real, but the seller's services do not cover it (labelled None).")
+    ]
+
+
+def test_timing_reasons_show_the_stored_signal_month_and_source():
+    from edge.run_view import reasons
+
+    r = reasons(E749_CC, E749_MATRIX, E749_OUTCOME, E749_LINKS)
+    [t] = [x for x in r["go_ahead"] if x["kind"] == "timing"]
+    assert t["text"] == (
+        "Jollibee opens a supplier tender for kitchen equipment (March 2027, source news:0)"
+    )
+    assert (t["month"], t["date"], t["source_id"], t["url"]) == (
+        "March 2027", "2027-03-02", "news:0", "https://news.example/t")  # fmt: skip
+    assert "buying signal" not in t["text"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "deciding"),
+    [
+        ({"rule": 4, "deal_breakers": {"size": {"status": "unknown"}},
+          "requirements": E749_OUTCOME["requirements"]}, ["size"]),  # fmt: skip
+        ({"rule": 1, "deal_breakers": {"distress": {"status": "proven"}}}, ["distress"]),
+        ({"rule": 2, "reason": "0 proven client need(s), 1 proven service(s)."}, [None]),
+        ({"rule": 5, "reason": "No dated timing signal in the last 6 months."}, [None]),
+        ({"rule": 4, "reason": "No Direct stated-priority match is confirmed by the cross-check.",
+          "gaps": [{"kind": "unconfirmed", "id": "N1", "text": "N1: not confirmed."}]}, ["N1"]),
+        ({"rule": 6}, []),
+    ],
+)  # fmt: skip
+def test_the_deciding_blocker_follows_the_rule(outcome, deciding):
+    from edge.run_view import reasons
+
+    hold = reasons(None, E749_MATRIX, outcome)["hold_back"]
+    assert [h["item"] for h in hold if h["deciding"]] == deciding
+    assert all(not h["deciding"] for h in hold[len(deciding) :])
+
+
+def test_reasons_for_an_older_outcome_without_requirements_still_load():
+    from edge.run_view import reasons
+
+    old = {"outcome": "Qualify Further", "rule": 4, "deal_breakers": {"size": {"status": "clear"}}}
+    r = reasons(CC, {"needs": []}, old)
+    assert r["hold_back"][0] == {
+        "claim_id": None, "claim_ids": [], "item": None, "kind": "need_match",
+        "text": "No stated priority has a Direct match.", "why": None, "status": None,
+        "basis": "rule", "rule": 4, "deciding": True,
+    }  # fmt: skip
+
+
+def test_an_unmeasured_time_is_null_not_0_s():
+    from edge.progress import agent_times, stages
+
+    now = T0 + timedelta(seconds=100)
+    same = [{"stage": "Review — Started", "timestamp": at(40)},
+            {"stage": "Review — Complete", "timestamp": at(40)}]  # fmt: skip
+    times = {a["agent"]: a for a in agent_times(stages(same, False, now), now)}
+    assert times["advocate"]["duration_seconds"] is None
+    assert times["advocate"]["started_at"] == at(40)
+
+
+def test_the_research_completed_event_has_its_stored_time_or_null():
+    from edge.progress import events
+
+    new = {"status": "completed", "reason": "done", "steps": [], "ended_at": at(65)}
+    [done] = [e for e in events(TIMELINE, [], new) if e["text"].startswith("Research")]
+    assert done["at"] == at(65)
+    old = {"status": "completed", "reason": "done", "steps": []}  # stored before the fix
+    [done] = [e for e in events(TIMELINE, [], old) if e["text"].startswith("Research")]
+    assert done["at"] is None

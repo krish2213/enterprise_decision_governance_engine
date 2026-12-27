@@ -102,8 +102,10 @@ def findings(matrix: dict | None, outcome: dict | None, cc: dict | None, researc
 
 
 # ── agents: their times, from the stage they run in (owner, 2026-12-27) ──
-# (agent id, name, stage key). The Advocate and the Skeptic share the review stage; the
-# Auditor and the Reporter share one stage, split where the Auditor's note is stored.
+# (agent id, name, stage key). The Advocate and the Skeptic share the review stage, and
+# the Auditor and the Reporter share the report stage: each pair runs in one step, so
+# each agent gets the whole step's times, marked shared. The Auditor's note is stored
+# when the step ends, so it cannot split the step (it gave the Reporter 0 s).
 AGENTS: tuple[tuple[str, str, str], ...] = (
     ("company_analyst", "Company Analyst", "company_context"),
     ("client_collector", "Client Collector", "client_collection"),
@@ -116,32 +118,28 @@ AGENTS: tuple[tuple[str, str, str], ...] = (
     ("reporter", "Reporter", "report"),
     ("outreach_strategist", "Outreach Strategist", "outreach"),
 )
-SHARED = {"advocate": "skeptic", "skeptic": "advocate"}
+SHARED = {
+    "advocate": "skeptic",
+    "skeptic": "advocate",
+    "auditor": "reporter",
+    "reporter": "auditor",
+}
 
 
-def agent_times(stage_rows: list[dict], steps: list[dict], now: datetime) -> list[dict]:
+def agent_times(stage_rows: list[dict], now: datetime) -> list[dict]:
     """Each agent's start, end and duration, from its stage. Null when the stage never
-    started. The Advocate and the Skeptic run inside one review step, so both get its
-    times (`shared_with`); the Auditor ends, and the Reporter starts, when the approver
-    note is stored."""
+    started. Agents that run inside one step share its times (`shared_with`). A duration
+    is null, never 0 s, when the step's start and end were logged at the same instant:
+    no time was measured between them."""
     by_key = {s["key"]: s for s in stage_rows}
-    note_at = next(
-        (s["timestamp"] for s in steps if s["agent"] == "auditor" and s["tool"] == "approver_note"),
-        None,
-    )
     out = []
     for agent, name, key in AGENTS:
         st = by_key.get(key) or {}
         start, end, status = st.get("started_at"), st.get("ended_at"), st.get("status")
-        if agent == "auditor" and note_at:
-            end, status = note_at, "done"
-        elif agent == "reporter" and note_at:
-            start = note_at
-        elif agent in ("auditor", "reporter") and start and not end and status == "running":
-            status = "running" if agent == "auditor" else "pending"
-            start = start if agent == "auditor" else None
         running = status == "running"
         duration = _seconds(start, now if running else _when(end))
+        if not running and start and start == end:
+            duration = None
         out.append(
             {
                 "agent": agent,
@@ -231,7 +229,8 @@ def events(timeline: list[dict], steps: list[dict], research: dict | None) -> li
         out.append({"at": st.get("started_at"), "agent": "researcher", "kind": kind,
                     "text": _cut(text)})  # fmt: skip
     if research and research.get("status"):
-        out.append({"at": None, "agent": "researcher", "kind": "milestone",
+        # ended_at is stored from 2026-12-27; older runs have none and stay null.
+        out.append({"at": research.get("ended_at"), "agent": "researcher", "kind": "milestone",
                     "text": _cut(f"Research {research['status']}: "
                                  f"{safe_message(research.get('reason') or '')}")})  # fmt: skip
     timed = [e for e in out if e["at"]]
@@ -261,7 +260,7 @@ def progress(
         "stages": stage_rows,
         "stages_left": sum(s["status"] in ("pending", "running") for s in stage_rows),
         "agents": [{"agent": a, "started_at": t} for a, t in first.items()],
-        "agent_times": agent_times(stage_rows, steps, now),
+        "agent_times": agent_times(stage_rows, now),
         "events": events(timeline, steps, artifacts.get("research")),
         "findings": findings(
             artifacts.get("need_matrix"),
