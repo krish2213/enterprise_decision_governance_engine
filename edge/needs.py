@@ -401,7 +401,61 @@ def names_all(standard: str | None, text: str) -> bool:
     return bool(parts) and all(names_standard(p, text) for p in parts)
 
 
-def _requirements(reqs, credentials, raws, dropped) -> list[dict]:
+# ── generic conduct clauses (rubric 5, owner 2026-12-27, decision 0016) ──
+# A mandatory requirement blocks the outcome only when it names something specific and
+# checkable. Code decides from the verified quote alone: a clause is generic when every
+# word, apart from the client's own name, is a conduct word or a filler word, and at least
+# one is a conduct word. Any other word (a figure, a named standard, a place, a licence,
+# an approval, a word not listed) makes it block, so a mixed or unclear clause blocks as
+# before. These are everyday words, never names of certifications or standards.
+CONDUCT_WORDS = frozenset(
+    """
+lawful lawfully unlawful unlawfully legal legally illegal illegally law laws legislation
+ethical ethically unethical ethics integrity honest honestly honesty fair fairly fairness
+responsible responsibly conduct bribery bribe bribes corruption corrupt fraud
+transparency transparent dignity
+""".split()
+)
+FILLER_WORDS = frozenset(
+    """
+supplier suppliers vendor vendors partner partners contractor contractors provider
+providers third parties party business businesses company companies organisation
+organisations organization organizations group
+all any every each our their its it they them we us you your this these those such
+the a an and or nor of to in on at by for with as from into that which who whom where
+be is are was were been being must shall should will would may can
+need needs required require requires requirement requirements expected expect expects
+expectation expectations comply complies complying compliance compliant accordance
+adhere adheres adherence abide follow follows observe observes uphold upholds respect
+respects act acts operate operates operating do does doing work works working
+manner way times always applicable relevant local national international country
+countries jurisdiction jurisdictions governing govern governed regulation regulations
+regulatory rules standard standards principles values high highest code codes
+set out forth described under per including include includes other also both not
+commit commits committed commitment ensure ensures maintain maintains engage engages
+engaged practice practices s anti avoid avoids prohibit prohibits prohibited refrain
+never against
+""".split()
+)
+CLAUSE_GENERIC, CLAUSE_SPECIFIC, CLAUSE_UNCLEAR = "generic", "specific", "unclear"
+MAX_CLAUSE_WORDS = 8
+
+
+def clause_kind(quote: str | None, org: str | None = None) -> dict:
+    """{kind, words}: generic (only conduct and filler words, at least one conduct word),
+    specific (a figure, a named standard, or another word outside the lists) or unclear
+    (nothing to judge). `words` are the words that keep it blocking."""
+    own = {w for w in _tokens(org) if len(w) >= 3}
+    words = [w for w in _tokens(quote) if w not in own]
+    other = list(dict.fromkeys(w for w in words if w not in CONDUCT_WORDS | FILLER_WORDS))
+    if other:
+        return {"kind": CLAUSE_SPECIFIC, "words": other[:MAX_CLAUSE_WORDS]}
+    if any(w in CONDUCT_WORDS for w in words):
+        return {"kind": CLAUSE_GENERIC, "words": []}
+    return {"kind": CLAUSE_UNCLEAR, "words": []}
+
+
+def _requirements(reqs, credentials, raws, dropped, org: str | None = None) -> list[dict]:
     """Each verified requirement with the code-checked status against the seller's own
     statements: met, not_met or unknown. Silence is unknown. A Scorer status that its
     credential does not support falls back to unknown, with the reason kept."""
@@ -456,6 +510,7 @@ def _requirements(reqs, credentials, raws, dropped) -> list[dict]:
                 "checked_by": checked_by,
                 "parts": parts,
                 "scope_confirmed": scope_confirmed,
+                "clause": clause_kind(r.quote, org),
             }
         )
     return rows
@@ -573,9 +628,12 @@ def build_need_matrix(
     min_employees: int | None = None,
     unsupported_regulations: list[str] | None = None,
     requirement_checks: list | None = None,
+    org: str | None = None,
 ) -> dict:
     """The verified need matrix, timing signals, client facts and deal-breaker settings,
-    with every dropped item and its reason. Settings not given come from configuration."""
+    with every dropped item and its reason. Settings not given come from configuration.
+    `org` (the client's name) is left out when judging whether a requirement is a generic
+    conduct clause."""
     import config
 
     company, client, sources = company or {}, client or {}, sources or {}
@@ -674,7 +732,7 @@ def build_need_matrix(
         },
         "facts": [f.model_dump() for f in facts],
         "credentials": [c.model_dump() | {"basis": SELF_DECLARED} for c in credentials],
-        "requirements": _requirements(requirements, credentials, requirement_checks, dropped),
+        "requirements": _requirements(requirements, credentials, requirement_checks, dropped, org),
         "limits": [lim.model_dump() for lim in limits],
         "deal_breaker_settings": _settings(limits, min_employees, unsupported_regulations, dropped),
         "dropped": dropped,

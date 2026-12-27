@@ -328,7 +328,7 @@ def source_links(repo, run_id: str, matrix: dict | None) -> list[dict]:
     whose text starts with a saved link's title, a web source whose text contains a saved
     link's snippet, and a page the Researcher read (its url). No link is guessed; client
     and principal documents are never listed. Source text is not returned."""
-    from edge.search import collected_links
+    from edge.search import collected_links, direct_url
 
     links = collected_links(repo, run_id)
     found_pages = {}
@@ -356,8 +356,20 @@ def source_links(repo, run_id: str, matrix: dict | None) -> list[dict]:
                 and snippet in body
             ):
                 matched.append(link)
-        rows = [{"url": x["url"], "title": x.get("title") or None} for x in matched]
+        # publisher: the name the search result gave (news, runs from 2026-12-27; null
+        # before); direct_url: the link when it is not a Google redirect, else null.
+        rows = [
+            {
+                "url": x["url"],
+                "title": x.get("title") or None,
+                "publisher": x.get("publisher") or None,
+                "direct_url": direct_url(x["url"]),
+            }
+            for x in matched
+        ]
         if sid in found_pages:
-            rows.append({"url": found_pages[sid], "title": None})
+            url = found_pages[sid]
+            rows.append({"url": url, "title": None, "publisher": None,
+                         "direct_url": direct_url(url)})  # fmt: skip
         out.append({"source_id": sid, "kind": kind, "links": rows})
     return out

@@ -140,8 +140,9 @@ LINKS_ARTIFACT = "collected_links_{kind}"
 
 
 def save_links(run_id: str | None, kind: str, rows: list, fetched: str | None, repo=None) -> None:
-    """Adds a search response's results ({link, title, snippet, date}) to the run's
-    collected links of this kind; a link already kept is not added again."""
+    """Adds a search response's results ({link, title, snippet, date, source}) to the
+    run's collected links of this kind; a link already kept is not added again. A news
+    result's `source` is the publisher's name as Serper sends it (kept from 2026-12-27)."""
     if not run_id or kind not in COLLECTED_KINDS:
         return
     if repo is None:
@@ -171,9 +172,29 @@ def save_links(run_id: str | None, kind: str, rows: list, fetched: str | None, r
                 "date": raw_date,
                 "iso_date": news_date(raw_date, day) if raw_date else None,
                 "from": kind,
+                "publisher": str(r.get("source") or "")[:120] or None,
             }
         )
     repo.save_artifact(run_id, name, kept)
+
+
+def direct_url(url: str | None) -> str | None:
+    """The link itself when it is the publisher's own address; None for a Google redirect
+    (google.<tld>/url?...), whose target is an encoded token, not an address: it is never
+    decoded, guessed or followed."""
+    from urllib.parse import urlparse
+
+    try:
+        parts = urlparse(str(url or ""))
+    except ValueError:
+        return None
+    host = parts.netloc.lower().split(":")[0]
+    if parts.scheme not in ("http", "https") or not host:
+        return None
+    labels = host.split(".")
+    if "google" in labels and parts.path.startswith("/url"):
+        return None
+    return url
 
 
 def collected_links(repo, run_id: str) -> list[dict]:

@@ -88,6 +88,7 @@ A check is **unknown** only when its sources failed or were never collected. Sea
     - The cross-check judges the client's quote and the seller's statement.
     - "What could change the outcome" tries each unresolved mandatory requirement as met and as not met.
   - **Limit:** a stated plan counts as a way to meet the requirement in time; its date is not compared with any deadline the client gives.
+- **Generic conduct clauses (rubric 5, owner 2026-12-27):** only a mandatory requirement that names something specific and checkable can block. A generic conduct clause (lawful, ethical, code of conduct) is shown as "Confirm in the contract" and does not block, unless the seller is known not to meet it. Unclear and mixed clauses still block. Code decides from the verified quote; see decision 0016.
 - **Retry:** claims left without a verdict are sent once more in batches half the size; every batch failure is recorded with its claims and cause.
 - **Limits:** from configuration (owner's Groq console, 2026-12-25). Each request stays under 5,000 tokens including the reply and the reasoning; requests are spaced to 10 a minute and 8,000 tokens a minute.
 
