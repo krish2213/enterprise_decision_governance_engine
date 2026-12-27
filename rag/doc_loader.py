@@ -59,31 +59,35 @@ def chunk_documents(loaded):
     return list(by_id.keys()), list(by_id.values())
 
 
-def embed_and_store_documents(folder_path: str, scope: str, embeddings=None, repo=None) -> int:
-    """Index every PDF/TXT file in folder_path under scope. Returns the number of chunks."""
+def build_chunks(folder_path: str, embeddings=None) -> list[dict]:
+    """Chunk and embed every PDF/TXT file in folder_path, without storing anything."""
     if embeddings is None:
         from edge.embeddings import get_embedder
 
         embeddings = get_embedder()
+    ids, chunks = chunk_documents(load_documents_from_folder(folder_path))
+    if not chunks:
+        return []
+    vectors = embeddings.embed_documents([c.page_content for c in chunks])
+    return [
+        {
+            "chunk_id": cid,
+            "filename": c.metadata.get("source", ""),
+            "chunk_index": c.metadata.get("chunk_index", 0),
+            "text": c.page_content,
+            "embedding": vec,
+        }
+        for cid, c, vec in zip(ids, chunks, vectors, strict=True)
+    ]
+
+
+def embed_and_store_documents(folder_path: str, scope: str, embeddings=None, repo=None) -> int:
+    """Index every PDF/TXT file in folder_path under scope. Returns the number of chunks."""
     if repo is None:
         from edge.repository import get_repository
 
         repo = get_repository()
-    ids, chunks = chunk_documents(load_documents_from_folder(folder_path))
-    if not chunks:
-        return 0
-    vectors = embeddings.embed_documents([c.page_content for c in chunks])
-    repo.save_chunks(
-        scope,
-        [
-            {
-                "chunk_id": cid,
-                "filename": c.metadata.get("source", ""),
-                "chunk_index": c.metadata.get("chunk_index", 0),
-                "text": c.page_content,
-                "embedding": vec,
-            }
-            for cid, c, vec in zip(ids, chunks, vectors, strict=True)
-        ],
-    )
+    chunks = build_chunks(folder_path, embeddings)
+    if chunks:
+        repo.save_chunks(scope, chunks)
     return len(chunks)

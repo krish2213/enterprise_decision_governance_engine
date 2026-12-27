@@ -51,6 +51,7 @@ def stages(timeline: list[dict], active: bool, now: datetime) -> list[dict]:
         after = seen[starts[-1] + 1 :] if starts else seen
         ends = [(w, t) for w, t in after if w.split(" ")[0].lower() in _ENDS]
         started_at = seen[starts[-1]][1] if starts else None
+        ended = None
         if ends:
             word, ended = ends[-1]
             status = _ENDS[word.split(" ")[0].lower()]
@@ -66,6 +67,7 @@ def stages(timeline: list[dict], active: bool, now: datetime) -> list[dict]:
                 "label": label,
                 "status": status,
                 "started_at": started_at,
+                "ended_at": ended,
                 "duration_seconds": duration,
             }
         )
@@ -99,6 +101,144 @@ def findings(matrix: dict | None, outcome: dict | None, cc: dict | None, researc
     return [f if len(f) <= MAX_FINDING else f[: MAX_FINDING - 1] + "…" for f in out]
 
 
+# ── agents: their times, from the stage they run in (owner, 2026-12-27) ──
+# (agent id, name, stage key). The Advocate and the Skeptic share the review stage; the
+# Auditor and the Reporter share one stage, split where the Auditor's note is stored.
+AGENTS: tuple[tuple[str, str, str], ...] = (
+    ("company_analyst", "Company Analyst", "company_context"),
+    ("client_collector", "Client Collector", "client_collection"),
+    ("client_synthesizer", "Client Synthesizer", "client_synthesis"),
+    ("scorer", "Scorer", "need_matching"),
+    ("advocate", "Advocate", "review"),
+    ("skeptic", "Skeptic", "review"),
+    ("researcher", "Researcher", "research"),
+    ("auditor", "Auditor", "report"),
+    ("reporter", "Reporter", "report"),
+    ("outreach_strategist", "Outreach Strategist", "outreach"),
+)
+SHARED = {"advocate": "skeptic", "skeptic": "advocate"}
+
+
+def agent_times(stage_rows: list[dict], steps: list[dict], now: datetime) -> list[dict]:
+    """Each agent's start, end and duration, from its stage. Null when the stage never
+    started. The Advocate and the Skeptic run inside one review step, so both get its
+    times (`shared_with`); the Auditor ends, and the Reporter starts, when the approver
+    note is stored."""
+    by_key = {s["key"]: s for s in stage_rows}
+    note_at = next(
+        (s["timestamp"] for s in steps if s["agent"] == "auditor" and s["tool"] == "approver_note"),
+        None,
+    )
+    out = []
+    for agent, name, key in AGENTS:
+        st = by_key.get(key) or {}
+        start, end, status = st.get("started_at"), st.get("ended_at"), st.get("status")
+        if agent == "auditor" and note_at:
+            end, status = note_at, "done"
+        elif agent == "reporter" and note_at:
+            start = note_at
+        elif agent in ("auditor", "reporter") and start and not end and status == "running":
+            status = "running" if agent == "auditor" else "pending"
+            start = start if agent == "auditor" else None
+        running = status == "running"
+        duration = _seconds(start, now if running else _when(end))
+        out.append(
+            {
+                "agent": agent,
+                "name": name,
+                "stage": key,
+                "status": status,
+                "started_at": start,
+                "ended_at": end if not running else None,
+                "duration_seconds": duration,
+                "shared_with": SHARED.get(agent),
+            }
+        )
+    return out
+
+
+# ── safe live events (owner, 2026-12-27) ──
+# Only text code writes: stage names, tool names, research actions with their query or
+# public URL and any refusal, counts and statuses. Never an agent's free text, a tool's
+# output, page text or uploaded document text.
+TOOL_NAMES = {
+    "retrieve_principal_company_context": "seller documents",
+    "retrieve_target_client_internal_docs": "client documents",
+    "fetch_target_client_info": "web search",
+    "fetch_target_client_latest_news": "news search",
+}
+MAX_EVENTS = 60
+MAX_EVENT = 200
+
+
+def _cut(text: str) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= MAX_EVENT else text[: MAX_EVENT - 1] + "…"
+
+
+def research_step_text(step: dict) -> tuple[str, str]:
+    """(kind, text) for one Researcher step: its action and item, the query or public
+    URL, and a refusal or the check's one-word answer; never page text."""
+    what = step.get("query") or step.get("url") or ""
+    text = f"Step {step.get('n')}: {step.get('action')} [{step.get('item')}] {what}".rstrip()
+    if step.get("rejected"):
+        return "stopped", f"{text} (refused: {step['rejected']})"
+    answer = (step.get("check") or {}).get("answer")
+    return "step", text + (f" (checked: {answer})" if answer else "")
+
+
+def events(timeline: list[dict], steps: list[dict], research: dict | None) -> list[dict]:
+    """What happened, in order: stage starts and ends, tool calls, the scorer's counts and
+    outcome, the cross-check status, each Researcher step and each time a rule refused
+    one of its actions. While the run is live, Researcher steps come from the step log
+    (kind "research", written by code); once its record is stored, from that record."""
+    from edge.errors import safe_message
+
+    out = []
+    for e in timeline or []:
+        name, _, word = str(e.get("stage") or "").partition(_SEP)
+        kind = "stage"
+        if word.lower().startswith("failed"):
+            kind = "failed"
+        out.append({"at": e.get("timestamp"), "agent": None, "kind": kind,
+                    "text": _cut(f"{name.strip()}: {word.strip() or 'started'}")})  # fmt: skip
+    for s in steps or []:
+        agent, tool, kind, at = s["agent"], s["tool"], s["kind"], s["timestamp"]
+        if kind in ("tool_start", "tool_end") and agent != "cross_check":
+            verb = "Started" if kind == "tool_start" else "Finished"
+            out.append({"at": at, "agent": agent, "kind": "tool",
+                        "text": f"{verb}: {TOOL_NAMES.get(tool, tool)}"})  # fmt: skip
+        elif kind == "milestone" and (agent, tool) in (("scorer", "need_matrix"),):
+            out.append({"at": at, "agent": agent, "kind": "milestone", "text": _cut(s["detail"])})
+        elif kind == "milestone" and (agent, tool) == ("scorer", "outcome"):
+            head = str(s["detail"]).split(";")[0].split(" (rule ")[0]
+            rule = str(s["detail"]).partition(" (rule ")[2].partition(":")[0]
+            out.append({"at": at, "agent": agent, "kind": "milestone",
+                        "text": _cut(head + (f" (rule {rule})" if rule.isdigit() else ""))})  # fmt: skip
+        elif agent == "cross_check" and kind in ("milestone", "warning"):
+            status = str(s["detail"]).split(":")[0]
+            out.append({"at": at, "agent": agent, "kind": "milestone",
+                        "text": _cut(f"Cross-check: {status}")})  # fmt: skip
+        elif agent == "researcher" and kind == "research" and not research:
+            out.append({"at": at, "agent": agent,
+                        "kind": "stopped" if "(refused:" in s["detail"] else "step",
+                        "text": _cut(s["detail"])})  # fmt: skip
+        elif kind in ("warning", "error") and agent != "researcher":
+            out.append({"at": at, "agent": agent, "kind": "warning",
+                        "text": _cut(safe_message(s["detail"]))})  # fmt: skip
+    for st in (research or {}).get("steps") or []:
+        kind, text = research_step_text(st)
+        out.append({"at": st.get("started_at"), "agent": "researcher", "kind": kind,
+                    "text": _cut(text)})  # fmt: skip
+    if research and research.get("status"):
+        out.append({"at": None, "agent": "researcher", "kind": "milestone",
+                    "text": _cut(f"Research {research['status']}: "
+                                 f"{safe_message(research.get('reason') or '')}")})  # fmt: skip
+    timed = [e for e in out if e["at"]]
+    timed.sort(key=lambda e: e["at"])
+    return (timed + [e for e in out if not e["at"]])[-MAX_EVENTS:]
+
+
 def progress(
     run: dict, state: dict, steps: list[dict], artifacts: dict, active: bool, now: datetime
 ) -> dict:
@@ -121,6 +261,8 @@ def progress(
         "stages": stage_rows,
         "stages_left": sum(s["status"] in ("pending", "running") for s in stage_rows),
         "agents": [{"agent": a, "started_at": t} for a, t in first.items()],
+        "agent_times": agent_times(stage_rows, steps, now),
+        "events": events(timeline, steps, artifacts.get("research")),
         "findings": findings(
             artifacts.get("need_matrix"),
             artifacts.get("outcome"),
