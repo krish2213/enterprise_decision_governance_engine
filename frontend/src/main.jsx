@@ -1,24 +1,31 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 
-import AppShell from './components/AppShell'
+import Shell from './components/Shell'
 import './index.css'
-import { BackendProvider } from './lib/backend'
-import Home from './pages/Home'
+import { BackendProvider, useSession } from './lib/backend'
+import Building from './pages/Building'
 import NotFound from './pages/NotFound'
-import Pending from './pages/Pending'
+import SignIn from './pages/SignIn'
+
+function Home() {
+  const { signedIn } = useSession()
+  return <Navigate to={signedIn ? '/runs' : '/signin'} replace />
+}
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BackendProvider>
       <BrowserRouter>
         <Routes>
-          <Route element={<AppShell />}>
-            <Route index element={<Home />} />
-            <Route path="new" element={<Pending title="New analysis" />} />
-            <Route path="runs/:runId" element={<Pending title="Run" />} />
-            <Route path="audit" element={<Pending title="Audit log" />} />
+          <Route index element={<Home />} />
+          <Route path="signin" element={<SignIn />} />
+          <Route element={<Shell />}>
+            <Route path="runs" element={<Building title="Runs" />} />
+            <Route path="new" element={<Building title="New analysis" />} />
+            <Route path="runs/:runId/*" element={<Building title="Run" />} />
+            <Route path="audit" element={<Building title="Audit log" />} />
             <Route path="*" element={<NotFound />} />
           </Route>
         </Routes>
