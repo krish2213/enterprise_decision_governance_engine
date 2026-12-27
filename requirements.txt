@@ -6,7 +6,7 @@
 # Web API
 Flask==3.1.3
 flask-cors==6.0.2
-Werkzeug==3.1.6
+Werkzeug==3.1.9
 python-dotenv==1.2.4  # crewai 1.15 needs >=1.2.2
 
 # Agents and tool server
@@ -23,7 +23,7 @@ pydantic==2.14.4
 # Retrieval and scoring (embeddings come from the Gemini API: decision 0007;
 # chromadb is still installed as a CrewAI dependency but EDGE does not import it)
 langchain-community==0.4.1
-langchain-text-splitters==1.1.1
+langchain-text-splitters==1.1.2
 pypdf==7.4.2  # BSD-3-Clause; PDF parsing for uploads and PyPDFLoader
 
 # Storage (pre-approved; MIT; recorded 2026-12-10)
