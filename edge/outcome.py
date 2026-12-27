@@ -9,7 +9,7 @@ do not decide the outcome are listed as gaps. No weights, thresholds or similari
 | 1 | A deal-breaker is proven and not contradicted, including a mandatory supplier requirement the seller does not meet (whole deal, no stated plan) | Do Not Pursue |
 | 2 | No proven client need, or no proven principal service | Insufficient Evidence |
 | 3 | Every need is labelled None | Do Not Pursue |
-| 4 | No Direct match on a stated priority, or a deal-breaker check or mandatory supplier requirement unresolved | Qualify Further |
+| 4 | No Direct match on a stated priority, or a deal-breaker check or mandatory supplier requirement unresolved (a generic conduct clause never blocks unless the seller is known not to meet it) | Qualify Further |
 | 5 | No dated timing signal within the timing window | Monitor |
 | 6 | Everything else | Pursue |
 """
@@ -19,9 +19,11 @@ from __future__ import annotations
 import copy
 import re
 
-RUBRIC_VERSION = "4"  # 1 = the weighted score; 2 = decision 0012; 3 = Pursue needs the
+RUBRIC_VERSION = "5"  # 1 = the weighted score; 2 = decision 0012; 3 = Pursue needs the
 # cross-check to confirm a Direct match and a timing signal (owner, 2026-12-25); 4 = supplier
-# requirements are checked apart from needs and can gate (owner, 2026-12-26)
+# requirements are checked apart from needs and can gate (owner, 2026-12-26); 5 = only a
+# requirement that names something specific can block: a generic conduct clause is shown as
+# "Confirm in the contract" (owner, 2026-12-27, decision 0016)
 
 PURSUE = "Pursue"
 QUALIFY = "Qualify Further"
@@ -152,7 +154,10 @@ def _distress(facts, present, failed):
 def _requirement_states(m: dict, disputed: set[str], assume: dict[str, str]) -> list[dict]:
     """Each supplier requirement with its status (met, not_met, unknown or disputed) and
     what it does to the outcome: deal_breaker (mandatory, whole deal, proven not met, no
-    stated plan), open (any other unresolved mandatory one) or none (met, or preferred)."""
+    stated plan), open (any other unresolved mandatory one) or none (met, or preferred).
+    A generic conduct clause (`clause.kind` generic, edge.needs.clause_kind) that the
+    seller is not known to fail never gates: it is marked `contract` ("Confirm in the
+    contract"). A requirement without a stored clause kind gates as before."""
     out = []
     for r in m.get("requirements") or []:
         rid, status, plan = r.get("id"), r.get("status") or "unknown", bool(r.get("plan"))
@@ -160,15 +165,18 @@ def _requirement_states(m: dict, disputed: set[str], assume: dict[str, str]) -> 
             status, plan = assume[rid], False
         elif rid in disputed:
             status = "disputed"
-        if r.get("level") != "mandatory" or status == "met":
+        generic = (r.get("clause") or {}).get("kind") == "generic"
+        contract = r.get("level") == "mandatory" and generic and status not in ("met", "not_met")
+        if r.get("level") != "mandatory" or status == "met" or contract:
             gating = "none"
         elif status == "not_met" and r.get("scope") == "all" and not plan:
             gating = "deal_breaker"
         else:
             gating = "open"
         keep = ("id", "statement", "standard", "level", "scope", "basis", "credential_id",
-                "scope_confirmed")  # fmt: skip
-        out.append({k: r.get(k) for k in keep} | {"status": status, "plan": plan, "gating": gating})
+                "scope_confirmed", "clause")  # fmt: skip
+        out.append({k: r.get(k) for k in keep} | {"status": status, "plan": plan,
+                                                  "gating": gating, "contract": contract})  # fmt: skip
     return out
 
 
@@ -356,6 +364,17 @@ def _requirement_gaps(requirements: list[dict]) -> list[dict]:
     preferred ones are shown only."""
     gaps = []
     for r in requirements:
+        if r.get("contract"):
+            gaps.append(
+                {
+                    "kind": "requirement",
+                    "id": r["id"],
+                    "contract": True,
+                    "text": f"{r['id']} (Confirm in the contract: a general conduct clause, "
+                    f"{r['status']}; does not gate): {r['statement']}",
+                }
+            )
+            continue
         if r["status"] == "met" and r.get("scope_confirmed") is False:
             gaps.append(
                 {

@@ -607,6 +607,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 or [],
                 repo.list_sources(run_id),
                 requirement_checks=scored.get("requirement_checks") or [],
+                org=org_name,
             )
             repo.save_artifact(run_id, "need_matrix", matrix)
             _state["need_matrix"] = matrix

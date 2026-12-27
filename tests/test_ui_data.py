@@ -300,14 +300,20 @@ def test_public_sources_carry_their_links_and_titles_where_known(client, repo): 
     ]})  # fmt: skip
     sources = client.get(f"/api/runs/{run_id}", headers=H).get_json()["sources"]
     by = {s["source_id"]: s for s in sources}
+    # publisher is null: this result came without one (as links stored before 2026-12-27)
     assert by["news:1"]["links"] == [
-        {"url": "https://wire.example/a", "title": "Acme opens 40 stores"}
-    ]
+        {"url": "https://wire.example/a", "title": "Acme opens 40 stores", "publisher": None,
+         "direct_url": "https://wire.example/a"}
+    ]  # fmt: skip
     assert by["web_company_overview:2"]["links"] == [
-        {"url": "https://acme.example/about", "title": "About Acme"}
-    ]
+        {"url": "https://acme.example/about", "title": "About Acme", "publisher": None,
+         "direct_url": "https://acme.example/about"}
+    ]  # fmt: skip
     assert by["news:4"]["links"] == []  # no link saved: none is guessed
-    assert by["research_page:5"]["links"] == [{"url": "https://acme.example/plans", "title": None}]
+    assert by["research_page:5"]["links"] == [
+        {"url": "https://acme.example/plans", "title": None, "publisher": None,
+         "direct_url": "https://acme.example/plans"}
+    ]  # fmt: skip
     assert "client_doc:3" not in by  # never client documents
     assert "Private plans" not in str(sources)
 
