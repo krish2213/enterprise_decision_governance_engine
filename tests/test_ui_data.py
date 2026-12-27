@@ -54,7 +54,7 @@ def test_progress_lists_the_fixed_stages_with_status_and_times(client, repo, clo
     by = {s["key"]: s for s in p["stages"]}
     assert by["company_context"] | {} == {
         "key": "company_context", "label": "Company context", "status": "done",
-        "started_at": at(1), "duration_seconds": 20.0,
+        "started_at": at(1), "ended_at": at(21), "duration_seconds": 20.0,
     }  # fmt: skip
     assert by["client_collection"]["duration_seconds"] == 30.0
     synth = by["client_synthesis"]

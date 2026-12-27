@@ -31,6 +31,7 @@ from edge.crm import crm_status  # noqa: E402
 from edge.errors import public_message, safe_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
 from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
+from edge.run_view import with_sources  # noqa: E402
 
 RESULT_STATUSES = ("awaiting_approval", "approved", "completed", "rejected")
 from error_handler import log_error  # noqa: E402
@@ -135,8 +136,12 @@ def _retention_days() -> float:
 @app.route("/api/upload/principal", methods=["POST"])
 @require_access
 def upload_principal():
+    """Adds one file to the seller documents (older endpoint). To replace them all at once,
+    use PUT /api/principal/documents."""
     if not edge_files.uploads_enabled():
         return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
+    if _repo().active_run():
+        return jsonify({"success": False, "error": SELLER_DOCS_BUSY}), 409
     if "file" not in request.files:
         return jsonify({"success": False, "error": "No file provided"}), 400
     file = request.files["file"]
@@ -168,6 +173,76 @@ def upload_principal():
     except Exception as e:
         log_error("upload_principal", "api", e, {"filename": filename})
         return jsonify({"success": False, "error": f"Indexing failed: {public_message(e)}"}), 500
+
+
+SELLER_DOCS_BUSY = "A run is in progress; seller documents can change once it has finished."
+
+
+@app.route("/api/principal/documents", methods=["GET"])
+@require_access
+def list_principal_documents():
+    """The seller documents every new run reads: file name, chunk count, when added."""
+    from rag.doc_loader import PRINCIPAL_SCOPE
+
+    return jsonify({"documents": _repo().chunk_files(PRINCIPAL_SCOPE)})
+
+
+@app.route("/api/principal/documents", methods=["PUT"])
+@require_access
+def replace_principal_documents():
+    """Replace every seller document with the files sent (multipart, field "files"). All
+    files are checked and read first; then the old set is swapped for the new one in one
+    transaction, so old and new are never mixed. Refused while a run is active. Past runs
+    keep their evidence: each run stores its own copy of the seller text it read."""
+    import tempfile
+
+    from rag.doc_loader import PRINCIPAL_SCOPE, build_chunks
+
+    if not edge_files.uploads_enabled():
+        return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
+    files = request.files.getlist("files")
+    if not files:
+        return jsonify({"success": False, "error": 'Send at least one file as "files".'}), 400
+    repo = _repo()
+    if repo.active_run():
+        return jsonify({"success": False, "error": SELLER_DOCS_BUSY}), 409
+    read, names = [], set()
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in files:
+            try:
+                name = edge_files.sanitize_filename(f.filename)
+                if name in names:
+                    raise ValueError(f'"{name}" is sent twice.')
+                data = f.read()
+                stats = edge_files.validate_upload(data, name)
+            except ValueError as e:
+                return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
+            names.add(name)
+            with open(os.path.join(tmp, name), "wb") as out:
+                out.write(data)
+            read.append({"filename": name, "read": stats})
+        try:
+            chunks = build_chunks(tmp)
+        except Exception as e:
+            log_error("replace_principal_documents", "api", e, {"files": sorted(names)})
+            return jsonify(
+                {"success": False, "error": f"Indexing failed: {public_message(e)}"}
+            ), 500
+    if not chunks:
+        return jsonify({"success": False, "error": "No readable text in the files."}), 400
+    with _start_lock:  # no run can start while the set is swapped
+        if repo.active_run():
+            return jsonify({"success": False, "error": SELLER_DOCS_BUSY}), 409
+        removed = repo.replace_chunks(PRINCIPAL_SCOPE, chunks)
+    logger.info("seller documents replaced: %d files, %d chunks", len(read), len(chunks))
+    return jsonify(
+        {
+            "success": True,
+            "files": read,
+            "documents": repo.chunk_files(PRINCIPAL_SCOPE),
+            "replaced_chunks": removed,
+        }
+    )
 
 
 @app.route("/api/upload/client", methods=["POST"])
@@ -257,6 +332,11 @@ def run_pipeline():
     org_name = str(data.get("org_name", "")).strip()
     principal_company_name = str(data.get("principal_company_name", "")).strip()
     upload_ids = data.get("upload_ids") or None
+    actor = data.get("actor") or ""
+    if not isinstance(actor, str) or len(actor.strip()) > 100:
+        return jsonify(
+            {"success": False, "error": "actor must be text of at most 100 characters."}
+        ), 400
     if not org_name:
         return jsonify({"success": False, "error": "org_name is required."}), 400
     if len(org_name) > 200 or len(principal_company_name) > 200:
@@ -297,6 +377,7 @@ def run_pipeline():
             return jsonify({"success": False, "error": refusal}), status
         run_id = repo.create_run(org_name, principal_company_name)
     uploads = repo.claim_uploads(run_id, upload_ids)
+    _audit_run_started(repo, run_id, actor.strip(), org_name, principal_company_name, uploads)
     _start_thread(run_id, org_name, principal_company_name, uploads)
     return jsonify(
         {
@@ -305,6 +386,23 @@ def run_pipeline():
             "run_id": run_id,
             "client_documents": len(uploads),
         }
+    )
+
+
+def _audit_run_started(repo, run_id, actor, org_name, principal_name, uploads) -> None:
+    """Who started the run and with which documents: names only, never their text."""
+    from rag.doc_loader import PRINCIPAL_SCOPE
+
+    repo.add_audit(
+        run_id,
+        "run_started",
+        actor,
+        {
+            "org_name": org_name,
+            "principal_name": principal_name,
+            "client_documents": [u.get("original_name") for u in uploads],
+            "seller_documents": [d["filename"] for d in repo.chunk_files(PRINCIPAL_SCOPE)],
+        },
     )
 
 
@@ -370,7 +468,7 @@ def _status_payload(run: dict) -> dict:
         "awaiting_approval": run["status"] == "awaiting_approval",
         "awaiting_crm_login": run["status"] == "approved",
         "decision": repo.get_decision(run_id),
-        "audit": repo.list_audit(run_id),
+        "audit": with_sources(repo.list_audit(run_id)),
         "pipeline_output": pipeline if is_complete else None,
         "partial_output": partial if is_failed else None,
         "errors": _safe_error_rows([e for e in errors if not e["resolved"]][-10:]),
@@ -426,12 +524,13 @@ def list_runs():
     """Past runs, newest first: all with the code; for visitors, public samples only."""
     from edge.needs import evidence_summary
     from edge.public_view import cross_check_counts, evidence_strength, run_summary
+    from edge.run_view import research_row
 
     repo = _repo()
     public = repo.public_run_ids()
     runs = repo.list_runs(limit=50, run_ids=None if _owner() else public)
     ids = [r["run_id"] for r in runs]
-    arts = repo.artifacts_for(ids, ("pipeline", "need_matrix", "cross_check"))
+    arts = repo.artifacts_for(ids, ("pipeline", "need_matrix", "cross_check", "research"))
     states = repo.states_for(ids)
     rows = []
     for run in runs:
@@ -446,7 +545,7 @@ def list_runs():
             "claims_total": claims["total"] if claims else None,
             "cross_check": cross_check_counts(cc),
             "evidence_strength": evidence_strength(cc, matrix),
-        }
+        } | research_row(a.get("research"))
         rows.append(row)
     return jsonify({"runs": rows, "read_only": not _owner()})
 
@@ -505,15 +604,55 @@ def _run_extras(repo, run_id: str, payload: dict) -> dict:
     from edge.crm import crm_lead
     from edge.outreach import client_rejected_requirements, open_items
     from edge.public_view import evidence_strength, source_links
+    from edge.run_view import reasons
 
     outcome, matrix, cc = payload["outcome"], payload["need_matrix"], payload["cross_check"]
     items = open_items(outcome, matrix, client_rejected_requirements(matrix, cc)) if outcome else []
+    zoho = repo.get_artifact(run_id, "zoho")
+    run = repo.get_run(run_id)
     return {
         "open_items": items,
         "sources": source_links(repo, run_id, matrix),
         "evidence_strength": evidence_strength(cc, matrix),
-        "crm_lead": crm_lead(repo.get_artifact(run_id, "zoho")),
+        "crm_lead": crm_lead(zoho),
+        "reasons": reasons(cc, matrix, outcome),
+        "final": _final(repo, run),
+        "agent_results": _agent_results(repo, run, repo.get_state(run_id)),
     }
+
+
+def _final(repo, run: dict) -> dict:
+    """The final decision, any changed outcome and the Zoho result, together."""
+    from edge.run_view import final_result
+
+    run_id = run["run_id"]
+    return final_result(
+        run,
+        repo.get_decision(run_id),
+        repo.get_artifact(run_id, "outcome"),
+        repo.get_artifact(run_id, "override"),
+        repo.get_artifact(run_id, "pipeline"),
+        repo.get_artifact(run_id, "zoho"),
+    )
+
+
+AGENT_ARTIFACTS = ("need_matrix", "outcome", "cross_check", "research", "review", "report",
+                   "outreach")  # fmt: skip
+
+
+def _agent_results(repo, run: dict, state: dict, artifacts: dict | None = None) -> list[dict]:
+    """Each agent's times and a one-line result, built by code from stored data."""
+    from edge.progress import agent_times, stages
+    from edge.run_view import agent_results
+
+    run_id = run["run_id"]
+    active = run["status"] in ACTIVE_STATUSES
+    if artifacts is None:
+        artifacts = repo.artifacts_for([run_id], AGENT_ARTIFACTS).get(run_id, {})
+    now = _now()
+    times = agent_times(stages(state.get("timeline") or [], active, now),
+                        repo.list_steps(run_id), now)  # fmt: skip
+    return agent_results(times, artifacts, repo.source_counts(run_id))
 
 
 @app.route("/api/runs/<run_id>/progress", methods=["GET"])
@@ -527,8 +666,9 @@ def get_run_progress(run_id):
     run = repo.get_run(run_id)
     if not _visible(run):
         return _run_not_found()
-    kinds = ("need_matrix", "outcome", "cross_check", "research")
-    artifacts = repo.artifacts_for([run_id], kinds).get(run_id, {})
+    from edge.run_view import agent_results
+
+    artifacts = repo.artifacts_for([run_id], AGENT_ARTIFACTS).get(run_id, {})
     body = progress(
         run,
         repo.get_state(run_id),
@@ -537,6 +677,7 @@ def get_run_progress(run_id):
         run["status"] in ACTIVE_STATUSES,
         _now(),
     )
+    body["agent_times"] = agent_results(body["agent_times"], artifacts, repo.source_counts(run_id))
     return jsonify(body | {"read_only": not _owner()})
 
 
@@ -564,7 +705,7 @@ def get_audit():
         limit = 100
     repo = _repo()
     owner = _owner()
-    events = repo.list_audit_all(limit, None if owner else repo.public_run_ids())
+    events = with_sources(repo.list_audit_all(limit, None if owner else repo.public_run_ids()))
     return jsonify({"events": events if owner else redact_audit(events), "read_only": not owner})
 
 
@@ -622,7 +763,7 @@ def _decide(run_id: str, decision: str):
         except CrmConfigError as e:
             logger.error("Zoho login unavailable: %s", e)
             result["crm"]["error"] = "Zoho CRM is not configured on this server."
-    return jsonify({"success": True, **result})
+    return jsonify({"success": True, **result, "final": _final(_repo(), _repo().get_run(run_id))})
 
 
 # ── Zoho CRM login (India), one token per push ──────────────────────────────
@@ -636,6 +777,74 @@ def _crm_login_link(run_id: str) -> str:
     """A Zoho login URL carrying a new single-use state (10 minutes)."""
     oauth = _zoho_oauth()  # raises CrmConfigError before a state is created
     return oauth.authorize_url(_repo().create_oauth_state(run_id))
+
+
+# Where Zoho's sign-in returns the browser, with ?crm=<result>. One place, so the UI can
+# move it (for example to "/runs/{run_id}/decision") without touching the callback.
+CRM_RETURN_PATH = "/runs/{run_id}"
+
+# A push and "finish without sending" never run at the same time (one process serves the
+# API, so a lock is enough; each also re-checks that the run is still waiting).
+_crm_lock = threading.Lock()
+CRM_BUSY = "Sending to Zoho is in progress for a run; try again in a moment."
+
+
+@app.route("/api/runs/<run_id>/crm/skip", methods=["POST"])
+@require_access
+def crm_skip(run_id):
+    """Finish an approved run without sending it to Zoho. Body {"actor", "reason"?}.
+    Works whatever the Zoho setting; when Zoho sending is off, approval already finished
+    the run without sending, and that is returned as it is."""
+    from edge.graph import DecisionConflict, DecisionRefused, RunNotFound
+
+    data = request.get_json(silent=True) or {}
+    actor, reason = data.get("actor", ""), data.get("reason", "")
+    if not all(isinstance(v, str) for v in (actor, reason)):
+        return jsonify({"success": False, "error": "actor and reason must be text."}), 400
+    repo = _repo()
+    run = repo.get_run(run_id)
+    if not run:
+        return _run_not_found()
+    crm = (repo.get_artifact(run_id, "pipeline") or {}).get("crm") or {}
+    if run["status"] == "completed" and crm.get("status") == "off":
+        return jsonify({"success": True, "run_id": run_id, "status": "completed",
+                        "already_finished": True, "final": _final(repo, run)})  # fmt: skip
+    if not _crm_lock.acquire(blocking=False):
+        return jsonify({"success": False, "error": CRM_BUSY}), 409
+    try:
+        result = _workflow().finish_without_sending(run_id, actor, reason)
+    except RunNotFound:
+        return _run_not_found()
+    except DecisionConflict as e:
+        return jsonify({"success": False, "error": str(e)}), 409
+    except DecisionRefused as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    finally:
+        _crm_lock.release()
+    return jsonify({"success": True, **result, "final": _final(repo, repo.get_run(run_id))})
+
+
+@app.route("/api/runs/<run_id>/crm/preview", methods=["GET"])
+@require_access
+def crm_preview(run_id):
+    """The exact Lead fields Zoho would receive if sent now, from the same code as the
+    push. Nothing is sent. Reflects an override once one is recorded."""
+    from edge.crm import crm_mode, lead_preview
+    from edge.graph import build_lead
+
+    repo = _repo()
+    run = repo.get_run(run_id)
+    if not run:
+        return _run_not_found()
+    if run["status"] not in RESULT_STATUSES or not repo.get_artifact(run_id, "pipeline"):
+        return jsonify({"success": False, "error": "The analysis has not finished."}), 409
+    return jsonify(
+        {
+            "run_id": run_id,
+            "crm_mode": crm_mode(),
+            "lead": lead_preview(build_lead(repo, run_id, run["org_name"])),
+        }
+    )
 
 
 @app.route("/api/runs/<run_id>/crm/connect", methods=["POST"])
@@ -669,12 +878,17 @@ def zoho_callback():
     from edge.graph import build_lead
 
     repo = _repo()
-    run_id = repo.consume_oauth_state(request.args.get("state", ""))
+    state = request.args.get("state", "")
+    run_id = repo.consume_oauth_state(state)
     if not run_id:
+        # An expired sign-in goes back to its own run; an unknown or reused one goes home.
+        info = repo.oauth_state_info(state)
+        if info and info["expired"] and not info["used"]:
+            return redirect(CRM_RETURN_PATH.format(run_id=info["run_id"]) + "?crm=expired")
         return redirect("/?crm=invalid_state")
 
     def back(outcome: str):
-        return redirect(f"/runs/{run_id}?crm={outcome}")
+        return redirect(CRM_RETURN_PATH.format(run_id=run_id) + f"?crm={outcome}")
 
     def login_failed(reason: str):
         repo.add_audit(run_id, "crm_login_failed", "", {"reason": reason})
@@ -700,9 +914,12 @@ def zoho_callback():
     if not code or len(code) > 1000:
         login_failed("missing_code")
         return back("failed")
-    run = repo.get_run(run_id)
-    result = push_with_code(oauth, code, build_lead(repo, run_id, run["org_name"]))
-    wf.complete_crm(run_id, result)
+    with _crm_lock:  # waits for a "finish without sending" in progress, then re-checks
+        if not wf.waiting_for_crm(run_id):
+            return back("not_waiting")
+        run = repo.get_run(run_id)
+        result = push_with_code(oauth, code, build_lead(repo, run_id, run["org_name"]))
+        wf.complete_crm(run_id, result)
     return back("pushed" if result.get("status") == "success" else "failed")
 
 

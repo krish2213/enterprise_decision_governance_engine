@@ -21,6 +21,7 @@ from config import (
 )
 from edge.crosscheck import CHECKED, CROSS_CHECK_SECONDS, NOT_CHECKED, cross_check
 from edge.db import database_url
+from edge.errors import safe_message
 from edge.groq import GroqAsk, VerdictCache
 from edge.llm_budget import (
     BudgetExceeded,
@@ -52,6 +53,7 @@ from edge.outreach import (
     outreach_evidence,
     outreach_problems,
 )
+from edge.progress import research_step_text
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
 from edge.research import Tools, added_items, research_step, unconfirmed_needs
@@ -241,6 +243,28 @@ _now_utc = now_utc
 REVIEW_OK_STATUSES = ("completed", "disabled", "skipped")
 # Outreach is drafted only where talking to the client is the next step.
 OUTREACH_OUTCOMES = (PURSUE, QUALIFY)
+
+
+def _audit_after_research(repo, run_id: str, research: dict, cc: dict, outcome: dict) -> None:
+    """Audit events once research is over: what it did, the claims the cross-check
+    confirmed and rejected, and the final outcome with its rule. Counts, statuses and
+    code-written text only; never document or page text."""
+    from edge.public_view import cross_check_counts
+
+    usage = research.get("usage") or {}
+    repo.add_audit(run_id, "research_summary", "", {
+        "status": research.get("status"),
+        "reason": safe_message(research.get("reason") or "") or None,
+        "searches": usage.get("searches"),
+        "page_reads": usage.get("page_reads"),
+        "findings_added": len(research.get("added") or []),
+        "outcome_before": research.get("outcome_before"),
+        "outcome_after": research.get("outcome_after"),
+    })  # fmt: skip
+    repo.add_audit(run_id, "cross_check_summary", "",
+                   {"check_status": cc.get("check_status")} | (cross_check_counts(cc) or {}))  # fmt: skip
+    repo.add_audit(run_id, "final_outcome", "",
+                   {"outcome": outcome.get("outcome"), "rule": outcome.get("rule")})  # fmt: skip
 
 
 def _build_pipeline_output(
@@ -550,13 +574,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         )
 
     def _on_research_step(step: dict) -> None:
-        what = step.get("query") or step.get("url") or step.get("reason") or ""
-        detail = f"Step {step.get('n')}: {step.get('action')} [{step.get('item')}] {what}"
-        if step.get("rejected"):
-            detail += f" (rejected: {step['rejected']})"
-        elif step.get("summary"):
-            detail += f" ({step['summary']})"
-        _emit("researcher", step.get("action") or "step", detail[:400], "tool")
+        # Code-built: action, item, query or public URL, a refusal or the check's one-word
+        # answer. Never page text or the check's reason (safe live events, 2026-12-27).
+        _emit("researcher", step.get("action") or "step", research_step_text(step)[1][:400],
+              "research")  # fmt: skip
 
     def _store_outcome(result: dict) -> None:
         repo.save_artifact(run_id, "outcome", result)
@@ -1173,6 +1194,11 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             _store_outcome(
                 _decide(matrix, set(result_cc["disputed"]), set(result_cc.get("confirmed") or []))
             )
+            # The outcome before research, as code decided it (audit, owner 2026-12-27).
+            repo.add_audit(run_id, "first_outcome", "", {
+                "outcome": _state["outcome"]["outcome"], "rule": _state["outcome"]["rule"],
+                "check_status": result_cc["check_status"],
+            })  # fmt: skip
             _emit(
                 "cross_check",
                 "cross_check",
@@ -1329,6 +1355,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "rule": _state["outcome"]["rule"],
             }
             repo.save_artifact(run_id, "research", result_research)
+            _audit_after_research(repo, run_id, result_research, result_cc, _state["outcome"])
             _emit(
                 "researcher",
                 "research",

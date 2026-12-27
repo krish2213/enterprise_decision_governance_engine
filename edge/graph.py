@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 AWAITING = "awaiting_approval"
 APPROVED = "approved"  # approved; waiting for the Zoho login or a retry
+NOT_SENT = "skipped"  # CRM status: finished without sending (owner, 2026-12-27)
 DECISIONS = ("approve", "reject")
 MAX_ACTOR_LEN = 100
 MAX_REASON_LEN = 2000
@@ -195,10 +196,12 @@ class Workflow:
             "approval",
             lambda s: "crm" if s["decision"]["decision"] == "approve" else "rejected",
         )
+        # Back to the sign-in wait while the run is still approved (a failed push can be
+        # retried); a sent lead, "finished without sending" or no CRM ends it.
         g.add_conditional_edges(
             "crm",
             lambda s: (
-                "crm" if self.crm_login and (s.get("crm") or {}).get("status") != "success" else END
+                "crm" if (self.repo.get_run(s["run_id"]) or {}).get("status") == APPROVED else END
             ),
         )
         g.add_edge("rejected", END)
@@ -246,10 +249,21 @@ class Workflow:
         self.repo.update_run(run_id, status=APPROVED, current_stage="awaiting_crm_login")
         return interrupt({"run_id": run_id, "awaiting": "crm_login"})
 
+    def _was_waiting(self, run_id: str) -> bool:
+        """This run already paused for a Zoho sign-in (so a resume carries a result), even
+        if Zoho sending has been switched off since."""
+        crm = (self.repo.get_artifact(run_id, "pipeline") or {}).get("crm") or {}
+        run = self.repo.get_run(run_id) or {}
+        return run.get("status") == APPROVED and crm.get("status") in (
+            "awaiting_crm_login",
+            "failed",
+        )
+
     def _node_crm(self, state: RunState) -> dict:
         run_id = state["run_id"]
         typed_actor = state["decision"].get("actor", "")
-        if self.crm_login:
+        waited = self.crm_login or self._was_waiting(run_id)
+        if waited:
             result = self._wait_for_login(state)
         elif self._push_crm is not None:
             try:
@@ -262,6 +276,18 @@ class Workflow:
         result = _without_tokens(
             dict(result or {"status": "failed", "error": "No result from the CRM."})
         )
+
+        if result.get("status") == NOT_SENT:
+            # "Finished without sending", chosen by a person (owner, 2026-12-27).
+            actor = result.get("actor") or typed_actor
+            self._set_crm_status(
+                run_id,
+                {"status": NOT_SENT, "error": None,
+                 "ui_message": "Approved. Finished without sending to Zoho CRM."},
+            )  # fmt: skip
+            self.repo.add_audit(run_id, "crm_not_sent", actor, {"reason": result.get("reason")})
+            self.repo.update_run(run_id, status="completed", current_stage="complete")
+            return {"status": "completed", "crm": {"status": NOT_SENT}}
 
         if result.get("status") == "off":
             self._set_crm_status(
@@ -306,7 +332,7 @@ class Workflow:
                 "token_revoked": result.get("token_revoked"),
             },
         )
-        if self.crm_login and not ok:
+        if waited and not ok:
             return {"crm": result}  # back to the login wait: the push can be retried
         self.repo.update_run(run_id, status="completed", current_stage="complete")
         return {"status": "completed", "crm": result}
@@ -337,6 +363,15 @@ class Workflow:
     def waiting_for_crm(self, run_id: str) -> bool:
         run = self.repo.get_run(run_id) or {}
         return run.get("status") == APPROVED and "crm" in self._next(run_id)
+
+    def finish_without_sending(self, run_id: str, actor: str, reason: str = "") -> dict:
+        """End an approved run that is waiting for its Zoho sign-in, without sending."""
+        actor, reason = (actor or "").strip(), (reason or "").strip()
+        if not actor or len(actor) > MAX_ACTOR_LEN:
+            raise DecisionRefused(f"Say who decides (1 to {MAX_ACTOR_LEN} characters).")
+        if len(reason) > MAX_REASON_LEN:
+            raise DecisionRefused(f"The reason must be at most {MAX_REASON_LEN} characters.")
+        return self.complete_crm(run_id, {"status": NOT_SENT, "actor": actor, "reason": reason})
 
     def complete_crm(self, run_id: str, result: dict) -> dict:
         """Resume a run waiting for its Zoho login with the push result (no token)."""

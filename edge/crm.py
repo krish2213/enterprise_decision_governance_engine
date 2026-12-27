@@ -225,6 +225,40 @@ def _http_default():
     return requests.Session()
 
 
+DUPLICATE_CHECK = ["Company"]  # an existing lead with the same company is updated
+
+
+def lead_record(lead: Lead, custom_fields: bool) -> dict:
+    """The exact Lead record sent to Zoho. The send and the preview both use it."""
+    rec = {
+        "Last_Name": lead.org_name,
+        "Company": lead.org_name,
+        "Lead_Source": "Web Site",
+        "Lead_Status": lead_status(lead.outcome),
+        "Description": lead.description,
+    }
+    if custom_fields:
+        rec[FIELD_VERDICT] = lead.outcome
+        rec[FIELD_CHECK_STATUS] = lead.check_status
+        rec[FIELD_RUN_ID] = lead.run_id
+        if lead.score is not None:  # rubric-v1 runs only
+            rec[FIELD_SCORE] = lead.score
+    return rec
+
+
+def lead_preview(lead: Lead) -> dict:
+    """What a push would send now: the module, how duplicates are handled and the fields,
+    from the same code as the push. Nothing is sent."""
+    custom = custom_fields_enabled()
+    return {
+        "module": "Leads",
+        "operation": "upsert",
+        "duplicate_check_fields": list(DUPLICATE_CHECK),
+        "custom_fields": custom,
+        "fields": lead_record(lead, custom),
+    }
+
+
 class ZohoCrmAdapter:
     """Zoho CRM v2 Leads upsert with one caller-supplied access token."""
 
@@ -235,27 +269,14 @@ class ZohoCrmAdapter:
         self._custom = custom_fields
 
     def _record(self, lead: Lead) -> dict:
-        rec = {
-            "Last_Name": lead.org_name,
-            "Company": lead.org_name,
-            "Lead_Source": "Web Site",
-            "Lead_Status": lead_status(lead.outcome),
-            "Description": lead.description,
-        }
-        if self._custom:
-            rec[FIELD_VERDICT] = lead.outcome
-            rec[FIELD_CHECK_STATUS] = lead.check_status
-            rec[FIELD_RUN_ID] = lead.run_id
-            if lead.score is not None:  # rubric-v1 runs only
-                rec[FIELD_SCORE] = lead.score
-        return rec
+        return lead_record(lead, self._custom)
 
     def push_lead(self, lead: Lead) -> dict:
         # VERIFY: Zoho CRM v2 upsert with duplicate_check_fields.
         resp = self._http.post(
             f"{self.api_base}/Leads/upsert",
             headers={"Authorization": f"Zoho-oauthtoken {self._token}"},
-            json={"data": [self._record(lead)], "duplicate_check_fields": ["Company"]},
+            json={"data": [self._record(lead)], "duplicate_check_fields": DUPLICATE_CHECK},
             timeout=15,
         )
         resp.raise_for_status()

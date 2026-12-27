@@ -81,6 +81,10 @@ class RunRepository(Protocol):
     def save_chunks(self, scope: str, chunks: list[dict]) -> None: ...
     def list_chunks(self, scope: str) -> list[dict]: ...
     def count_chunks(self, scope: str) -> int: ...
+    def replace_chunks(self, scope: str, chunks: list[dict]) -> int: ...
+    def chunk_files(self, scope: str) -> list[dict]: ...
+    def source_counts(self, run_id: str) -> dict[str, int]: ...
+    def oauth_state_info(self, state: str) -> dict | None: ...
     def delete_chunks_before(self, before: datetime, keep_scope: str) -> int: ...
     def record_decision(
         self,
@@ -410,6 +414,49 @@ class SqlRunRepository:
                 for r in rows
             ]
 
+    def replace_chunks(self, scope: str, chunks: list[dict]) -> int:
+        """Swap a scope's chunks for new ones in one transaction: readers see the old set
+        or the new set, never both (seller documents, owner 2026-12-27). Returns how many
+        old chunks were removed."""
+        with self._session() as s, s.begin():
+            old = s.scalars(select(DocChunk).where(DocChunk.scope == scope)).all()
+            for r in old:
+                s.delete(r)
+            s.flush()
+            for c in chunks:
+                s.add(
+                    DocChunk(
+                        scope=scope,
+                        chunk_id=c["chunk_id"],
+                        filename=c["filename"],
+                        chunk_index=int(c["chunk_index"]),
+                        text=c["text"],
+                        embedding_json=json.dumps(c["embedding"]),
+                    )
+                )
+            return len(old)
+
+    def chunk_files(self, scope: str) -> list[dict]:
+        """The files behind a scope's chunks: name, chunk count and when first stored."""
+        with self._session() as s:
+            rows = s.execute(
+                select(DocChunk.filename, func.count(), func.min(DocChunk.created_at))
+                .where(DocChunk.scope == scope)
+                .group_by(DocChunk.filename)
+                .order_by(DocChunk.filename)
+            ).all()
+        return [{"filename": f, "chunks": int(n), "added_at": _iso(at)} for f, n, at in rows]
+
+    def source_counts(self, run_id: str) -> dict[str, int]:
+        """How many sources of each kind a run stored (no text)."""
+        with self._session() as s:
+            rows = s.execute(
+                select(RunSource.kind, func.count())
+                .where(RunSource.run_id == run_id)
+                .group_by(RunSource.kind)
+            ).all()
+        return {k: int(n) for k, n in rows}
+
     def count_chunks(self, scope: str) -> int:
         with self._session() as s:
             return int(
@@ -578,6 +625,26 @@ class SqlRunRepository:
             if (res.rowcount or 0) != 1:
                 return None
             return s.scalars(select(OAuthState.run_id).where(OAuthState.state_hash == h)).first()
+
+    def oauth_state_info(self, state: str) -> dict | None:
+        """Without using it: the run a state belongs to and whether it has expired or was
+        used, or None if it is unknown. Lets an expired sign-in return to its run."""
+        if not state or len(state) > 200:
+            return None
+        with self._session() as s:
+            row = s.scalars(
+                select(OAuthState).where(OAuthState.state_hash == self._state_hash(state))
+            ).first()
+            if row is None:
+                return None
+            expires = row.expires_at
+            if expires.tzinfo is None:  # SQLite returns naive UTC
+                expires = expires.replace(tzinfo=timezone.utc)
+            return {
+                "run_id": row.run_id,
+                "expired": expires <= utcnow(),
+                "used": row.used_at is not None,
+            }
 
     # ── external API cache and usage ────────────────────────────────────────
     def cache_get(self, key: str) -> Any | None:

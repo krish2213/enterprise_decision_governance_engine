@@ -158,6 +158,7 @@ def scoring(repo, run_id: str) -> dict | None:
 
 
 APPROVER = "Approver"  # what visitors see in place of an approver's name or email
+REQUESTER = "Requester"  # in place of the name of whoever started a run
 
 
 def _hide_actors(detail: dict) -> dict:
@@ -180,6 +181,8 @@ def redact_status(payload: dict) -> dict:
         out["decision"] = _hide_actors(dict(out["decision"]))
     if out.get("override"):
         out["override"] = _hide_actors(dict(out["override"]))
+    if out.get("final") and out["final"].get("decision"):
+        out["final"] = {**out["final"], "decision": _hide_actors(dict(out["final"]["decision"]))}
     out["errors"] = [
         {k: v for k, v in e.items() if k != "context"} for e in out.get("errors") or []
     ]
@@ -230,6 +233,15 @@ def redact_audit(entries: list[dict]) -> list[dict]:
     for entry in entries or []:
         entry = dict(entry)
         detail = dict(entry.get("detail") or {})
+        if entry.get("event") == "run_started":
+            # The person's name and the document names stay private: counts only.
+            for k in ("client_documents", "seller_documents"):
+                if isinstance(detail.get(k), list):
+                    detail[k] = len(detail[k])
+            if entry.get("actor"):
+                entry["actor"] = REQUESTER
+            out.append({**entry, "detail": detail})
+            continue
         if detail.get("zoho_user"):
             entry["actor"] = VERIFIED_APPROVER
         elif entry.get("actor"):
