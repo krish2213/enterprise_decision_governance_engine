@@ -103,7 +103,10 @@ def test_finish_without_sending_ends_an_approved_run(crm_setup, repo):  # noqa: 
     last = repo.list_audit(run_id)[-1]
     assert last["event"] == "crm_not_sent" and last["actor"] == "Priya"
     # The old sign-in link can no longer send it, and nothing reached Zoho.
-    assert _callback(web, _state(url)).headers["Location"] == f"/runs/{run_id}?crm=not_waiting"
+    assert (
+        _callback(web, _state(url)).headers["Location"]
+        == f"/runs/{run_id}/decision?crm=not_waiting"
+    )
     assert not http.urls("/Leads/upsert")
     assert web.post(f"/api/runs/{run_id}/crm/connect").status_code == 409
     assert web.post(f"/api/runs/{run_id}/crm/skip", json={"actor": "P"}).status_code == 409
@@ -170,11 +173,12 @@ def test_an_expired_sign_in_returns_to_its_run(crm_setup, repo, monkeypatch):  #
     _approve(web, run_id)
     expired = repo.create_oauth_state(run_id, ttl_seconds=-1)
     r = _callback(web, expired)
-    assert r.headers["Location"] == f"/runs/{run_id}?crm=expired" and not http.calls
-    # One constant decides the path, for the UI branch to switch later.
-    monkeypatch.setattr(api, "CRM_RETURN_PATH", "/runs/{run_id}/decision")
+    assert r.headers["Location"] == f"/runs/{run_id}/decision?crm=expired" and not http.calls
+    # One constant decides the path: the run's Decide screen (owner, 2026-12-27).
+    assert api.CRM_RETURN_PATH == "/runs/{run_id}/decision"
+    monkeypatch.setattr(api, "CRM_RETURN_PATH", "/elsewhere/{run_id}")
     assert _callback(web, repo.create_oauth_state(run_id, -1)).headers["Location"] == (
-        f"/runs/{run_id}/decision?crm=expired"
+        f"/elsewhere/{run_id}?crm=expired"
     )
     assert _callback(web, "never-issued").headers["Location"] == "/?crm=invalid_state"
 
@@ -649,3 +653,93 @@ def test_the_research_completed_event_has_its_stored_time_or_null():
     old = {"status": "completed", "reason": "done", "steps": []}  # stored before the fix
     [done] = [e for e in events(TIMELINE, [], old) if e["text"].startswith("Research")]
     assert done["at"] is None
+
+
+# ── the runs list: the outcome's reason and its open items (owner, 2026-12-27) ──
+
+
+def test_runs_rows_carry_the_stored_reason_and_the_open_item_count(client, repo):  # noqa: F811
+    from edge.outreach import client_rejected_requirements, open_items
+
+    new = repo.create_run("Jollibee")
+    repo.save_artifact(new, "outcome", E749_OUTCOME)
+    repo.save_artifact(new, "need_matrix", E749_MATRIX)
+    repo.save_artifact(new, "cross_check", E749_CC)
+    old = repo.create_run("Acme")  # no stored outcome: made before 0012, or failed early
+    rows = {r["run_id"]: r for r in client.get("/api/runs", headers=H).get_json()["runs"]}
+    expected = open_items(
+        E749_OUTCOME, E749_MATRIX, client_rejected_requirements(E749_MATRIX, E749_CC)
+    )
+    assert rows[new]["outcome_reason"] == E749_OUTCOME["reason"]
+    assert rows[new]["open_items"] == len(expected) > 0
+    assert (rows[old]["outcome_reason"], rows[old]["open_items"]) == (None, None)
+
+
+# ── structured Researcher events (owner, 2026-12-27) ──
+
+
+def test_researcher_events_carry_structured_fields_and_keep_their_text():
+    from edge.progress import events
+
+    live = [e for e in events(TIMELINE, STEPS, None) if e["agent"] == "researcher"]
+    assert all(e["text"] for e in live)
+    refused = [e for e in live if e["kind"] == "stopped"][0]
+    assert refused["refused"] is True and refused["reason"] == "read a search result first"
+    assert refused["action"] == "read_page"
+    research = {"status": "completed", "reason": "done", "steps": [
+        {"n": 1, "action": "search", "item": "N1", "query": "q", "started_at": at(60),
+         "reason": "MODEL TEXT", "check": {"answer": "confirmed", "reason": "PAGE TEXT"}},
+        {"n": 2, "action": "read_page", "item": "N1", "url": "https://a.example/p",
+         "started_at": at(61), "rejected": "read a search result first"},
+    ]}  # fmt: skip
+    out = [e for e in events(TIMELINE, STEPS, research) if e["kind"] in ("step", "stopped")]
+    out = [e for e in out if e["agent"] == "researcher"]
+    assert "PAGE TEXT" not in str(out) and "MODEL TEXT" not in str(out)
+    assert out[0] | {"text": None, "at": None} == {
+        "at": None, "agent": "researcher", "kind": "step", "text": None, "action": "search",
+        "item": "N1", "direction": None, "query": "q", "url": None, "refused": False, "reason": None,
+        "answer": "confirmed",
+    }  # fmt: skip
+    assert (out[1]["url"], out[1]["refused"], out[1]["reason"]) == (
+        "https://a.example/p", True, "read a search result first",
+    )  # fmt: skip
+
+
+def test_an_old_researcher_line_without_the_step_shape_stays_a_plain_line():
+    from edge.progress import events
+
+    old = [{"agent": "researcher", "tool": "search", "kind": "research",
+            "detail": "searched for something", "timestamp": at(60)}]  # fmt: skip
+    [e] = [e for e in events([], old, None) if e["agent"] == "researcher"]
+    assert e == {"at": at(60), "agent": "researcher", "kind": "step",
+                 "text": "searched for something"}  # fmt: skip
+
+
+# ── first-call questions with their stored outcome change (owner, 2026-12-27) ──
+
+
+def test_outreach_questions_carry_their_item_and_only_the_stored_change(client, repo):  # noqa: F811
+    from edge.outreach import client_rejected_requirements, open_items
+
+    change = {"kind": "check", "item": "R1", "if": "R1 is found met", "outcome": "Monitor",
+              "rule": 5, "subject": "lawful", "text": "If R1 is found met: Monitor (rule 5)."}  # fmt: skip
+    outcome = E749_OUTCOME | {"could_change": [change]}
+    run_id = repo.create_run("Jollibee")
+    repo.save_artifact(run_id, "outcome", outcome)
+    repo.save_artifact(run_id, "need_matrix", E749_MATRIX)
+    repo.save_artifact(run_id, "cross_check", E749_CC)
+    items = open_items(outcome, E749_MATRIX, client_rejected_requirements(E749_MATRIX, E749_CC))
+    asked = [{"about": items[0]["id"], "open_item": items[0]["text"], "question": "Do you?"},
+             {"about": "Q9", "open_item": "Something not listed", "question": "Other?"}]  # fmt: skip
+    repo.save_artifact(run_id, "outreach", {"first_call_questions": asked})
+    got = client.get(f"/api/runs/{run_id}/outreach", headers=H).get_json()
+    first, other = got["first_call_questions"]
+    assert first["item"] == "R1"
+    assert first["changes"] == [{"if": "R1 is found met", "outcome": "Monitor", "rule": 5}]
+    assert "Pursue" not in str(first["changes"])
+    assert (other["item"], other["changes"]) == (None, [])
+    # A run without a stored outcome keeps its questions unchanged.
+    old = repo.create_run("Acme")
+    repo.save_artifact(old, "outreach", {"first_call_questions": asked})
+    got = client.get(f"/api/runs/{old}/outreach", headers=H).get_json()
+    assert got["first_call_questions"] == asked

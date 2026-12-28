@@ -1,13 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
-import { accessCode } from './api'
+import { accessCode, personName } from './api'
 
-// The free backend sleeps when idle. The shell renders at once; this pings /healthz on
-// first load (which also wakes the server), backs off from 2 s to 10 s, and gives up
-// after 3 minutes with a Retry. Pages read `ready` to enable their actions.
+// The free backend sleeps when idle. The shell renders at once; this pings /api/healthz
+// on first load (which also wakes the server), backs off from 2 s to 10 s, and gives up
+// after 3 minutes with Try again. Pages read `ready` before calling the API.
 
 const BackendContext = createContext(null)
-const GIVE_UP_MS = 180_000
+export const GIVE_UP_MS = 180_000
 const DELAYS = [2000, 3000, 5000, 8000, 10000]
 
 export function BackendProvider({ children }) {
@@ -26,7 +26,7 @@ export function BackendProvider({ children }) {
 
     async function ping(n) {
       try {
-        const res = await fetch('/healthz', { headers: { Accept: 'application/json' } })
+        const res = await fetch('/api/healthz', { headers: { Accept: 'application/json' } })
         if (res.ok) {
           if (!cancelled) setState('ready')
           clearInterval(tick)
@@ -65,28 +65,15 @@ export function useBackend() {
   return useContext(BackendContext)
 }
 
-// Whether this tab holds an access code (checked by the server on each action).
-export function useAccess() {
-  const [code, setCode] = useState(accessCode())
+// Whether this tab is signed in (holds a name and a code). The server still checks the
+// code on every action.
+export function useSession() {
+  const read = () => ({ name: personName(), signedIn: Boolean(accessCode()) })
+  const [session, setSession] = useState(read)
   useEffect(() => {
-    const update = () => setCode(accessCode())
+    const update = () => setSession(read())
     window.addEventListener('edge-access', update)
     return () => window.removeEventListener('edge-access', update)
   }, [])
-  return { hasCode: Boolean(code) }
-}
-
-export function useTheme() {
-  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || 'light')
-  const toggle = useCallback(() => {
-    const next = theme === 'dark' ? 'light' : 'dark'
-    document.documentElement.dataset.theme = next
-    try {
-      localStorage.setItem('edge.theme', next)
-    } catch {
-      /* not saved: the choice lasts for this page */
-    }
-    setTheme(next)
-  }, [theme])
-  return { theme, toggle }
+  return session
 }

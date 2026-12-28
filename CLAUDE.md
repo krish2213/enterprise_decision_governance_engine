@@ -1,7 +1,7 @@
 # EDGE — Enterprise Decision Governance Engine
 
 ## What this is
-A Flask + CrewAI B2B lead-qualification pipeline: it collects public and uploaded context about a prospect, matches the prospect's needs to a principal company's services, decides a qualification outcome from verified evidence, reviews it, drafts outreach, and can push the lead to Zoho CRM. Frontend: React (Vite + Tailwind).
+A Flask + CrewAI B2B lead-qualification pipeline: it collects public and uploaded context about a prospect, matches the prospect's needs to a principal company's services, decides a qualification outcome from verified evidence, reviews it, drafts outreach, and can push the lead to Zoho CRM. Frontend: React (Vite, plain CSS).
 
 Two versions exist:
 - **v1 (legacy)** — the original app, **archived**: preserved on tag `v1.0.0` and branch `release/v1.x`, runnable locally, **not deployed publicly and not maintained**.
@@ -51,18 +51,18 @@ Goal: make v2 correct, auditable and portfolio-ready at **zero cost**, deployed 
 - **Approval:** runs end in `awaiting_approval`. `POST /api/runs/{run_id}/approve` or `/reject` records who, when, outcome, cross-check status and any override (the approver may change the outcome with a required reason, stored beside the original), then starts the Zoho OAuth flow only on approval: the token is obtained for that push, used once and revoked; no refresh token is stored.
 - **Operational endpoints (both versions where feasible):** `GET /healthz`, `GET /api/version`, structured JSON logs, request IDs.
 
-## v2 UI direction ("research dossier")
-- Calm and well typeset, not a generic dashboard. Few cards, no gradients, motion only when the user acts.
-- Centrepiece: the Review screen. Outcome, rule and need matrix on the left, source text on the right with both the need quote and the service quote highlighted; stacked on mobile.
-- Tokens (match the logo, owner 2026-12-23; background warmed to paper #F7F6F2 and dark values set in `frontend/src/index.css`, owner 2026-12-26): background #F7F6F2, text #14121F (logo ink), accent #C2361A for text, links and filled buttons on light (5.2:1 on the background; the logo orange #FF4D2E is 3.1:1, too light for text), logo orange #FF4D2E for the mark, focus rings and the dark-theme accent (5.6:1 on #14121F), quote highlight #FFE58A, failed claim #B3263E always with an icon and the word "Failed" (it sits close to the accent), plus a matching dark theme. Check contrast.
-- Type: IBM Plex Sans for the interface, Source Serif 4 for source text, self-hosted.
-- Use shadcn/ui-style components (class-variance-authority, tailwind-merge; Radix parts only when used) on Tailwind 4, React 19 and Vite 8. Icons from Font Awesome Free (credited in the footer, CC BY 4.0); no emoji anywhere in the interface (owner, 2026-12-26). Keep the stack lean; remove unused dependencies.
-- Corporate and uniform: one page-header pattern, an 8-px spacing grid, consistent alignment (text left, numbers right in tabular figures), thin borders rather than shadows.
-- First release screens: Home (real past runs), New analysis (inputs), Run (agent timeline with status, duration and LLM calls), Review (outcome and the rule that produced it; need matrix; fit, timing and risk shown separately as facts, not ratings; per claim its source type, date, check status and any opposing quote; Advocate/Skeptic challenges), Approval (outcome, open gaps, cross-check status, what could change the outcome, approve or reject with reason, optional override with reason, then Connect Zoho CRM), Audit log (read-only: decisions and CRM push events per run; pulled into the first release on 2026-12-22).
-- The backend sleeps on its free host: the UI must render at once, wake the backend on first load, and show a calm "starting the analysis engine" state with elapsed time and a skeleton of the page, not a blank spinner.
-- Every screen needs loading, empty and error states, keyboard navigation, visible focus and mobile layout.
-- Show clearly: Insufficient Evidence, disputed items, "Not cross-checked", failed steps, a backend that is starting or unreachable, and read-only mode (no access code).
-- Never show invented results as real. Sample data is labelled synthetic. Controls that need a missing backend feature are disabled and say why.
+## v2 UI direction (approved design, owner 2026-12-27)
+- The approved design is the source of truth: the owner's design handoff (not in git) has a picture and a design file for each screen. Light theme only; no dark theme.
+- Tokens: background white; ink #14121F; orange #FF4D2E; light panels #F4F6FA and #EDF1F7; lines #DCDFE8; secondary text #565268; quote highlight #FFEE9E; refused or failed #A3243A.
+- Orange is for icons, lines, shapes, focus rings and filled buttons with dark ink text (#14121F on #FF4D2E, about 5.6:1). Never white text on orange, and never orange for small text on white.
+- Type: Schibsted Grotesk everywhere; Newsreader only for quoted source text; both self-hosted through @fontsource (weights used only), with system fallbacks.
+- Logos: the edge SVGs in `frontend/public/brand/` and `zoho-crm.svg`; never redrawn or recoloured. Icons are inline line icons taken from the design (no icon package). Completed or proven always uses the tick in a filled circle; not proven uses the dashed circle. No emoji.
+- Plain CSS in one stylesheet (`frontend/src/index.css`), React 19, Vite 8 and react-router. Sentence case, short plain words.
+- Screens: Sign in, Runs, New analysis, Run in progress, Result, Decide, Send to Zoho, Finished, Audit log, loading (the two-halves screen) and the small states; PDFs (final report, audit log, error log) through print styles.
+- Every screen needs loading, empty and error states, keyboard use with visible focus, labelled fields, meaning never by colour alone, 360 px to wide desktop without sideways scroll, and reduced motion respected. Animation only where the design has it.
+- The backend sleeps on its free host: the UI renders at once, wakes it with `/api/healthz`, shows the loading screen with the real process name, and after a long wait "The server isn't answering" with Try again.
+- Show clearly: Insufficient Evidence, disputed items, "Not cross-checked", failed steps, research that was skipped, failed or found nothing new, a backend that is starting or unreachable, and read-only mode (no access code).
+- Never show invented results as real. Values in the design are samples: never hard-code them; hide a part or say it was not recorded when a value is null. Evidence strength is never called confidence or a chance of winning. Text from models, web pages and documents is plain text; links only to http and https.
 
 ## Public deployment rules
 - The public site is **live**. Starting a run, uploading, setting up the principal, approving, rejecting and connecting Zoho need the access code (`EDGE_ACCESS_CODE`). Wrong-code attempts are rate limited per IP, and `EDGE_DAILY_RUN_CAP` caps runs per day.

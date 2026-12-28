@@ -524,13 +524,15 @@ def list_runs():
     """Past runs, newest first: all with the code; for visitors, public samples only."""
     from edge.needs import evidence_summary
     from edge.public_view import cross_check_counts, evidence_strength, run_summary
-    from edge.run_view import research_row
+    from edge.run_view import outcome_row, research_row
 
     repo = _repo()
     public = repo.public_run_ids()
     runs = repo.list_runs(limit=50, run_ids=None if _owner() else public)
     ids = [r["run_id"] for r in runs]
-    arts = repo.artifacts_for(ids, ("pipeline", "need_matrix", "cross_check", "research"))
+    arts = repo.artifacts_for(
+        ids, ("pipeline", "need_matrix", "cross_check", "research", "outcome")
+    )
     states = repo.states_for(ids)
     rows = []
     for run in runs:
@@ -539,13 +541,17 @@ def list_runs():
         row = run_summary(run, a.get("pipeline"), repo.get_decision(rid), rid in public)
         matrix, cc = a.get("need_matrix"), a.get("cross_check")
         claims = evidence_summary(matrix) if matrix else None
-        row |= {
-            "run_seconds": _run_seconds(run, states.get(rid) or {}),
-            "claims_verified": claims["verified"] if claims else None,
-            "claims_total": claims["total"] if claims else None,
-            "cross_check": cross_check_counts(cc),
-            "evidence_strength": evidence_strength(cc, matrix),
-        } | research_row(a.get("research"))
+        row |= (
+            {
+                "run_seconds": _run_seconds(run, states.get(rid) or {}),
+                "claims_verified": claims["verified"] if claims else None,
+                "claims_total": claims["total"] if claims else None,
+                "cross_check": cross_check_counts(cc),
+                "evidence_strength": evidence_strength(cc, matrix),
+            }
+            | research_row(a.get("research"))
+            | outcome_row(a.get("outcome"), matrix, cc)
+        )
         rows.append(row)
     return jsonify({"runs": rows, "read_only": not _owner()})
 
@@ -779,9 +785,9 @@ def _crm_login_link(run_id: str) -> str:
     return oauth.authorize_url(_repo().create_oauth_state(run_id))
 
 
-# Where Zoho's sign-in returns the browser, with ?crm=<result>. One place, so the UI can
-# move it (for example to "/runs/{run_id}/decision") without touching the callback.
-CRM_RETURN_PATH = "/runs/{run_id}"
+# Where Zoho's sign-in returns the browser, with ?crm=<result>: the run's Decide screen,
+# which shows the result (owner, 2026-12-27). One place, so the callback never changes.
+CRM_RETURN_PATH = "/runs/{run_id}/decision"
 
 # A push and "finish without sending" never run at the same time (one process serves the
 # API, so a lock is enough; each also re-checks that the run is still waiting).
@@ -1011,10 +1017,27 @@ def get_run_outreach(run_id):
     run = _repo().get_run(run_id)
     if not _visible(run):
         return _run_not_found()
-    data = _repo().get_artifact(run_id, "outreach")
+    repo = _repo()
+    data = repo.get_artifact(run_id, "outreach")
     if data is None:
         return jsonify({"error": "No outreach found for this run."}), 404
-    return jsonify(data)
+    return jsonify(_with_question_changes(repo, run_id, data))
+
+
+def _with_question_changes(repo, run_id: str, data: dict) -> dict:
+    """Each first-call question with its item and the outcome change stored for it
+    (owner, 2026-12-27). Built from stored data; nothing is recomputed by the rules."""
+    from edge.outreach import client_rejected_requirements, question_changes
+
+    outcome = repo.get_artifact(run_id, "outcome")
+    if not outcome or not data.get("first_call_questions"):
+        return data
+    matrix = repo.get_artifact(run_id, "need_matrix")
+    cc = repo.get_artifact(run_id, "cross_check")
+    questions = question_changes(
+        data["first_call_questions"], outcome, matrix, client_rejected_requirements(matrix, cc)
+    )
+    return data | {"first_call_questions": questions}
 
 
 @app.route("/healthz", methods=["GET"])

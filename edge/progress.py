@@ -5,6 +5,7 @@ or the evidence, so it stays cheap to call every few seconds. Pure code."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 # (key, label for the UI, the stage name main.py writes in the timeline), in run order.
@@ -185,6 +186,49 @@ def research_step_text(step: dict) -> tuple[str, str]:
     return "step", text + (f" (checked: {answer})" if answer else "")
 
 
+def research_step_fields(step: dict) -> dict:
+    """The structured fields of one Researcher step (owner, 2026-12-27): action, item,
+    query or public URL, whether a rule refused it and the rule's reason, and the check's
+    one-word answer. Code-written values only; never page text or the model's reason."""
+    rejected = step.get("rejected")
+    return {
+        "action": step.get("action"),
+        "item": step.get("item"),
+        "direction": step.get("direction"),
+        "query": step.get("query") or None,
+        "url": step.get("url") or None,
+        "refused": bool(rejected),
+        "reason": rejected or None,
+        "answer": (step.get("check") or {}).get("answer"),
+    }
+
+
+_STEP_TEXT = re.compile(
+    r"^Step \d+: (?P<action>\S+) \[(?P<item>[^\]]*)\] ?(?P<what>.*?)"
+    r"(?: \((?P<how>refused|checked): (?P<note>.*)\))?$"
+)
+
+
+def _parse_step_text(text: str) -> dict:
+    """The structured fields back from a live step-log line written by research_step_text;
+    empty when the line has another shape (old events show as a plain line)."""
+    m = _STEP_TEXT.match(str(text or ""))
+    if not m:
+        return {}
+    what, how, note = m["what"].strip(), m["how"], m["note"]
+    url = what if what.startswith(("http://", "https://")) else None
+    return {
+        "action": m["action"],
+        "item": m["item"] or None,
+        "direction": None,  # not in the live line; the stored record has it
+        "query": None if url else (what or None),
+        "url": url,
+        "refused": how == "refused",
+        "reason": note if how == "refused" else None,
+        "answer": note if how == "checked" else None,
+    }
+
+
 def events(timeline: list[dict], steps: list[dict], research: dict | None) -> list[dict]:
     """What happened, in order: stage starts and ends, tool calls, the scorer's counts and
     outcome, the cross-check status, each Researcher step and each time a rule refused
@@ -220,14 +264,14 @@ def events(timeline: list[dict], steps: list[dict], research: dict | None) -> li
         elif agent == "researcher" and kind == "research" and not research:
             out.append({"at": at, "agent": agent,
                         "kind": "stopped" if "(refused:" in s["detail"] else "step",
-                        "text": _cut(s["detail"])})  # fmt: skip
+                        "text": _cut(s["detail"])} | _parse_step_text(s["detail"]))  # fmt: skip
         elif kind in ("warning", "error") and agent != "researcher":
             out.append({"at": at, "agent": agent, "kind": "warning",
                         "text": _cut(safe_message(s["detail"]))})  # fmt: skip
     for st in (research or {}).get("steps") or []:
         kind, text = research_step_text(st)
         out.append({"at": st.get("started_at"), "agent": "researcher", "kind": kind,
-                    "text": _cut(text)})  # fmt: skip
+                    "text": _cut(text)} | research_step_fields(st))  # fmt: skip
     if research and research.get("status"):
         # ended_at is stored from 2026-12-27; older runs have none and stay null.
         out.append({"at": research.get("ended_at"), "agent": "researcher", "kind": "milestone",

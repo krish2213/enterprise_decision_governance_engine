@@ -28,20 +28,18 @@ Pull requests run CI. Vercel and Render deploy `main` through their Git integrat
 ## 3. Routing
 The browser talks only to `edge-business.vercel.app`. Vercel rewrites `/api/*` to the Render backend, so API calls and the Zoho OAuth callback are same-origin: no CORS and no third-party cookies.
 
-`frontend/vercel.json` is **not built yet** (Phase G). Planned content, to be verified with a smoke test:
-```
-{
-  "rewrites": [
-    { "source": "/api/(.*)", "destination": "https://<render-service>.onrender.com/api/$1" },
-    { "source": "/(.*)",     "destination": "/index.html" }
-  ]
-}
-```
-The Zoho redirect URI is `https://edge-business.vercel.app/api/crm/zoho/callback`.
+`frontend/vercel.json` (written 2026-12-27, not deployed or smoke-tested yet) rewrites `/api/(.*)` and `/healthz` to `https://edge-api-qkph.onrender.com`, and every other path to `index.html`, so deep links such as `/runs/<id>/decision` load the app. Vercel serves the built files first, so assets are not rewritten. If the Render service URL changes, change it there.
+
+The Zoho redirect URI is `https://edge-business.vercel.app/api/crm/zoho/callback`. After the sign-in, the backend answers with a relative redirect to `/runs/<id>/decision?crm=<result>` (`CRM_RETURN_PATH` in `api.py`), which Vercel serves as the app.
+
+**Settings, names only** (values live in each host's secret store):
+- **Vercel** (project root `frontend`, build `npm run build`, output `dist`): none. The UI calls relative `/api/...` paths, so it needs no API address setting.
+- **Render:** as in `render.yaml` and [docs/configuration.md](docs/configuration.md), including `EDGE_ACCESS_CODE`, `EDGE_CRM_MODE`, `ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`, `ZOHO_REDIRECT_URI`, `EDGE_TRUSTED_PROXIES` and the CORS allowlist setting. Browser calls through the rewrite are same-origin, so CORS does not apply to them; keep the allowlist for direct calls.
+- **Zoho API Console (zoho.in):** a server-based client whose redirect URI is exactly the one above.
 
 ## 4. Wake-up behaviour
 Render's free service sleeps after about 15 minutes without requests. Measured cold start: **18 s** to a healthy `/healthz`, database included (2026-12-22, one measurement; Render's own notice says 50 s or more). Render holds the first request open while the instance starts, rather than refusing it.
-- The UI renders at once from Vercel, pings `/healthz` on first load (this wakes Render early), and shows a calm "Starting the analysis engine" strip with elapsed time and a skeleton of the page. Actions stay disabled, with the reason, until the backend answers.
+- The UI renders at once from Vercel, pings `/api/healthz` on first load (this wakes Render early), and shows the loading screen ("Waking up the server") with the elapsed time. After 3 minutes it says "The server isn't answering", with Try again.
 - While a run is in progress the UI polls every few seconds, which keeps the service awake.
 - For a demo, open the site a minute before you need it.
 - No keep-alive pinger: it would burn free hours for nothing at 2–3 demos a day.
@@ -98,7 +96,8 @@ Measured results of every live run are in [docs/live-runs.md](docs/live-runs.md)
 - [x] `/healthz`, `/api/healthz`, `/api/version`; JSON logs with request ids.
 - [x] `render.yaml`; backend live on Render with Neon (2026-12-22).
 - [x] Client IP for direct calls to Render (`EDGE_TRUSTED_PROXIES=1`, `proxy-check`).
-- [ ] `frontend/vercel.json` and the Vercel project (Phase G).
+- [x] `frontend/vercel.json` (2026-12-27).
+- [ ] The Vercel project and a smoke test through the rewrite (Phase G).
 - [ ] Client IP through the Vercel rewrite (Phase G).
 - [ ] Zoho API Console client on zoho.in and the first real push (Phase G; `docs/BLOCKERS.md` B6, B16).
 - [ ] Smoke after a deploy: `/healthz`, `/api/version`, one full run from a sleeping backend, approve, lead visible in Zoho.
