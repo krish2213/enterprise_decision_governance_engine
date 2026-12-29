@@ -235,7 +235,7 @@ export function ReportPage({ runId }) {
         </p>
 
         {quotes.length > 0 && (
-          <section className="doc-page keep-head">
+          <section className="keep-head">
             <h2 className="doc-h2 ruled">The evidence</h2>
             <ul className="doc-quotes">
               {quotes.map((q) => (
@@ -255,7 +255,7 @@ export function ReportPage({ runId }) {
         )}
 
         {notProven.length > 0 && (
-          <section className="keep">
+          <section className="keep-head">
             <h2 className="doc-h2">What is not proven</h2>
             <ul className="doc-np">
               {notProven.map((t, i) => (
@@ -269,7 +269,7 @@ export function ReportPage({ runId }) {
         )}
 
         {could.length > 0 && (
-          <section className="keep">
+          <section className="keep-head">
             <h2 className="doc-h2">What would change the outcome</h2>
             <ul className="doc-ul">
               {could.slice(0, 8).map((c, i) => (
@@ -283,7 +283,7 @@ export function ReportPage({ runId }) {
         )}
 
         {questions.length > 0 && (
-          <section className="keep">
+          <section className="keep-head">
             <h2 className="doc-h2">Ask on the first call</h2>
             <ol className="doc-ol">
               {questions.map((q) => (

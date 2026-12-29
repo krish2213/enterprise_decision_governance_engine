@@ -8,7 +8,7 @@ import { ActionButton, ErrorState, StateBlock } from '../components/States'
 import { api, friendlyMessage, personName } from '../lib/api'
 import { useSession } from '../lib/backend'
 import { OUTCOMES, sentence } from '../lib/format'
-import { holdWords, plainText } from '../lib/plain'
+import { holdWords, matchTitle, plainText } from '../lib/plain'
 
 // Decide, Send to Zoho and Finished (design: Decision.dc.html, DecisionZoho, DecisionDone)
 // at /runs/<id>/decision. A person makes every decision: nothing here approves, rejects
@@ -80,7 +80,7 @@ function goTitle(g, run) {
   if (g.kind === 'need' && it) return [it.statement, it.kind === 'stated_priority' ? 'A stated priority, confirmed.' : 'A need, confirmed.']
   if (g.kind === 'match' && it) {
     const s = (m?.services || []).find((x) => x.id === it.match?.service_id)
-    return [s ? `${s.statement} fits: ${it.statement}` : fallback, `${it.match?.label || 'A'} match, confirmed.`]
+    return [s ? matchTitle(s.statement, it.statement) : fallback, `${it.match?.label || 'A'} match, confirmed.`]
   }
   return [fallback, '']
 }

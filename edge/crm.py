@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlencode, urlparse
 
+from edge.lead_text import build_description  # noqa: F401  (the lead's Description)
+
 logger = logging.getLogger("edge")
 
 CRM_MODES = ("off", "zoho")
@@ -134,46 +136,6 @@ LEAD_STATUS = {
 
 def lead_status(outcome: str) -> str:
     return LEAD_STATUS.get(outcome, "Not Qualified")
-
-
-def build_description(
-    outcome: dict,
-    check_status: str,
-    suitability: str = "",
-    positioning: str = "",
-    override: dict | None = None,
-) -> str:
-    """The lead's Description for an outcome run (decision 0012): the outcome and the rule
-    that produced it, the need counts, disputed items, the cross-check status and up to
-    three open items that would change the outcome. An approver's override leads, with the
-    rules' outcome and the reason beside it."""
-    c = outcome.get("counts") or {}
-    disputed = outcome.get("disputed") or []
-    could = [x.get("text") for x in outcome.get("could_change") or []][:3]
-    reqs = [
-        f"{r.get('id')} {r.get('level')} {str(r.get('status')).replace('_', ' ')}"
-        + (" (self-declared)" if r.get("status") == "met" else "")
-        for r in outcome.get("requirements") or []
-    ]
-    head = ""
-    if override:
-        head = (
-            f"Approver's outcome: {override.get('outcome')} (overrides the rules' outcome "
-            f"below). Reason: {override.get('reason')}\n"
-        )
-    return head + (
-        f"EDGE outcome: {outcome.get('outcome')} (rule {outcome.get('rule')}: "
-        f"{outcome.get('rule_text')})\n"
-        f"Why: {outcome.get('reason')}\n"
-        f"Needs: {c.get('direct', 0)} direct, {c.get('partial', 0)} partial, "
-        f"{c.get('none', 0)} none, {c.get('unknown', 0)} unknown\n"
-        f"Disputed (review or cross-check): {', '.join(disputed) if disputed else 'none'}\n"
-        f"Supplier requirements: {', '.join(reqs) if reqs else 'none stated'}\n"
-        f"Check status: {check_status}\n"
-        f"Could change: {' '.join(could) if could else 'nothing open'}\n\n"
-        f"Suitability: {suitability or 'not available'}\n\n"
-        f"Positioning: {positioning or 'not available'}"
-    )
 
 
 def build_v1_description(

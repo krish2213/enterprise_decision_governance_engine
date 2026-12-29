@@ -2578,21 +2578,26 @@ svg {
     box-shadow: none;
     font-size: 10.5pt;
   }
-  .doc-page {
-    break-before: page;
-  }
+  /* content flows from page to page; a heading stays with what follows it, and a row,
+     a quote, a list item or the decision box is never split */
   .keep,
   .doc-table tr,
   .doc-quotes li,
+  .doc-np li,
+  .doc-ul li,
+  .doc-ol li,
   .doc-dec,
   .errlog li,
   .ev,
   .q {
     break-inside: avoid;
+    page-break-inside: avoid;
   }
   .keep-head h2,
-  .doc-h2 {
+  .doc-h2,
+  .doc-table thead {
     break-after: avoid;
+    page-break-after: avoid;
   }
   a {
     color: inherit;

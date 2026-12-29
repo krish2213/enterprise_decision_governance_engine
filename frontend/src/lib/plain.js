@@ -162,6 +162,12 @@ export function conditionWords(cond, run) {
   return plainText(c, run)
 }
 
+// "<service> for: <need>", the service without its final full stop.
+export function matchTitle(service, need) {
+  const s = String(service || '').trim().replace(/[\s.]+$/, '')
+  return `${s} for: ${need || ''}`
+}
+
 const stripLead = (t) => String(t || '').replace(/^(Confirmed|Not supported):\s*/, '')
 
 // One reasons.hold_back entry (edge/run_view.py) as a short title, built from its
@@ -194,7 +200,7 @@ export function holdWords(h, run) {
   if (h?.kind === 'match') {
     const need = (run?.need_matrix?.needs || []).find((n) => n.id === item)
     const svc = (run?.need_matrix?.services || []).find((s) => s.id === need?.match?.service_id)
-    if (need && svc) return `${svc.statement} fits: ${need.statement}`
+    if (need && svc) return matchTitle(svc.statement, need.statement)
     if (need) return `A match for: ${need.statement}`
   }
   if (st && (h?.kind === 'need' || h?.kind === 'timing')) return st

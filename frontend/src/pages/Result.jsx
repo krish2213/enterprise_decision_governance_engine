@@ -7,7 +7,7 @@ import { ErrorState } from '../components/States'
 import { AGENT_ICONS } from '../lib/agents'
 import { useSession } from '../lib/backend'
 import { OUTCOMES, countWord, plural, safeUrl, secondsBetween, sentence, shortDate, siteName } from '../lib/format'
-import { answerWords, conditionWords, holdWords, plainText, reasonWords, statusWord } from '../lib/plain'
+import { answerWords, conditionWords, holdWords, matchTitle, plainText, reasonWords, statusWord } from '../lib/plain'
 import { useApi } from '../lib/useApi'
 
 // The result of a finished run (design: Main.dc.html). Everything comes from the stored
@@ -165,7 +165,7 @@ export function claimRows(run) {
       sub = it?.found_by === 'researcher' ? 'Found by the Researcher' : it?.kind === 'stated_priority' ? 'A stated priority' : 'Mentioned in passing'
     } else if (g.kind === 'match') {
       const s = services[it?.match?.service_id]
-      title = s ? `${s.statement} fits: ${it?.statement}` : plainText(strip(g.text), run)
+      title = s ? matchTitle(s.statement, it?.statement) : plainText(strip(g.text), run)
       sub = `${it?.match?.label || 'A'} match, confirmed`
       quote = s?.quote || quote
     } else if (g.kind === 'timing') {

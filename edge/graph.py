@@ -145,7 +145,20 @@ def build_lead(repo, run_id: str, org_name: str):
         # The cross-check status from the run; never reported as passed when it did not run.
         check = pipeline.get("check_status") or "Not cross-checked"
         override = repo.get_artifact(run_id, "override")
-        description = build_description(outcome, check, suitability, positioning, override)
+        run = repo.get_run(run_id) or {}
+        decision = repo.get_decision(run_id)
+        description = build_description(
+            outcome,
+            check,
+            org=org_name,
+            principal=run.get("principal_name") or "",
+            run_id=run_id,
+            matrix=repo.get_artifact(run_id, "need_matrix"),
+            cross_check=repo.get_artifact(run_id, "cross_check"),
+            questions=(repo.get_artifact(run_id, "outreach") or {}).get("first_call_questions"),
+            decision=decision,
+            override=override,
+        )
         final = (override or {}).get("outcome") or outcome.get("outcome") or ""
         return Lead(org_name, run_id, final, check, description)
     score, verdict = _score_and_verdict(repo, run_id)
