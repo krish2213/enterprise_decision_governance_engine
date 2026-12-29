@@ -34,6 +34,7 @@ export default function SignIn() {
   const [code, setCode] = useState('')
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [show, setShow] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
   const samples = usePublicRuns(ready)
@@ -42,6 +43,7 @@ export default function SignIn() {
   async function submit(e) {
     e.preventDefault()
     if (busy) return
+    setShow(false) // the code is hidden again whatever happens next
     const n = name.trim()
     if (!n) return setError({ field: 'name', text: 'Enter your name. It appears beside your decisions.' })
     if (!code) return setError({ field: 'code', text: 'Enter the access code.' })
@@ -52,7 +54,8 @@ export default function SignIn() {
       signIn(n.slice(0, 100), code)
       navigate(next, { replace: true })
     } catch (err) {
-      setError({ field: 'code', text: friendlyMessage(err) })
+      // A paused sign-in says nothing about the code, so the field is not marked wrong.
+      setError({ field: err?.kind === 'code_limit' ? null : 'code', text: friendlyMessage(err) })
       setBusy(false)
     }
   }
@@ -92,16 +95,31 @@ export default function SignIn() {
           <label className="label" htmlFor="uc">
             Access code
           </label>
-          <input
-            id="uc"
-            className="field"
-            type="password"
-            autoComplete="off"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            aria-invalid={error?.field === 'code' || undefined}
-            aria-describedby={error ? 'sign-err' : undefined}
-          />
+          <div className="pw">
+            <input
+              id="uc"
+              className="field"
+              type={show ? 'text' : 'password'}
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              aria-invalid={error?.field === 'code' || undefined}
+              aria-describedby={error ? 'sign-err' : undefined}
+            />
+            <button
+              type="button"
+              className="pw-toggle"
+              aria-controls="uc"
+              aria-label={show ? 'Hide access code' : 'Show access code'}
+              title={show ? 'Hide access code' : 'Show access code'}
+              onClick={() => setShow((v) => !v)}
+            >
+              <Icon name={show ? 'eyeOff' : 'eye'} size={22} />
+            </button>
+          </div>
           {error && (
             <p id="sign-err" className="error-text" role="alert">
               {error.text}

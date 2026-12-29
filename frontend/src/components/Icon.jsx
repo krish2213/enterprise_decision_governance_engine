@@ -31,6 +31,9 @@ export const PATHS = {
   trash: 'M5 7h14 M10 7V4h4v3 M7 7l1 13h8l1-13',
   plus: 'M12 5v14 M5 12h14',
   doc: 'M6 3h8l4 4v14H6z M14 3v4h4',
+  eye: 'M2.5 12s3.5-6.5 9.5-6.5s9.5 6.5 9.5 6.5s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z M12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6z',
+  eyeOff:
+    'M2.5 12s3.5-6.5 9.5-6.5s9.5 6.5 9.5 6.5s-3.5 6.5-9.5 6.5S2.5 12 2.5 12z M12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6z M4 4l16 16',
 }
 
 export function Icon({ name, size = 20, stroke = 'currentColor', width = 1.9, label, style }) {
