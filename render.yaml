@@ -25,7 +25,7 @@ services:
       - key: EDGE_CRM_MODE # set in the dashboard (off or zoho), so a sync never resets it;
         sync: false #  zoho also needs ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET and ZOHO_REDIRECT_URI
       - key: EDGE_CORS_ORIGINS
-        value: https://edge-business.vercel.app
+        value: https://edge-business-delta.vercel.app
       - key: GEMINI_API_KEY # a key from a separate Google project used only by this deployment
         sync: false
       - key: SERPER_API_KEY

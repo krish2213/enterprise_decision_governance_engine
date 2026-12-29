@@ -44,14 +44,14 @@ Built on branch `new-ui` (2026-12-27) from the approved design. Still to do:
 **Accept:** `npm run build` is clean, a keyboard-only run-through works, no unused dependencies.
 
 ### Phase G — Go live and hand in
-- [ ] Owner: Vercel project `edge-business`; Zoho API Console client (zoho.in) with redirect `https://edge-business.vercel.app/api/crm/zoho/callback`; Zoho custom fields if the Free edition allows them (B16).
+- [ ] Owner: Vercel project `edge-business`; Zoho API Console client (zoho.in) with redirect `https://edge-business-delta.vercel.app/api/crm/zoho/callback`; Zoho custom fields if the Free edition allows them (B16).
 - [x] `frontend/vercel.json` written (2026-12-27, not deployed).
 - [ ] `EDGE_TRUSTED_PROXIES` checked through Vercel with `proxy-check`; runbook.
 - [ ] Smoke on the live URLs: one full run from a sleeping backend, approve, the first real Zoho push (closes B6 and B16); confirm the Zoho lead-link format, then return the link.
 - [ ] Competition: judges' access code (rotated after), a recorded walkthrough, the write-up once the owner supplies the rules.
 - [ ] README: live URL and an architecture diagram.
 
-**Accept:** the full flow works on `edge-business.vercel.app` from a sleeping backend, and the README matches the implemented behaviour.
+**Accept:** the full flow works on `edge-business-delta.vercel.app` from a sleeping backend, and the README matches the implemented behaviour.
 
 ## Optional backlog (not in v2.0)
 Tracing (Langfuse or Phoenix), Promptfoo injection tests, SSE progress, release pipeline, resuming a run from its last stage, v1 baseline run, Docling for PDF tables, running the tools in-process.

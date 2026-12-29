@@ -24,3 +24,5 @@
 **Measured (Phase B, 2026-12-21, Windows, offline, `scripts/measure_memory.py`):** after removing PyTorch, the API process with the pipeline and CrewAI loaded uses 222 MB and the tool server 139 MB: a floor of 361 MB of 512. A real run adds agent conversations on top; Render's Linux figure is measured in Phase G.
 
 **Risks.** 512 MB is tight with two processes. If a real run on Render goes over, the contingency (tool server in-process) is decided then, not pre-emptively. Render or Neon free terms may change: keep the repository layer and standard SQL so a move is a configuration change.
+
+**Note (2026-12-29):** the live address is `edge-business-delta.vercel.app`, not `edge-business.vercel.app` as written above. The project is still called `edge-business`. This record is kept as written; `render.yaml`, `.env.example`, `DEPLOYMENT.md`, `PLAN.md` and `docs/configuration.md` use the live address.

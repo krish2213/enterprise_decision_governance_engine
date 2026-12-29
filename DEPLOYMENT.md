@@ -8,7 +8,7 @@ Free-tier terms change often. Before relying on a platform, read its current pri
 | Item | v1 (legacy, archived) | v2 (current) |
 |---|---|---|
 | Git | tag `v1.0.0`, branch `release/v1.x` | `main`, tags `v2.x.y` |
-| Deployed | no (runs locally only) | yes, at `edge-business.vercel.app` |
+| Deployed | no (runs locally only) | yes, at `edge-business-delta.vercel.app` |
 | Changes allowed | only what is needed to run it locally as a baseline | everything in `PLAN.md` |
 
 Pull requests run CI. Vercel and Render deploy `main` through their Git integrations (Vercel also builds a preview per pull request). Rollback means redeploying the previous commit from each host's dashboard. A tag-based release pipeline is later.
@@ -16,7 +16,7 @@ Pull requests run CI. Vercel and Render deploy `main` through their Git integrat
 ## 2. Hosts
 | Part | Host and plan | What we rely on | Watch out for |
 |---|---|---|---|
-| Frontend (React build) | **Vercel Hobby**, project `edge-business` → `edge-business.vercel.app` | Static hosting, HTTPS, preview per PR, rewrites | Hobby is for personal, non-commercial use. Python functions stop at 300 s, so no pipeline code runs here. |
+| Frontend (React build) | **Vercel Hobby**, project `edge-business` → `edge-business-delta.vercel.app` | Static hosting, HTTPS, preview per PR, rewrites | Hobby is for personal, non-commercial use. Python functions stop at 300 s, so no pipeline code runs here. |
 | Backend (Flask API, 8 agents, tool server) | **Render free web service**, built from GitHub on Render's servers | $0, 0.1 CPU, 512 MB RAM, HTTPS `*.onrender.com` | Spins down when idle; the next request wakes it (about a minute, measure it). No persistent disk, no SSH, no one-off jobs, no scaling. |
 | Database | **Neon free Postgres** | No card, 1 GB per project, never paused or deleted for inactivity | Compute scales to zero after 5 minutes idle; the first query wakes it (a second or two). Connections are closed when idle, hence `pool_pre_ping`. |
 | LLM | Gemini free tier (Flash-Lite, embedding model); Groq free tier as the claim cross-checker (Phase E3) | See section 6 | A separate Gemini key and project for the deployment; Groq limits and terms checked before first use. |
@@ -26,11 +26,11 @@ Pull requests run CI. Vercel and Render deploy `main` through their Git integrat
 **Rejected (2026-12-21):** Hugging Face Docker Spaces (now need a paid PRO plan; only static Spaces are free), Vercel Functions for the pipeline (300 s limit, bundle size), Railway (0.5 GB RAM), PythonAnywhere free (100 CPU-seconds a day), Google Cloud Run, Fly.io and Oracle Cloud (payment card), GitHub Actions as a backend (against GitHub's terms).
 
 ## 3. Routing
-The browser talks only to `edge-business.vercel.app`. Vercel rewrites `/api/*` to the Render backend, so API calls and the Zoho OAuth callback are same-origin: no CORS and no third-party cookies.
+The browser talks only to `edge-business-delta.vercel.app`. Vercel rewrites `/api/*` to the Render backend, so API calls and the Zoho OAuth callback are same-origin: no CORS and no third-party cookies.
 
 `frontend/vercel.json` (written 2026-12-27, not deployed or smoke-tested yet) rewrites `/api/(.*)` and `/healthz` to `https://edge-api-qkph.onrender.com`, and every other path to `index.html`, so deep links such as `/runs/<id>/decision` load the app. Vercel serves the built files first, so assets are not rewritten. If the Render service URL changes, change it there.
 
-The Zoho redirect URI is `https://edge-business.vercel.app/api/crm/zoho/callback`. After the sign-in, the backend answers with a relative redirect to `/runs/<id>/decision?crm=<result>` (`CRM_RETURN_PATH` in `api.py`), which Vercel serves as the app.
+The Zoho redirect URI is `https://edge-business-delta.vercel.app/api/crm/zoho/callback`. After the sign-in, the backend answers with a relative redirect to `/runs/<id>/decision?crm=<result>` (`CRM_RETURN_PATH` in `api.py`), which Vercel serves as the app.
 
 **Settings, names only** (values live in each host's secret store):
 - **Vercel** (project root `frontend`, build `npm run build`, output `dist`): none. The UI calls relative `/api/...` paths, so it needs no API address setting.
