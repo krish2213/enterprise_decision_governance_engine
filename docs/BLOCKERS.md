@@ -127,3 +127,7 @@ Each entry: what is blocked, why, and the default applied. Entries are kept as a
 - Update 2026-12-26: live runs 9e8f54a9 and f36ea40d each read 2 pages and confirmed a finding, so page text is read live. A news page's metadata keys are still not recorded.
 - Check on the first live research run: `research` artifact steps show page text read (not empty), the `serper` usage of kind `scrape` and its credits, and a publish date taken from `structured data` or `page metadata` for at least one news page.
 - If the endpoint or fields differ, only `SerperPageReader` in `edge/search.py` changes.
+
+## B19 — Zoho Lead Description length limit (added 2026-12-29)
+- Not checked in Zoho's docs (no web access this session). The lead Description (`edge/lead_text.py`) is kept under 2,000 characters, the smallest multi-line field limit Zoho uses, so it fits whichever limit applies.
+- Check on the first real push: the full Description arrives in the lead unchanged. If Zoho's limit is larger, `DESCRIPTION_LIMIT` may be raised.

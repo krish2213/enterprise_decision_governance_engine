@@ -214,7 +214,7 @@ def test_failed_exchange_needs_no_revoke():
     assert not http.urls("/token/revoke")
 
 
-def test_description_states_outcome_rule_counts_and_check_status():
+def test_description_states_outcome_why_and_check_status_in_plain_words():
     outcome = {
         "outcome": "Qualify Further",
         "rule": 4,
@@ -223,21 +223,11 @@ def test_description_states_outcome_rule_counts_and_check_status():
         "counts": {"direct": 2, "partial": 1, "none": 0, "unknown": 1},
         "disputed": ["N3"],
     }
-    text = crm.build_description(outcome, "Not cross-checked", "s", "p")
-    assert "EDGE outcome: Qualify Further (rule 4" in text
-    assert "2 direct, 1 partial, 0 none, 1 unknown" in text
-    assert (
-        "Disputed (review or cross-check): N3" in text and "Check status: Not cross-checked" in text
-    )
-    assert "Could change: nothing open" in text
-    assert "Supplier requirements: none stated" in text
-    outcome["requirements"] = [{"id": "R1", "level": "mandatory", "status": "met"}]
-    assert "Supplier requirements: R1 mandatory met (self-declared)" in crm.build_description(
-        outcome, "x"
-    )
-    outcome["could_change"] = [{"text": "If N3 is cleared of its dispute: Pursue (rule 6)."}]
-    assert "Could change: If N3 is cleared" in crm.build_description(outcome, "x")
-    assert "score" not in text.lower()
+    text = crm.build_description(outcome, "Not cross-checked", org="Acme", run_id="r1")
+    assert text.startswith("Outcome: Qualify Further\nWhy: Deal-breaker checks not settled yet")
+    assert "Not cross-checked: no second model judged the claims" in text
+    assert "rule 4" not in text and "N3" not in text and "direct" not in text
+    assert "score" not in text.lower() and text.endswith("Run ID: r1")
 
 
 def test_v1_description_is_labelled():
