@@ -87,6 +87,7 @@ The owner does the account steps. Secrets go only into the host dashboards, neve
    - `python scripts/remote_run.py --url <service URL> principal`: uploads the synthetic principal document (once).
    - `python scripts/remote_run.py --url <service URL> run`: one full run; prints outcome, calls, credits and memory.
    - `python scripts/remote_run.py --url <service URL> proxy-check`: sends wrong codes from spoofed IPs; expects `OK`. It blocks your IP for 15 minutes.
+   - `python scripts/remote_run.py --url <URL> proxy-info`: asks for the access code and prints the masked `X-Forwarded-For` chain the server received and the entry the limit uses. Sends no made-up header and blocks nothing.
    - `python scripts/remote_run.py --url <service URL> public RUN_ID` (or `private RUN_ID`): show or hide a run to visitors.
 5. If a run runs out of memory, send the Render **Events** entry and the log lines around it; do not change settings first.
 

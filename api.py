@@ -26,7 +26,7 @@ if BASE_DIR not in sys.path:
 
 import edge  # noqa: E402
 from edge import files as edge_files  # noqa: E402
-from edge.access import is_owner, require_access  # noqa: E402
+from edge.access import is_owner, proxy_info, require_access  # noqa: E402
 from edge.crm import crm_status  # noqa: E402
 from edge.errors import public_message, safe_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
@@ -737,6 +737,16 @@ def set_public_sample(run_id):
 def verify_access():
     """Lets the UI check a code before using it (wrong codes count)."""
     return jsonify({"success": True})
+
+
+@app.route("/api/access/proxy-info", methods=["GET"])
+@require_access
+def access_proxy_info():
+    """Owner-only: the X-Forwarded-For chain this server receives, masked, and which
+    entry the wrong-code limit uses. Never logged or stored."""
+    resp = jsonify(proxy_info(request))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 def _decide(run_id: str, decision: str):

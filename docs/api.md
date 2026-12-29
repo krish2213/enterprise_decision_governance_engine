@@ -20,7 +20,8 @@ Every endpoint of the backend (`api.py`). The access code is sent as the `X-Edge
 | `GET` | `/api/runs/{run_id}/crm/preview` | yes | The exact Lead fields Zoho would receive now, from the same code as the push. Nothing is sent. |
 | `GET` | `/api/crm/zoho/callback` | — | OAuth return from Zoho; pushes the lead once, then revokes the token. Always returns to `/runs/{run_id}/decision?crm=` plus `pushed`, `failed`, `cancelled`, `india_only`, `not_waiting` or `expired` (`CRM_RETURN_PATH` in `api.py`); an unknown or reused sign-in goes to `/?crm=invalid_state`. |
 | `GET` | `/api/audit` | no | Run, outcome, research, cross-check, decision and CRM events across runs, each with its `source` (person, agent, system or zoho), newest first (`?limit=1..500`, default 100): all with the code, public samples only without it, approver names redacted. |
-| `POST` | `/api/access/verify` | — | Check an access code (rate limited). |
+| `POST` | `/api/access/verify` | — | Check an access code (rate limited). While a network is paused after wrong codes, every protected route answers 429 `{"blocked": true, "retry_after_seconds"}` with a `Retry-After` header. |
+| `GET` | `/api/access/proxy-info` | yes | Owner-only diagnostic: the `X-Forwarded-For` chain this server received (entry count; per entry its position, `from_right`, public or private, and a masked address) and which entry the wrong-code limit uses now. Never full addresses or other headers; not logged, stored or cached. Visitors get the normal 401. |
 | `GET` | `/api/check/principal` | no | Whether principal documents are indexed (a count only). |
 | `GET` | `/api/status/{org}` | public sample: no; otherwise yes | Older: the org's latest run. |
 | `GET` | `/api/outreach/{org}`, `/api/download/{file}` | yes | Older: outreach of the org's latest run; stored run files (the error log download returns safe fields only). |

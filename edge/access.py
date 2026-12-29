@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
+import math
 import os
 import threading
 import time
@@ -70,6 +72,20 @@ class FailureLimiter:
             self._prune(q, now)
             return len(q) >= _int_env("EDGE_ACCESS_MAX_FAILURES", 5)
 
+    def retry_after(self, ip: str) -> int:
+        """Whole seconds until a blocked IP may try again (0 if it is not blocked)."""
+        now = self._clock()
+        limit = _int_env("EDGE_ACCESS_MAX_FAILURES", 5)
+        with self._lock:
+            q = self._fails.get(ip)
+            if not q:
+                return 0
+            self._prune(q, now)
+            if len(q) < limit:
+                return 0
+            # Unblocked once enough failures expire to leave limit - 1 in the window.
+            return max(1, math.ceil(q[len(q) - limit] + self._window() - now))
+
     def record_failure(self, ip: str) -> None:
         now = self._clock()
         with self._lock:
@@ -87,26 +103,84 @@ class FailureLimiter:
 limiter = FailureLimiter()
 
 
+def _hops() -> int:
+    try:
+        return max(0, int(os.getenv("EDGE_TRUSTED_PROXIES", "0")))
+    except ValueError:
+        return 0
+
+
+def _chain(request) -> list[str]:
+    return [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+
+
 def client_ip(request) -> str:
     """The client's IP. Behind proxies, EDGE_TRUSTED_PROXIES says how many hops
     appended themselves to X-Forwarded-For (0: use the socket address)."""
-    hops = 0
-    try:
-        hops = max(0, int(os.getenv("EDGE_TRUSTED_PROXIES", "0")))
-    except ValueError:
-        hops = 0
+    hops = _hops()
     if hops:
-        chain = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p]
+        chain = _chain(request)
         if len(chain) >= hops:
             return chain[-hops]
     return request.remote_addr or "unknown"
+
+
+def _describe(value: str | None) -> dict:
+    """Kind and a masked form of one address; never the full address, and never the
+    raw text of something that is not an address."""
+    try:
+        ip = ipaddress.ip_address((value or "").strip())
+    except ValueError:
+        return {"kind": "not an address", "masked": None}
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.version == 4:
+        a, b, _, _ = str(ip).split(".")
+        masked = f"{a}.{b}.x.x"
+    else:
+        masked = ":".join(ip.exploded.split(":")[:2]) + ":x:x:x:x:x:x"
+    return {"kind": "public" if ip.is_global else "private", "masked": masked}
+
+
+def proxy_info(request) -> dict:
+    """What this server sees of X-Forwarded-For, masked, for the owner to choose
+    EDGE_TRUSTED_PROXIES. Neither logged nor stored. Positions count from the left (1 is
+    what the first proxy, or the client, wrote); from_right is the EDGE_TRUSTED_PROXIES
+    value that would pick that entry."""
+    hops, chain = _hops(), _chain(request)
+    entries = [
+        {"position": i + 1, "from_right": len(chain) - i, **_describe(v)}
+        for i, v in enumerate(chain)
+    ]
+    if hops and len(chain) >= hops:
+        used = {"source": "X-Forwarded-For", "position": len(chain) - hops + 1}
+        used.update(_describe(chain[-hops]))
+    else:
+        used = {"source": "socket address", "position": None}
+        used.update(_describe(request.remote_addr))
+    return {
+        "trusted_proxies": hops,
+        "entries": len(chain),
+        "chain": entries,
+        "socket": _describe(request.remote_addr),
+        "used": used,
+    }
+
+
+def blocked_body(ip: str) -> dict:
+    return {
+        "success": False,
+        "error": "Access is paused for this network for a short while after several tries.",
+        "blocked": True,
+        "retry_after_seconds": limiter.retry_after(ip),
+    }
 
 
 def check(request) -> tuple[dict, int] | None:
     """None if the request may proceed; otherwise (json body, status)."""
     ip = client_ip(request)
     if limiter.blocked(ip):
-        return {"success": False, "error": "Too many wrong access codes. Try again later."}, 429
+        return blocked_body(ip), 429
     if configured_code() is None:
         return {
             "success": False,
@@ -149,7 +223,10 @@ def require_access(view):
         refused = check(request)
         if refused:
             body, status = refused
-            return jsonify(body), status
+            resp = jsonify(body)
+            if body.get("retry_after_seconds"):
+                resp.headers["Retry-After"] = str(body["retry_after_seconds"])
+            return resp, status
         return view(*args, **kwargs)
 
     return wrapper
