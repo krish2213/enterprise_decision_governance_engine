@@ -8,6 +8,7 @@ import { ActionButton, ErrorState, StateBlock } from '../components/States'
 import { api, friendlyMessage, personName } from '../lib/api'
 import { useSession } from '../lib/backend'
 import { OUTCOMES, sentence } from '../lib/format'
+import { holdWords, plainText } from '../lib/plain'
 
 // Decide, Send to Zoho and Finished (design: Decision.dc.html, DecisionZoho, DecisionDone)
 // at /runs/<id>/decision. A person makes every decision: nothing here approves, rejects
@@ -71,15 +72,17 @@ export function Top({ run, step, title }) {
 }
 
 // ── Decide ──
-function goTitle(g, m) {
+function goTitle(g, run) {
+  const m = run.need_matrix
   const it = (m?.needs || []).find((n) => n.id === g.item)
-  if (g.kind === 'timing') return [g.statement || g.text.replace(STRIP, ''), g.month ? `Dated ${g.month}.` : 'No date stated.']
+  const fallback = plainText(g.text.replace(STRIP, ''), run)
+  if (g.kind === 'timing') return [g.statement || fallback, g.month ? `Dated ${g.month}.` : 'No date stated.']
   if (g.kind === 'need' && it) return [it.statement, it.kind === 'stated_priority' ? 'A stated priority, confirmed.' : 'A need, confirmed.']
   if (g.kind === 'match' && it) {
     const s = (m?.services || []).find((x) => x.id === it.match?.service_id)
-    return [s ? `${s.statement} fits: ${it.statement}` : g.text.replace(STRIP, ''), `${it.match?.label || 'A'} match, confirmed.`]
+    return [s ? `${s.statement} fits: ${it.statement}` : fallback, `${it.match?.label || 'A'} match, confirmed.`]
   }
-  return [g.text.replace(STRIP, ''), '']
+  return [fallback, '']
 }
 
 function Reasons({ run }) {
@@ -94,7 +97,7 @@ function Reasons({ run }) {
         {go.length ? (
           <ul className="rs">
             {go.map((g, i) => {
-              const [t, d] = goTitle(g, run.need_matrix)
+              const [t, d] = goTitle(g, run)
               return (
                 <li key={i}>
                   <Icon name="tickCircle" size={24} />
@@ -119,10 +122,10 @@ function Reasons({ run }) {
                 <Icon name="help" size={24} />
                 <div>
                   <p className="rs-t wrap-any">
-                    {h.text.replace(STRIP, '')}
+                    {holdWords(h, run)}
                     {h.deciding && <span className="tag">Decides the outcome</span>}
                   </p>
-                  {h.why && <p className="rs-d wrap-any">{h.why}</p>}
+                  {h.why && <p className="rs-d wrap-any">{plainText(h.why, run, { model: true })}</p>}
                 </div>
               </li>
             ))}

@@ -3,6 +3,7 @@
 // the run's stored progress, events and results.
 
 import { siteName } from './format'
+import { answerWords, plainText } from './plain'
 
 // Graph nodes in the design's order. `stage` is the progress stage the node runs in.
 export const NODES = [
@@ -78,11 +79,12 @@ const DIRECTIONS = {
 }
 
 // One Researcher step in plain words: [icon, text, refused]. Uses the structured fields
-// when the event has them; an old event without them stays a plain line.
-export function researchWords(e) {
-  if (!e.action) return ['search', e.text, e.kind === 'stopped']
-  if (e.refused) return ['refused', `Stopped by a rule: ${e.reason || 'no reason recorded'}`, true]
-  const check = e.answer ? `. Check: ${e.answer}` : ''
+// when the event has them; an old event without them stays a plain line. `run` gives the
+// names and stored statements that replace ids (lib/plain.js).
+export function researchWords(e, run) {
+  if (!e.action) return ['search', plainText(e.text, run), e.kind === 'stopped']
+  if (e.refused) return ['refused', `Stopped by a rule: ${e.reason ? plainText(e.reason, run) : 'no reason recorded'}`, true]
+  const check = e.answer ? `. Check: ${answerWords(e.answer).toLowerCase()}` : ''
   if (e.action === 'search') {
     const lead = DIRECTIONS[e.direction] || 'Searched'
     return ['search', `${lead}${e.query ? ` \u201c${e.query}\u201d` : ''}${check}`, false]
@@ -95,7 +97,7 @@ export function researchWords(e) {
     return ['doc', `Read your company documents${e.query ? ` for \u201c${e.query}\u201d` : ''}${check}`, false]
   }
   if (e.action === 'finish') return ['flag', 'Finished its research', false]
-  return ['search', e.text, false]
+  return ['search', plainText(e.text, run), false]
 }
 
 // The stage names main.py writes in the timeline, in plain words.
@@ -113,10 +115,10 @@ const STAGES = {
 
 // Any progress event in plain words: { icon, text, tone } where tone is 'fail', 'refused'
 // or null. Text is what code wrote; nothing from pages or models.
-export function eventWords(e) {
+export function eventWords(e, run) {
   const who = AGENT_NAMES[e.agent] || null
   if (e.agent === 'researcher' && (e.kind === 'step' || e.kind === 'stopped')) {
-    const [icon, text, refused] = researchWords(e)
+    const [icon, text, refused] = researchWords(e, run)
     return { icon, text, tone: refused ? 'refused' : null }
   }
   if (e.kind === 'tool') {
@@ -139,10 +141,9 @@ export function eventWords(e) {
       ? { icon: 'x', text, tone: 'fail' }
       : { icon: word.toLowerCase().startsWith('started') ? 'play' : 'tickCircle', text, tone: null }
   }
-  if (e.kind === 'warning') return { icon: 'errorDoc', text: e.text, tone: 'fail' }
+  if (e.kind === 'warning') return { icon: 'errorDoc', text: plainText(e.text, run), tone: 'fail' }
   if (e.agent === 'cross_check') {
-    return { icon: 'checks', text: String(e.text || '').replace(/^Cross-check:/, 'Second model:'), tone: null }
+    return { icon: 'checks', text: plainText(String(e.text || '').replace(/^Cross-check:/, 'Second model:'), run), tone: null }
   }
-  if (e.kind === 'milestone') return { icon: 'tickCircle', text: e.text, tone: null }
-  return { icon: 'tickCircle', text: e.text, tone: null }
+  return { icon: 'tickCircle', text: plainText(e.text, run), tone: null }
 }

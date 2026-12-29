@@ -4,6 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { Icon } from '../components/Icon'
 import { ErrorState, StateBlock } from '../components/States'
 import { clock, plural, sentence, shortDate } from '../lib/format'
+import { plainText } from '../lib/plain'
 import { useApi } from '../lib/useApi'
 
 // Audit log (design: Audit.dc.html): choose a run, then its chain of who did what, when
@@ -29,7 +30,7 @@ const LOGIN_FAILED = {
 
 // [icon, title, text, who, style] for one stored event. style: 'person' (orange disc),
 // 'zoho' (ink disc) or '' (outlined).
-export function describe(e) {
+export function describe(e, run) {
   const d = e.detail || {}
   const who = e.actor || ''
   switch (e.event) {
@@ -47,7 +48,7 @@ export function describe(e) {
       const before = d.outcome_before?.outcome
       const after = d.outcome_after?.outcome
       if (d.status !== 'completed') {
-        return ['search', `Research ${d.status || 'not recorded'}`, d.reason ? `${sentence(d.reason)}.` : 'No reason was recorded.', 'Researcher', '']
+        return ['search', `Research ${d.status || 'not recorded'}`, d.reason ? `${sentence(plainText(d.reason, run)).replace(/\.$/, '')}.` : 'No reason was recorded.', 'Researcher', '']
       }
       const change = before && after && before !== after ? ` ${sentence(before)} became ${after.toLowerCase()}.` : ''
       return ['search', 'Researched the gap', `${n(d.searches, 'search', 'searches')} and ${n(d.page_reads, 'page')} read, ${n(d.findings_added, 'finding')} added.${change}`, 'Researcher', '']
@@ -114,7 +115,7 @@ function Chain({ runId, filter }) {
       {shown.length > 0 && (
         <ol className="au-chain">
           {shown.map((e, i) => {
-            const [icon, title, text, who, style] = describe(e)
+            const [icon, title, text, who, style] = describe(e, data)
             return (
               <li key={i} className="ev">
                 <span className={`ev-i ${style}`}>
