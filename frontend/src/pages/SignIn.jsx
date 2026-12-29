@@ -6,13 +6,6 @@ import Loading from '../components/Loading'
 import { friendlyMessage, signIn, verifyCode } from '../lib/api'
 import { useBackend } from '../lib/backend'
 
-const POINTS = [
-  ['search', 'Agents research the prospect'],
-  ['checks', 'A second model checks every claim'],
-  ['person', 'You make the decision'],
-  ['arrow', 'The lead goes to your CRM'],
-]
-
 // Whether any run was made public: the link to sample runs shows only then.
 function usePublicRuns(ready) {
   const [has, setHas] = useState(false)
@@ -34,6 +27,7 @@ export default function SignIn() {
   const [code, setCode] = useState('')
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [show, setShow] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
   const samples = usePublicRuns(ready)
@@ -42,6 +36,7 @@ export default function SignIn() {
   async function submit(e) {
     e.preventDefault()
     if (busy) return
+    setShow(false) // the code is hidden again whatever happens next
     const n = name.trim()
     if (!n) return setError({ field: 'name', text: 'Enter your name. It appears beside your decisions.' })
     if (!code) return setError({ field: 'code', text: 'Enter the access code.' })
@@ -52,7 +47,8 @@ export default function SignIn() {
       signIn(n.slice(0, 100), code)
       navigate(next, { replace: true })
     } catch (err) {
-      setError({ field: 'code', text: friendlyMessage(err) })
+      // A paused sign-in says nothing about the code, so the field is not marked wrong.
+      setError({ field: err?.kind === 'code_limit' ? null : 'code', text: friendlyMessage(err) })
       setBusy(false)
     }
   }
@@ -63,15 +59,19 @@ export default function SignIn() {
   return (
     <main style={{ position: 'relative', minHeight: '100vh', overflow: 'hidden' }}>
       <div className="acut" aria-hidden="true" />
+      {/* The two halves of the edge mark, as decoration only. */}
+      <svg className="big" viewBox="104 48 364 415" aria-hidden="true" focusable="false">
+        <path d="M299 113 A191.5 191.5 0 0 0 138 459 Z" fill="#FFFFFF" />
+        <path className="bh" d="M374 52 A191.5 191.5 0 0 1 212 398 Z" fill="#FF4D2E" />
+      </svg>
       <div className="ag">
         <form onSubmit={submit} noValidate style={{ width: '100%', maxWidth: 400 }}>
           <img src="/brand/edge-logo-light.svg" alt="edge" style={{ display: 'block', height: 44, width: 'auto' }} />
           <h1 style={{ margin: '44px 0 0', fontSize: 44, lineHeight: 1.05, letterSpacing: '-0.04em', fontWeight: 600 }}>
             Sign in to edge
           </h1>
-          <p className="body" style={{ margin: '10px 0 28px', fontSize: 17 }}>
-            Start analyses, make decisions and send leads.
-          </p>
+          <p className="body sign-mb">Know before you pitch.</p>
+          <div style={{ height: 30 }} />
           <label className="label" htmlFor="un">
             Your name
           </label>
@@ -92,16 +92,32 @@ export default function SignIn() {
           <label className="label" htmlFor="uc">
             Access code
           </label>
-          <input
-            id="uc"
-            className="field"
-            type="password"
-            autoComplete="off"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            aria-invalid={error?.field === 'code' || undefined}
-            aria-describedby={error ? 'sign-err' : undefined}
-          />
+          <div className="pw">
+            <input
+              id="uc"
+              className="field"
+              type={show ? 'text' : 'password'}
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              aria-invalid={error?.field === 'code' || undefined}
+              aria-describedby={error ? 'sign-err' : undefined}
+            />
+            <button
+              type="button"
+              className="pw-toggle"
+              aria-controls="uc"
+              aria-label={show ? 'Hide access code' : 'Show access code'}
+              title={show ? 'Hide access code' : 'Show access code'}
+              onClick={() => setShow((v) => !v)}
+            >
+              {/* As in the design: the struck-through eye while the code is hidden. */}
+              <Icon name={show ? 'eye' : 'eyeOff'} size={22} width={1.8} />
+            </button>
+          </div>
           {error && (
             <p id="sign-err" className="error-text" role="alert">
               {error.text}
@@ -124,29 +140,9 @@ export default function SignIn() {
             </p>
           )}
         </form>
-        <div className="ar" style={{ color: '#fff', position: 'relative' }}>
-          <p style={{ fontSize: 56, lineHeight: 1.02, letterSpacing: '-0.045em', fontWeight: 600, textWrap: 'balance' }}>
-            Know which prospects are worth it, and why
-          </p>
-          <ol style={{ listStyle: 'none', margin: '40px 0 0', padding: 0, fontSize: 19 }}>
-            {POINTS.map(([icon, text], i) => (
-              <li
-                key={icon}
-                className="as"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 16,
-                  padding: '14px 0',
-                  borderTop: '1px solid #3A364A',
-                  animationDelay: `${0.2 + i * 0.25}s`,
-                }}
-              >
-                <Icon name={icon} size={24} stroke="#FF6A4D" />
-                {text}
-              </li>
-            ))}
-          </ol>
+        <div className="ar">
+          <p className="ar-head">Know before you pitch</p>
+          <p className="ar-sub">{'See which companies are worth your team\u2019s time.'}</p>
         </div>
       </div>
     </main>

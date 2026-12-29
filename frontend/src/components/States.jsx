@@ -58,7 +58,7 @@ export function ErrorState({ error, onRetry, retryLabel = 'Try again' }) {
     quota: 'Today\u2019s free limit is used up',
     active_run: 'Another analysis is running',
     needs_code: 'Wrong access code',
-    code_limit: 'Too many wrong codes',
+    code_limit: 'Sign-in is paused for now',
     no_text: 'This file has no readable text',
   }
   const mark = kind === 'unreachable' || kind === 'network' ? 'notProven' : kind === 'active_run' ? 'running' : 'fail'

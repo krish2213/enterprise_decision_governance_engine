@@ -143,6 +143,44 @@ def test_proxy_check_fails_when_never_blocked():
     assert remote_run.proxy_check(http) == 1
 
 
+PROXY_INFO = {
+    "trusted_proxies": 1,
+    "entries": 2,
+    "chain": [
+        {"position": 1, "from_right": 2, "kind": "public", "masked": "198.51.x.x"},
+        {"position": 2, "from_right": 1, "kind": "public", "masked": "76.76.x.x"},
+    ],
+    "socket": {"kind": "private", "masked": "10.0.x.x"},
+    "used": {"source": "X-Forwarded-For", "position": 2, "kind": "public", "masked": "76.76.x.x"},
+}
+
+
+def test_proxy_info_prints_the_masked_chain(capsys):
+    http = FakeHttp([(200, PROXY_INFO)])
+    assert remote_run.proxy_info(http) == 0
+    assert http.sent[0]["method"] == "GET" and http.sent[0]["path"] == "/api/access/proxy-info"
+    assert "X-Forwarded-For" not in (http.sent[0]["headers"] or {})  # nothing made up
+    out = capsys.readouterr().out
+    assert "entries: 2" in out
+    assert "position 1 (from right 2): public" in out and "198.51.x.x" in out
+    assert "used for the wrong-code limit: X-Forwarded-For, position 2: public 76.76.x.x" in out
+
+
+def test_proxy_info_refused_exits_1(capsys):
+    http = FakeHttp([(401, {"error": "Access code required for this action."})])
+    assert remote_run.proxy_info(http) == 1
+    assert "HTTP 401" in capsys.readouterr().out
+
+
+def test_proxy_info_asks_for_the_code(monkeypatch):
+    asked = []
+    monkeypatch.setattr(remote_run.getpass, "getpass", lambda prompt: asked.append(prompt) or "c")
+    monkeypatch.setattr(remote_run, "wake", lambda http: 0)
+    monkeypatch.setattr(remote_run, "proxy_info", lambda http: 0)
+    assert remote_run.main(["--url", "https://example.invalid", "proxy-info"]) == 0
+    assert asked == ["Access code: "]
+
+
 def test_report_never_contains_the_access_code():
     http = remote_run.Http("https://example.invalid", "secret-code-12345")
     lines = remote_run.report({"run_id": "r", "status": "completed"}, 1.0)

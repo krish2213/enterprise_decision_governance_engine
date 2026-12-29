@@ -49,7 +49,17 @@ export class ApiError extends Error {
     this.status = status
     this.body = body
     this.kind = errorKind(status, body)
+    // When a paused sign-in opens again, fixed now so it does not drift on re-render.
+    const wait = Number(body?.retry_after_seconds)
+    this.retryAt = wait > 0 ? new Date(Date.now() + wait * 1000) : null
   }
+}
+
+// "14:32" in the viewer's time zone; a later day is named too.
+export function retryTimeLocal(at, now = new Date()) {
+  const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  if (at.toDateString() === now.toDateString()) return time
+  return `${at.toLocaleDateString([], { weekday: 'long' })} ${time}`
 }
 
 // The next midnight in America/Los_Angeles (when the daily counts reset), shown in the
@@ -76,7 +86,7 @@ function errorKind(status, body) {
   if (status === 0) return 'network'
   if (status === 409 && /already running/i.test(text)) return 'active_run'
   if (status === 429 && /run cap/i.test(text)) return 'run_cap'
-  if (status === 429 && /access code/i.test(text)) return 'code_limit'
+  if (status === 429 && (body?.blocked || /access code/i.test(text))) return 'code_limit'
   if (status === 429) return 'quota'
   if (status === 401 || status === 403) return /disabled/i.test(text) ? 'uploads_off' : 'needs_code'
   if (status === 503 && /no access code configured/i.test(text)) return 'read_only_server'
@@ -96,7 +106,9 @@ export function friendlyMessage(err) {
     case 'quota':
       return `Today's free model quota is nearly used up. New runs open again at ${resetTimeLocal()}. Past results still work.`
     case 'code_limit':
-      return 'Too many wrong access codes from this network. Wait a few minutes, then try again.'
+      return err.retryAt
+        ? `Sign-in is paused for a short while on this network. You can try again at ${retryTimeLocal(err.retryAt)}.`
+        : 'Sign-in is paused for a short while on this network. Try again in a few minutes.'
     case 'needs_code':
       return 'That access code was not accepted.'
     case 'read_only_server':

@@ -7,6 +7,7 @@
     python scripts/remote_run.py --url ... public RUN_ID      # show it to visitors
     python scripts/remote_run.py --url ... private RUN_ID     # hide it again
     python scripts/remote_run.py --url ... proxy-check        # client-IP check (see below)
+    python scripts/remote_run.py --url ... proxy-info         # what X-Forwarded-For holds
 
 The access code is asked for without echo and is never printed or stored. `run` makes LIVE Gemini and Serper calls on the server, counted against
 the deployment's quota and the daily run cap. The default documents are the synthetic
@@ -28,6 +29,10 @@ public RUN_ID / private RUN_ID:
 proxy-check:  sends wrong codes, each with a different made-up X-Forwarded-For, and
               reports whether the limiter still blocks this machine. Blocks your IP for
               EDGE_ACCESS_WINDOW_SECONDS (15 minutes by default) when it works.
+proxy-info:   asks for the access code and prints the X-Forwarded-For chain the server
+              received: how many entries, each one's position, private or public, a
+              masked address, and which one the wrong-code limit uses now. Sends no
+              made-up header and changes nothing.
 """
 
 from __future__ import annotations
@@ -801,11 +806,44 @@ def proxy_check(http, attempts: int = 6) -> int:
     return 1
 
 
+def proxy_info(http) -> int:
+    """Print the masked X-Forwarded-For chain the server receives (owner only)."""
+    status, body = http.request("GET", "/api/access/proxy-info")
+    if status != 200:
+        print(f"HTTP {status}: {body.get('error') or 'refused'}")
+        return 1
+    print(f"EDGE_TRUSTED_PROXIES now: {body.get('trusted_proxies')}")
+    print(f"X-Forwarded-For entries: {body.get('entries')}")
+    for e in body.get("chain") or []:
+        print(
+            f"  position {e['position']} (from right {e['from_right']}): "
+            f"{e['kind']:<14} {e['masked'] or '-'}"
+        )
+    sock = body.get("socket") or {}
+    print(f"socket address: {sock.get('kind')} {sock.get('masked') or '-'}")
+    used = body.get("used") or {}
+    where = used.get("source")
+    if used.get("position"):
+        where += f", position {used['position']}"
+    print(f"used for the wrong-code limit: {where}: {used.get('kind')} {used.get('masked') or '-'}")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--url", required=True, help="backend base URL, e.g. the onrender.com one")
     p.add_argument(
-        "command", choices=["wake", "principal", "run", "show", "public", "private", "proxy-check"]
+        "command",
+        choices=[
+            "wake",
+            "principal",
+            "run",
+            "show",
+            "public",
+            "private",
+            "proxy-check",
+            "proxy-info",
+        ],
     )
     p.add_argument("run_id", nargs="?", help="for show, public and private: the run")
     p.add_argument("--org", default="Burger King")
@@ -818,7 +856,7 @@ def main(argv=None) -> int:
     code = None
     if args.command in ("show", "public", "private") and not args.run_id:
         p.error(f"{args.command} needs a run id")
-    if args.command in ("principal", "run", "show", "public", "private"):
+    if args.command in ("principal", "run", "show", "public", "private", "proxy-info"):
         code = getpass.getpass("Access code: ")
     http = Http(args.url, code)
     # The free instance sleeps when idle: every command waits for it first.
@@ -837,6 +875,8 @@ def _command(http, args) -> int:
         return principal(http, Path(args.principal_doc))
     if args.command == "proxy-check":
         return proxy_check(http)
+    if args.command == "proxy-info":
+        return proxy_info(http)
     if args.command == "show":
         return show(http, args.run_id)
     if args.command in ("public", "private"):

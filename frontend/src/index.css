@@ -213,6 +213,30 @@ svg {
 .field[aria-invalid='true'] {
   border-color: var(--fail);
 }
+/* Access code with a show or hide button inside the field; the padding keeps text clear of it. */
+.pw {
+  position: relative;
+}
+.pw .field {
+  padding-right: 58px;
+}
+.pw-toggle {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+}
+.pw-toggle:focus-visible {
+  outline-offset: -3px;
+}
 .hint {
   margin: 6px 0 0;
   font-size: 15px;
@@ -325,9 +349,9 @@ svg {
 /* ── sign in ── */
 .ag {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 480px);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 500px);
   gap: 64px;
-  padding: 64px max(24px, calc(50% - 616px));
+  padding: 48px max(24px, calc(50% - 616px));
   position: relative;
   min-height: 100vh;
   align-items: center;
@@ -336,23 +360,66 @@ svg {
   position: absolute;
   inset: 0;
   background: var(--ink);
-  clip-path: polygon(calc(48% + 21vh) 0, 100% 0, 100% 100%, calc(48% - 21vh) 100%);
+  clip-path: polygon(calc(46% + 21vh) 0, 100% 0, 100% 100%, calc(46% - 21vh) 100%);
 }
-.as {
-  animation: as 0.6s ease-out backwards;
+.ar {
+  color: #fff;
+  align-self: start;
+  padding-top: 5vh;
+  /* Keeps the white text at least 24 px right of the slanted edge on any window shape;
+     zero at the design's sizes. */
+  padding-left: max(0px, calc(18.9vh - 54vw + max(24px, 50vw - 616px) + 504px));
 }
-@keyframes as {
+.ar-head {
+  font-size: 84px;
+  line-height: 0.96;
+  letter-spacing: -0.055em;
+  font-weight: 600;
+}
+.ar-sub {
+  margin-top: 24px;
+  font-size: 20px;
+  line-height: 1.4;
+  color: #d9d6e2;
+}
+/* The two halves of the mark. Bottom right, in full; shorter windows shrink them so they
+   stay clear of the headline above. */
+.big {
+  position: absolute;
+  right: max(48px, calc(50% - 616px));
+  bottom: 7vh;
+  height: min(500px, 47vh, calc(88vh - 290px));
+  width: auto;
+  overflow: visible;
+}
+.bh {
+  animation: bh 1.5s 0.15s cubic-bezier(0.6, 0, 0.1, 1) backwards;
+}
+@keyframes bh {
   from {
-    opacity: 0;
-    transform: translateX(24px);
+    transform: translate(98px, -210px);
   }
+}
+.sign-mb {
+  display: none;
+  margin: 10px 0 0;
+  font-size: 17px;
 }
 @media (max-width: 1000px) {
   .ag {
     grid-template-columns: minmax(0, 1fr);
   }
   .acut,
-  .ar {
+  .ar,
+  .big {
+    display: none;
+  }
+  .sign-mb {
+    display: block;
+  }
+}
+@media (max-height: 480px) {
+  .big {
     display: none;
   }
 }
