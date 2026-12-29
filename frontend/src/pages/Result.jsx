@@ -7,6 +7,7 @@ import { ErrorState } from '../components/States'
 import { AGENT_ICONS } from '../lib/agents'
 import { useSession } from '../lib/backend'
 import { OUTCOMES, countWord, plural, safeUrl, secondsBetween, sentence, shortDate, siteName } from '../lib/format'
+import { answerWords, conditionWords, holdWords, plainText, reasonWords, statusWord } from '../lib/plain'
 import { useApi } from '../lib/useApi'
 
 // The result of a finished run (design: Main.dc.html). Everything comes from the stored
@@ -55,13 +56,13 @@ const BANDS = [
   ['High', 80.8, 100, [356, 149, 'start']],
 ]
 
-export function Gauge({ strength, rejectedMatches }) {
+export function Gauge({ strength, rejectedMatches, run }) {
   if (!strength || strength.percent == null) {
     return (
       <div className="gauge">
         <h2 className="h-sm">Evidence strength</h2>
         <p className="gauge-none">Not measured</p>
-        <p className="gauge-note">{strength?.reason || 'This run has no record of it.'}</p>
+        <p className="gauge-note">{strength?.reason ? plainText(strength.reason, run) : 'This run has no record of it.'}</p>
       </div>
     )
   }
@@ -89,7 +90,7 @@ export function Gauge({ strength, rejectedMatches }) {
       <p className="gauge-pc num">{p}%</p>
       <p className="gauge-note">
         The second model confirmed {strength.confirmed} of {strength.total} claims.
-        {rejectedMatches > 0 && ` It rejected ${countWord(rejectedMatches, false)} ${plural(rejectedMatches, 'match', 'matches')}.`} This measures proof, not the chance of winning the client.
+        {rejectedMatches > 0 && ` It rejected ${countWord(rejectedMatches, false)} ${plural(rejectedMatches, 'match', 'matches')}.`} This measures proof, not the chance of winning {run?.org_name || 'the prospect'}.
       </p>
     </div>
   )
@@ -156,7 +157,7 @@ export function claimRows(run) {
   const used = new Set()
   for (const g of r.go_ahead || []) {
     const it = itemOf(m, g.item)
-    let title = it?.statement || strip(g.text)
+    let title = it?.statement || plainText(strip(g.text), run)
     let sub = ''
     let quote = it?.quote
     let extra = ''
@@ -164,18 +165,27 @@ export function claimRows(run) {
       sub = it?.found_by === 'researcher' ? 'Found by the Researcher' : it?.kind === 'stated_priority' ? 'A stated priority' : 'Mentioned in passing'
     } else if (g.kind === 'match') {
       const s = services[it?.match?.service_id]
-      title = s ? `${s.statement} fits: ${it?.statement}` : strip(g.text)
+      title = s ? `${s.statement} fits: ${it?.statement}` : plainText(strip(g.text), run)
       sub = `${it?.match?.label || 'A'} match, confirmed`
       quote = s?.quote || quote
     } else if (g.kind === 'timing') {
       title = g.statement || title
       sub = g.month ? 'Dated within the timing window' : 'No date stated'
       extra = g.month || ''
+    } else if (g.kind === 'requirement' && String(g.claim_id || '').endsWith(':seller')) {
+      sub = `${run.principal_name || 'Your company'} meets it, confirmed`
+    }
+    let sourceId = it?.source_id || g.source_id
+    if (g.kind === 'deal_breaker' && g.item === 'size') {
+      const size = run.outcome?.deal_breakers?.size
+      sub = 'Company size, confirmed'
+      quote = size?.quote || quote
+      sourceId = size?.source_id || sourceId
     }
     const key = `${g.kind}|${g.item}`
     if (used.has(key)) continue
     used.add(key)
-    const src = g.kind === 'match' ? null : sourceOf(run, it?.source_id || g.source_id)
+    const src = g.kind === 'match' ? null : sourceOf(run, sourceId)
     rows.push({ key, proven: true, title, sub, quote, src, extra })
   }
   for (const l of r.left_out || []) {
@@ -185,7 +195,7 @@ export function claimRows(run) {
     rows.push({
       key: `left|${l.item}`,
       proven: true,
-      title: it?.statement || strip(l.text),
+      title: it?.statement || plainText(strip(l.text), run),
       sub: priority ? 'Real priority, no match yet' : 'Real need, no match yet',
       quote: it?.quote,
       src: sourceOf(run, it?.source_id || l.source_id),
@@ -195,9 +205,9 @@ export function claimRows(run) {
     rows.push({
       key: `hold|${h.item}|${h.text}`,
       proven: false,
-      title: strip(h.text),
+      title: holdWords(h, run),
       sub: h.deciding ? 'This holds the outcome back' : h.basis === 'cross_check' ? 'Not proven yet' : 'Still open',
-      why: h.why,
+      why: h.why ? plainText(h.why, run, { model: true }) : null,
       whyBy: h.why && h.basis === 'cross_check' ? 'Finding of the second model' : '',
     })
   }
@@ -247,10 +257,10 @@ function Claims({ run }) {
 // ── the Researcher's path ──
 const DIRECTION = { oppose: 'Looked for evidence against it', outdated: 'Searched for signs the plan was dropped' }
 
-function researchSteps(research, row) {
+function researchSteps(research, row, run) {
   const steps = (research?.steps || []).map((s) => {
-    const check = s.check?.answer ? ` Check: ${s.check.answer}.` : ''
-    if (s.rejected) return { icon: 'refused', did: 'Stopped by a rule', got: `A rule stopped it: ${s.rejected}.`, tone: 1 }
+    const check = s.check?.answer ? ` Check: ${answerWords(s.check.answer).toLowerCase()}.` : ''
+    if (s.rejected) return { icon: 'refused', did: 'Stopped by a rule', got: `A rule stopped it: ${plainText(s.rejected, run)}.`, tone: 1 }
     if (s.action === 'search') {
       return { icon: 'search', did: DIRECTION[s.direction] || 'Searched', got: `${s.query ? `\u201c${s.query}\u201d.` : ''}${check}`.trim() || 'No query recorded.', tone: 0 }
     }
@@ -288,9 +298,10 @@ function researchRow(research) {
   return (research.added || []).length || (research.disputes || []).length ? 'found_new' : 'found_nothing_new'
 }
 
-function ResearchPath({ research }) {
+function ResearchPath({ run }) {
+  const research = run.research
   const row = researchRow(research)
-  const steps = useMemo(() => researchSteps(research, row), [research, row])
+  const steps = useMemo(() => researchSteps(research, row, run), [research, row, run])
   const [k, setK] = useState(() => (reduced() ? Math.max(0, steps.length - 1) : 0))
   const [play, setPlay] = useState(() => !reduced() && steps.length > 1)
   const track = useRef(null)
@@ -306,14 +317,14 @@ function ResearchPath({ research }) {
 
   if (!research) return null
   if (row !== 'changed_outcome' && row !== 'found_new' && row !== 'found_nothing_new') {
-    const title = row === 'skipped' ? 'The Researcher was skipped' : row === 'failed' ? 'The research failed' : `Research: ${row}`
+    const title = row === 'skipped' ? 'The Researcher was skipped' : row === 'failed' ? 'The research failed' : `Research: ${statusWord(row)}`
     const tail = row === 'failed' ? ' The first outcome stands.' : ''
     return (
       <section className="dark-band">
         <div className="pad">
           <h2 className="h-lg">{title}</h2>
           <p className="band-got" style={{ marginTop: 16 }}>
-            {(research.reason ? `${sentence(research.reason)}.` : 'No reason was recorded.') + tail}
+            {(research.reason ? `${sentence(plainText(research.reason, run)).replace(/\.$/, '')}.` : 'No reason was recorded.') + tail}
           </p>
         </div>
       </section>
@@ -409,10 +420,11 @@ function Questions({ run, outreach }) {
         <ol className="qs">
           {qs.map((q) => (
             <li key={q.about}>
-              <p className="q-text wrap-any">{q.question}</p>
+              <p className="q-text wrap-any">{plainText(q.question, run, { model: true })}</p>
               {(q.changes || []).map((c, i) => (
-                <p key={i} className="q-change">
-                  If {c.if}, the outcome becomes <strong>{sentence(c.outcome)}</strong>.
+                <p key={i} className="q-change wrap-any">
+                  {`If ${conditionWords(c.if, run)}, the outcome becomes `}
+                  <strong>{sentence(c.outcome)}</strong>.
                 </p>
               ))}
             </li>
@@ -429,8 +441,9 @@ function Questions({ run, outreach }) {
       <ol className="qs">
         {could.slice(0, 6).map((c, i) => (
           <li key={i}>
-            <p className="q-change" style={{ margin: 0 }}>
-              If {c.if}, the outcome becomes <strong>{sentence(c.outcome)}</strong>.
+            <p className="q-change wrap-any" style={{ margin: 0 }}>
+              {`If ${conditionWords(c.if, run)}, the outcome becomes `}
+              <strong>{sentence(c.outcome)}</strong>.
             </p>
           </li>
         ))}
@@ -475,7 +488,7 @@ function piecesOf(run, stages) {
     if (!a || !(a.duration_seconds > 0)) continue
     const names = ids.map((x) => by[x]?.name).filter(Boolean)
     const what = ids.map((x) => by[x]?.result).filter(Boolean)
-    out.push({ key: id, name: PIECE_NAMES[id] || names.join(' and ') || a.name, secs: a.duration_seconds, what: [...new Set(what)].join('. '), icon: AGENT_ICONS[id] || 'doc' })
+    out.push({ key: id, name: PIECE_NAMES[id] || names.join(' and ') || a.name, secs: a.duration_seconds, what: plainText([...new Set(what)].join('. '), run), icon: AGENT_ICONS[id] || 'doc' })
   }
   return out
 }
@@ -600,12 +613,12 @@ function Sources({ evidence }) {
           </h2>
           <div className="discs disc-row" aria-hidden="true">
             {groups.map(([k, n], i) => (
-              <div key={k} className="disc" style={{ flexBasis: Math.round(50 * Math.sqrt(n)), background: k === 'pages' ? '#FF4D2E' : '#14121F', animationDelay: `${(i * 0.12).toFixed(2)}s` }} />
+              <div key={k} className={`disc${k === 'pages' ? ' disc-or' : ''}`} style={{ '--b': `${Math.round(50 * Math.sqrt(n))}px`, animationDelay: `${(i * 0.12).toFixed(2)}s` }} />
             ))}
           </div>
           <div className="discs disc-labels">
             {groups.map(([k, n, label]) => (
-              <p key={k} style={{ flexBasis: Math.round(50 * Math.sqrt(n)) }}>
+              <p key={k} style={{ '--b': `${Math.round(50 * Math.sqrt(n))}px` }}>
                 <strong className="num">{n}</strong>
                 {label}
               </p>
@@ -748,7 +761,7 @@ export default function Result({ run }) {
           <p className="hero-sub">{sub}</p>
           {outcome?.reason && (
             <p className="hero-rule">
-              Rule {outcome.rule}: {outcome.reason}
+              Rule {outcome.rule}: {reasonWords(outcome.reason, run)}
             </p>
           )}
           <div className="hero-btns">
@@ -775,10 +788,10 @@ export default function Result({ run }) {
           )}
           <CheckNotice cc={run.cross_check} />
         </div>
-        {outcome && <Gauge strength={run.evidence_strength} rejectedMatches={rejectedMatches} />}
+        {outcome && <Gauge strength={run.evidence_strength} rejectedMatches={rejectedMatches} run={run} />}
       </section>
 
-      <ResearchPath research={run.research} />
+      <ResearchPath run={run} />
 
       {(run.reasons || run.need_matrix) && (
         <section className="pad sec">

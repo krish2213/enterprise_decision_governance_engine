@@ -15,13 +15,17 @@ const MARKS = {
 
 export function StateRow({ mark = 'alert', title, text, action, size = 44, as: Tag = 'li' }) {
   return (
-    <Tag style={Tag === 'li' ? undefined : { display: 'flex', alignItems: 'center', gap: 20, minHeight: 92, padding: '14px 0', borderTop: '1px solid var(--line)' }}>
+    <Tag className={Tag === 'li' ? undefined : 'srow-row'}>
       {MARKS[mark](size)}
       <div style={{ flex: 1, minWidth: 0 }}>
         <p className="t">{title}</p>
         {text && <p className="d">{text}</p>}
       </div>
-      {action}
+      {action && (
+        <div className="srow-a" style={{ '--m': `${size + 20}px` }}>
+          {action}
+        </div>
+      )}
     </Tag>
   )
 }

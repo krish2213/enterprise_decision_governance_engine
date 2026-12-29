@@ -133,11 +133,11 @@ function Graph({ stages }) {
 }
 
 // Newest first; an identical outcome line is shown once.
-function feedOf(events, startedAt) {
+function feedOf(events, startedAt, run) {
   const seen = new Set()
   const out = []
   for (const e of events || []) {
-    const w = eventWords(e)
+    const w = eventWords(e, run)
     if (!w.text) continue
     const key = `${e.kind}|${w.text}`
     if (e.kind === 'milestone' && seen.has(key)) continue
@@ -265,7 +265,7 @@ export default function Running({ runId, run, onFinished }) {
     sub = `Stage ${current + 1} of ${total}`
   }
   const left = done ? 0 : 1 - finished / total
-  const feed = useMemo(() => feedOf(p?.events, p?.started_at), [p])
+  const feed = useMemo(() => feedOf(p?.events, p?.started_at, run), [p, run])
   const cross = stages.find((s) => s.key === 'cross_check')
 
   return (

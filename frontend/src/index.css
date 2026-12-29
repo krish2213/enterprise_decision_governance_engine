@@ -371,13 +371,18 @@ svg {
   margin: 0;
   padding: 0;
 }
-.srow > li {
+.srow > li,
+.srow-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 20px;
   min-height: 92px;
   padding: 14px 0;
   border-top: 1px solid var(--line);
+}
+.srow-a {
+  flex: none;
 }
 .srow .t {
   margin: 0;
@@ -1017,6 +1022,8 @@ svg {
   box-shadow: inset 0 0 0 2px var(--fail);
 }
 .orb {
+  /* sized and placed inline; the global svg max-width would squash it off-centre */
+  max-width: none;
   animation: orb 1.6s linear infinite;
 }
 @keyframes orb {
@@ -1590,11 +1597,15 @@ svg {
   border-bottom: 2px solid var(--ink);
 }
 .disc {
-  flex: 0 1 auto;
+  flex: 0 1 var(--b);
   aspect-ratio: 2 / 1;
+  background: var(--ink);
   border-radius: 999px 999px 0 0;
   animation: disc 0.7s cubic-bezier(0.2, 0, 0.1, 1) backwards;
   transform-origin: bottom;
+}
+.disc-or {
+  background: var(--orange);
 }
 @keyframes disc {
   from {
@@ -1606,7 +1617,7 @@ svg {
 }
 .disc-labels p {
   margin: 0;
-  flex: 0 1 auto;
+  flex: 0 1 var(--b);
   min-width: 72px;
   text-align: center;
   font-size: 15px;
@@ -2424,14 +2435,44 @@ svg {
   font-size: 12.5px;
 }
 .doc-list,
-.doc-ol {
+.doc-ol,
+.doc-ul {
   margin: 0;
   padding-left: 20px;
   line-height: 1.55;
 }
 .doc-list li,
-.doc-ol li {
+.doc-ol li,
+.doc-ul li {
   margin-top: 4px;
+}
+.doc-cq {
+  margin-top: 6px;
+}
+.doc-cq .q {
+  font-size: 14px;
+}
+.doc-cq .src {
+  font-size: 12.5px;
+}
+.doc-np {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  line-height: 1.55;
+}
+.doc-np li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 6px;
+}
+.doc-np li > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.doc-np li > span {
+  min-width: 0;
 }
 .doc-dec {
   display: grid;
@@ -2586,9 +2627,54 @@ svg {
   .discs {
     gap: 8px;
   }
+  /* equal columns, so each label stays under its disc and none runs past the screen */
+  .disc-row .disc {
+    flex: 1 1 0;
+    min-width: 0;
+    aspect-ratio: auto;
+    display: flex;
+    justify-content: center;
+    align-items: flex-end;
+    background: none;
+    border-radius: 0;
+  }
+  .disc-row .disc::before {
+    content: '';
+    width: min(100%, var(--b));
+    aspect-ratio: 2 / 1;
+    border-radius: 999px 999px 0 0;
+    background: var(--ink);
+  }
+  .disc-row .disc-or::before {
+    background: var(--orange);
+  }
+  /* the action goes below the text, lined up with it */
+  .srow-a {
+    flex: 1 1 100%;
+    margin-top: -6px;
+    padding-left: var(--m, 64px);
+  }
   .disc-labels p {
+    flex: 1 1 0;
     min-width: 0;
     font-size: 13px;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+  }
+  /* the result text goes below the arc; only the seconds and the name stay inside */
+  .arc-mid {
+    position: static;
+    margin-top: -86px;
+  }
+  .an {
+    line-height: 52px;
+  }
+  .arc-name {
+    line-height: 26px;
+    white-space: nowrap;
+  }
+  .arc-what {
+    margin-top: 14px;
   }
   .disc-labels strong {
     font-size: 22px;

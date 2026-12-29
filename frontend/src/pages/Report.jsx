@@ -4,8 +4,9 @@ import { Icon, NotProven, Proven, Alert } from '../components/Icon'
 import Loading from '../components/Loading'
 import { ErrorState } from '../components/States'
 import { longDate, sentence } from '../lib/format'
+import { conditionWords, holdWords, plainText, reasonWords } from '../lib/plain'
 import { useApi } from '../lib/useApi'
-import { ErrorRows, Gauge, claimRows, headline } from './Result'
+import { ErrorRows, Gauge, claimRows, headline, sourceOf } from './Result'
 
 // The PDFs: the final report (design: Report1 and Report2), and the error log. Each is a
 // page laid out for A4 print; "Download PDF" opens the browser's print dialog, where
@@ -43,7 +44,17 @@ function Mark({ ok, label }) {
 
 const CHECK_NAMES = { size: 'Company size', distress: 'Financial distress', regulation: 'Unsupported regulations' }
 
-function checkRow(name, c) {
+function SourceText({ src }) {
+  if (!src) return null
+  return (
+    <p className="src">
+      {src.label}
+      {src.url ? `, ${src.url.replace(/^https?:\/\//, '').slice(0, 80)}` : ''}
+    </p>
+  )
+}
+
+function checkRow(name, c, run) {
   const status = c?.status
   let finding = ''
   if (name === 'size') {
@@ -53,6 +64,19 @@ function checkRow(name, c) {
         : status === 'unknown'
           ? 'The sources that could show it failed'
           : 'No headcount was quoted'
+    if (c?.quote) {
+      finding = (
+        <>
+          {finding}
+          <div className="doc-cq">
+            <p className="q">
+              <span className="hl">{c.quote}</span>
+            </p>
+            <SourceText src={sourceOf(run, c.source_id)} />
+          </div>
+        </>
+      )
+    }
   } else if (name === 'distress') {
     finding = status === 'proven' ? `A dated sign of distress${c.date ? ` (${c.date})` : ''}` : status === 'unknown' ? 'The sources that could show it failed' : 'No proven sign of distress found'
   } else if (name === 'regulation') {
@@ -68,7 +92,7 @@ function checkRow(name, c) {
     ),
     unknown: <Mark label="Unknown" />,
     disputed: <Mark label="Disputed" />,
-    not_found: <Mark label="Not found" />,
+    not_found: <Mark label="No proof found" />,
     not_applicable: 'Does not apply',
   }[status] || sentence(String(status || 'Not recorded').replace(/_/g, ' '))
   return [CHECK_NAMES[name] || sentence(name), finding, result]
@@ -108,7 +132,8 @@ export function ReportPage({ runId }) {
   const needs = (m?.needs || []).filter((n) => !n.unconfirmed)
   const checks = Object.entries(o?.deal_breakers || {})
   const quotes = claimRows(r).filter((c) => c.quote)
-  const notProven = (r.reasons?.hold_back || []).map((h) => h.text.replace(/^(Confirmed|Not supported):\s*/, ''))
+  const notProven = (r.reasons?.hold_back || []).map((h) => holdWords(h, r))
+  const rejectedMatches = (r.reasons?.hold_back || []).filter((h) => h.kind === 'match' && h.basis === 'cross_check').length
   const could = (o?.could_change || []).filter((c) => c.if && c.outcome)
   const questions = outreach.data?.first_call_questions || []
   const dec = decisionWords(r)
@@ -141,9 +166,9 @@ export function ReportPage({ runId }) {
             <p className="doc-kicker">Outcome</p>
             <p className="doc-out">{o?.outcome ? sentence(o.outcome) : 'No outcome recorded'}</p>
             {head && <p className="doc-p">{`${head[0]} ${head[1]}`}</p>}
-            {o?.reason && <p className="doc-small">{`Rule ${o.rule}: ${o.reason}`}</p>}
+            {o?.reason && <p className="doc-small">{`Rule ${o.rule}: ${reasonWords(o.reason, r)}`}</p>}
           </div>
-          {o && <Gauge strength={r.evidence_strength} rejectedMatches={0} />}
+          {o && <Gauge strength={r.evidence_strength} rejectedMatches={rejectedMatches} run={r} />}
         </section>
 
         {needs.length > 0 && (
@@ -192,7 +217,7 @@ export function ReportPage({ runId }) {
               </thead>
               <tbody>
                 {checks.map(([name, c]) => {
-                  const [label, finding, result] = checkRow(name, c)
+                  const [label, finding, result] = checkRow(name, c, r)
                   return (
                     <tr key={name}>
                       <th scope="row">{label}</th>
@@ -232,10 +257,11 @@ export function ReportPage({ runId }) {
         {notProven.length > 0 && (
           <section className="keep">
             <h2 className="doc-h2">What is not proven</h2>
-            <ul className="doc-list">
+            <ul className="doc-np">
               {notProven.map((t, i) => (
-                <li key={i} className="wrap-any">
-                  {t}
+                <li key={i}>
+                  <NotProven size={22} label="Not proven" />
+                  <span className="wrap-any">{t}</span>
                 </li>
               ))}
             </ul>
@@ -245,10 +271,11 @@ export function ReportPage({ runId }) {
         {could.length > 0 && (
           <section className="keep">
             <h2 className="doc-h2">What would change the outcome</h2>
-            <ul className="doc-list">
+            <ul className="doc-ul">
               {could.slice(0, 8).map((c, i) => (
                 <li key={i} className="wrap-any">
-                  If {c.if}, the outcome becomes <strong>{sentence(c.outcome)}</strong>.
+                  {`If ${conditionWords(c.if, r)}, the outcome becomes `}
+                  <strong>{sentence(c.outcome)}</strong>.
                 </li>
               ))}
             </ul>
@@ -261,7 +288,7 @@ export function ReportPage({ runId }) {
             <ol className="doc-ol">
               {questions.map((q) => (
                 <li key={q.about} className="wrap-any">
-                  {q.question}
+                  {plainText(q.question, r, { model: true })}
                 </li>
               ))}
             </ol>

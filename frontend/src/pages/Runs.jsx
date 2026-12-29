@@ -4,6 +4,7 @@ import { Icon, NotProven, Proven, Alert as AlertMark } from '../components/Icon'
 import { ErrorState, StateBlock } from '../components/States'
 import { useSession } from '../lib/backend'
 import { countWord, OUTCOMES, percent, plural, sentence, shortDate } from '../lib/format'
+import { reasonWords } from '../lib/plain'
 import { useApi } from '../lib/useApi'
 
 const ACTIVE = ['queued', 'running']
@@ -19,7 +20,7 @@ export function summaryLine(run) {
   const parts = []
   if (run.open_items === 0) parts.push('Nothing is left open.')
   else if (run.open_items > 0) parts.push(`${countWord(run.open_items)} open ${plural(run.open_items, 'item')} to settle.`)
-  else if (run.outcome_reason) parts.push(run.outcome_reason)
+  else if (run.outcome_reason) parts.push(reasonWords(run.outcome_reason, run))
   const before = run.outcome_before_research?.outcome
   const research = {
     changed_outcome: before ? `Research changed it from ${sentence(before).toLowerCase()}.` : 'Research changed the outcome.',
