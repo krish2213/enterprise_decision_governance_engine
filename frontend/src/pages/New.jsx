@@ -274,7 +274,7 @@ export default function New() {
   const { signedIn } = useSession()
   const navigate = useNavigate()
   const docs = useApi('/api/principal/documents', { skip: !signedIn })
-  const runs = useApi('/api/runs', { skip: !signedIn })
+  const runs = useApi('/api/runs?limit=1', { skip: !signedIn })
   const [company, setCompany] = useState('')
   const [touched, setTouched] = useState(false)
   const [prospect, setProspect] = useState('')

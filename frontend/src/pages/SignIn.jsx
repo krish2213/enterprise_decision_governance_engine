@@ -12,7 +12,7 @@ function usePublicRuns(ready) {
   useEffect(() => {
     if (!ready) return undefined
     const ctrl = new AbortController()
-    fetch('/api/runs', { headers: { Accept: 'application/json' }, signal: ctrl.signal })
+    fetch('/api/runs?limit=1', { headers: { Accept: 'application/json' }, signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setHas(Boolean(d?.runs?.length)))
       .catch(() => {})

@@ -1,11 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
 import { Icon } from '../components/Icon'
+import SidePanel from '../components/SidePanel'
 import { ErrorState, StateBlock } from '../components/States'
 import { clock, plural, sentence, shortDate } from '../lib/format'
 import { plainText } from '../lib/plain'
 import { useApi } from '../lib/useApi'
+import { useMedia } from '../lib/useMedia'
+import { usePaged } from '../lib/usePaged'
+
+const PAGE = 20
+const PANEL_FROM = 5 // on phones, a list this long opens in the side panel
 
 // Audit log (design: Audit.dc.html): choose a run, then its chain of who did what, when
 // and why. Every line is built from the stored audit event; nothing is added for older
@@ -96,8 +102,8 @@ function runLine(r) {
   return 'Finished'
 }
 
-function Chain({ runId, filter }) {
-  const { data, error, loading, reload } = useApi(`/api/runs/${encodeURIComponent(runId)}`)
+function Chain({ run, filter }) {
+  const { data, error, loading, reload } = run
   if (loading && !data) return <p className="muted">Loading the events.</p>
   if (error) return <ErrorState error={error} onRetry={reload} />
   const all = data?.audit || []
@@ -140,13 +146,84 @@ function Chain({ runId, filter }) {
   )
 }
 
+// Search, the runs (newest first) and "Show more": in the side column, or in the panel.
+function RunPicker({ text, onText, list, chosen, onChoose }) {
+  const runs = list.bodies.flatMap((b) => b.runs || [])
+  return (
+    <>
+      <div className="au-q">
+        <label className="label" htmlFor="aq">
+          Search by company name
+        </label>
+        <input id="aq" className="field" type="search" autoComplete="off" value={text} onChange={(e) => onText(e.target.value)} />
+      </div>
+      {list.loading && !list.head && <p className="muted">Loading runs.</p>}
+      {list.error && <ErrorState error={list.error} onRetry={list.reload} />}
+      {list.head && !runs.length && <p className="muted">No company name contains that.</p>}
+      <ul>
+        {runs.map((r) => {
+          const on = r.run_id === chosen
+          return (
+            <li key={r.run_id}>
+              <button type="button" aria-current={on ? 'true' : undefined} className={on ? 'on' : ''} onClick={() => onChoose(r.run_id)}>
+                <strong className="wrap-any">{r.org_name}</strong>
+                <span>{shortDate(r.created_at)}</span>
+                <span className="au-st">{runLine(r)}</span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      {list.moreError && (
+        <p className="error-text" role="alert">
+          The next runs did not load. Try again.
+        </p>
+      )}
+      {list.hasMore && (
+        <button type="button" className="btn btn-sm au-more" onClick={list.more} disabled={list.loadingMore}>
+          {list.loadingMore ? 'Loading' : 'Show more'}
+        </button>
+      )}
+    </>
+  )
+}
+
 export default function Audit() {
-  const runs = useApi('/api/runs')
   const [params, setParams] = useSearchParams()
+  const q = params.get('q') || ''
+  const list = usePaged(`/api/runs?by=run${q ? `&q=${encodeURIComponent(q)}` : ''}`, { first: PAGE, step: PAGE })
+  const first = list.head?.runs?.[0]?.run_id
+  const chosen = params.get('run') || first
+  const chosenRun = useApi(chosen ? `/api/runs/${encodeURIComponent(chosen)}` : null, { skip: !chosen })
+  const run = chosenRun.data
   const [filter, setFilter] = useState('all')
-  const list = useMemo(() => [...(runs.data?.runs || [])].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))), [runs.data])
-  const chosen = params.get('run') || list[0]?.run_id
-  const run = list.find((r) => r.run_id === chosen)
+  const phone = useMedia('(max-width: 900px)')
+  const [picking, setPicking] = useState(false)
+  const total = list.head?.total ?? 0
+  const inPanel = phone && (total >= PANEL_FROM || list.hasMore)
+  const readOnly = list.head?.read_only
+  const none = list.head && (list.head.total_runs ?? 0) === 0
+
+  const [text, setText] = useState(q)
+  useEffect(() => setText(q), [q])
+  useEffect(() => {
+    if (text.trim() === q) return undefined
+    const t = setTimeout(() => {
+      const next = new URLSearchParams(params)
+      if (text.trim()) next.set('q', text.trim())
+      else next.delete('q')
+      setParams(next, { replace: true })
+    }, 300)
+    return () => clearTimeout(t)
+  }, [text]) // keep the address in step with the box
+
+  const choose = (id) => {
+    const next = new URLSearchParams(params)
+    next.set('run', id)
+    setParams(next)
+    setPicking(false)
+  }
+  const picker = <RunPicker text={text} onText={setText} list={list} chosen={chosen} onChoose={choose} />
 
   return (
     <main id="main" className="pad au">
@@ -159,47 +236,48 @@ export default function Audit() {
           </button>
         )}
       </div>
-      {runs.data?.read_only && (
+      {readOnly && (
         <p className="notice no-print" role="note" style={{ marginTop: 20 }}>
           Public samples only, with names hidden. <Link to="/signin">Sign in</Link> to see every run.
         </p>
       )}
-      {runs.loading && !runs.data && <p className="muted">Loading runs.</p>}
-      {runs.error && <ErrorState error={runs.error} onRetry={runs.reload} />}
-      {runs.data && !list.length && (
-        <StateBlock
-          mark="waiting"
-          title="No runs yet"
-          text="The audit log fills in as analyses run and people decide."
-          action={
-            <Link to="/new" className="btn btn-sm">
-              New analysis
-            </Link>
-          }
-        />
+      {list.loading && !list.head && <p className="muted">Loading runs.</p>}
+      {list.error && !list.head && <ErrorState error={list.error} onRetry={list.reload} />}
+      {none && (
+        <div style={{ marginTop: 32 }}>
+          <StateBlock
+            mark="waiting"
+            title="No runs yet"
+            text="The audit log fills in as analyses run and people decide."
+            action={
+              <Link to="/new" className="btn btn-sm">
+                New analysis
+              </Link>
+            }
+          />
+        </div>
       )}
-      {list.length > 0 && (
+      {list.head && !none && (
         <div className="au-grid">
-          <nav aria-label="Runs" className="au-runs no-print">
-            <ul>
-              {list.map((r) => {
-                const on = r.run_id === chosen
-                return (
-                  <li key={r.run_id}>
-                    <button type="button" aria-current={on ? 'true' : undefined} className={on ? 'on' : ''} onClick={() => setParams({ run: r.run_id })}>
-                      <strong className="wrap-any">{r.org_name}</strong>
-                      <span className="num">{shortDate(r.created_at)}</span>
-                      <span className="au-st">{runLine(r)}</span>
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          </nav>
+          {inPanel ? (
+            <div className="au-pick no-print">
+              <button type="button" id="au-pick" className="btn" onClick={() => setPicking(true)}>
+                Choose a run
+              </button>
+              <span className="muted">
+                {total} {plural(total, 'run')}
+              </span>
+            </div>
+          ) : (
+            <nav aria-label="Runs" className="au-runs no-print">
+              {picker}
+            </nav>
+          )}
           <section aria-label={run ? `Events for ${run.org_name}` : 'Events'}>
             {run && (
-              <p className="print-only au-print-h">
-                {run.org_name}, {shortDate(run.created_at)}
+              <p className={`au-run-h${inPanel ? '' : ' print-only'}`}>
+                <strong className="wrap-any">{run.org_name}</strong>
+                {shortDate(run.started_at || run.created_at) && <span>, {shortDate(run.started_at || run.created_at)}</span>}
               </p>
             )}
             <div className="chips no-print" role="group" aria-label="Show">
@@ -209,9 +287,16 @@ export default function Audit() {
                 </button>
               ))}
             </div>
-            {run ? <Chain key={run.run_id} runId={run.run_id} filter={filter} /> : <p className="muted">That run is not in the list.</p>}
+            {chosen ? <Chain key={chosen} run={chosenRun} filter={filter} /> : <p className="muted">Choose a run to see its events.</p>}
           </section>
         </div>
+      )}
+      {inPanel && picking && (
+        <SidePanel open onClose={() => setPicking(false)} title="Runs" subtitle={`${total} ${plural(total, 'run')}`} returnFocusId="au-pick">
+          <nav aria-label="Runs" className="au-runs">
+            {picker}
+          </nav>
+        </SidePanel>
       )}
     </main>
   )
