@@ -22,7 +22,7 @@ function usePublicRuns(ready) {
 }
 
 export default function SignIn() {
-  const { ready, state, elapsed } = useBackend()
+  const { ready, state } = useBackend()
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
   const [error, setError] = useState(null)
@@ -53,7 +53,7 @@ export default function SignIn() {
     }
   }
 
-  if (busy && !ready) return <Loading process="wake" elapsed={elapsed} />
+  if (busy && !ready) return <Loading process="wake" />
   if (busy) return <Loading process="signin" />
 
   return (
@@ -131,7 +131,7 @@ export default function SignIn() {
           </div>
           {!ready && state !== 'unreachable' && (
             <p className="hint" style={{ marginTop: 18 }}>
-              Waking up the server. You can fill this in meanwhile.
+              Getting edge ready. You can fill this in meanwhile.
             </p>
           )}
           {state === 'unreachable' && (

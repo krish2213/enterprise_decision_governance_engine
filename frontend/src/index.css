@@ -465,126 +465,121 @@ svg {
   max-width: 760px;
 }
 
-/* ── loading: the two halves ── */
-.scene {
-  font-size: 16px;
-  position: relative;
-  min-height: 100vh;
-  padding: 64px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 420px minmax(0, 1fr);
-  align-items: center;
-  overflow: hidden;
-  background: #fff;
-}
-.scene .cut {
-  position: absolute;
+/* ── loading (design: signin/loading.html) ── */
+/* Covers the window, so every loading step sits in the same place. Invisible and
+   click-through for its first 300 ms: a quick load never flashes it. */
+.ld-screen {
+  position: fixed;
   inset: 0;
-  background: var(--panel-2);
-  clip-path: polygon(calc(50% + 23.3vh) 0, 100% 0, 100% 100%, calc(50% - 23.3vh) 100%);
+  z-index: 60;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
 }
-.scene .bigm {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 420px;
-  height: 420px;
-  transform: translate(-50%, -50%);
+.ld-screen[data-shown] {
+  background: #fff;
+  pointer-events: auto;
+}
+.ld-mark {
+  width: clamp(132px, 18vmin, 184px);
+  height: auto;
   overflow: visible;
 }
-.scene .lh {
-  margin: 0;
-  font-size: 72px;
-  line-height: 0.98;
-  letter-spacing: -0.045em;
+.ld-turn {
+  transform-origin: 255.75px 255.5px;
+  animation: ld-turn 5.6s linear infinite;
+}
+/* Name inside the shorthand: the build's minifier turns a nameless one into "none". */
+.ld-a {
+  animation: ld-a 2.8s linear infinite;
+}
+.ld-b {
+  animation: ld-b 2.8s linear infinite;
+}
+/* The halves close into one circle, the circle turns half way, the halves open again. */
+@keyframes ld-turn {
+  0%,
+  8% {
+    transform: rotate(0);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.3, 1);
+  }
+  44%,
+  58% {
+    transform: rotate(180deg);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.3, 1);
+  }
+  94%,
+  100% {
+    transform: rotate(360deg);
+  }
+}
+@keyframes ld-a {
+  0% {
+    transform: none;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.4, 1);
+  }
+  42%,
+  58% {
+    transform: translate(18.3px, -39.4px);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.4, 1);
+  }
+  100% {
+    transform: none;
+  }
+}
+@keyframes ld-b {
+  0% {
+    transform: none;
+    animation-timing-function: cubic-bezier(0.45, 0, 0.4, 1);
+  }
+  42%,
+  58% {
+    transform: translate(-18.3px, 39.4px);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.4, 1);
+  }
+  100% {
+    transform: none;
+  }
+}
+.ld-title {
+  margin: 44px 0 0;
+  font-size: clamp(28px, 4vw, 38px);
+  line-height: 1.1;
+  letter-spacing: -0.035em;
   font-weight: 600;
-  text-wrap: balance;
 }
-.scene .ls {
-  margin: 22px 0 0;
-  font-size: 20px;
-  line-height: 1.45;
-  max-width: 20em;
-  color: var(--body);
-}
-.scene .quote {
-  margin: 0;
-  font-family: var(--serif);
-  font-size: 34px;
-  line-height: 1.35;
-  letter-spacing: -0.01em;
-  text-wrap: balance;
-}
-.sweep {
-  background-image: linear-gradient(var(--quote), var(--quote));
-  background-repeat: no-repeat;
-  background-size: 100% 100%;
-  animation: sweep 6s linear infinite;
-}
-.slide2 {
-  animation: slide2 6s cubic-bezier(0.6, 0, 0.15, 1) infinite;
-}
-@keyframes sweep {
-  0%,
-  6% {
-    background-size: 0 100%;
-  }
-  40%,
-  100% {
-    background-size: 100% 100%;
-  }
-}
-@keyframes slide2 {
-  0%,
-  38% {
-    transform: translate(-112px, 240px);
-    opacity: 0;
-  }
-  42% {
-    opacity: 1;
-  }
-  58%,
-  100% {
-    transform: none;
-    opacity: 1;
-  }
-}
-.scene .elapsed {
-  margin: 14px 0 0;
-  font-size: 15px;
+/* One line tall, as in the design; a line that wraps on a phone hangs below instead of
+   pushing the mark up, so moving between loading steps never shifts it. */
+.ld-tip {
+  margin: 12px 0 0;
+  height: 1.5em;
+  font-size: 18px;
+  line-height: 1.5;
   color: var(--muted);
+  max-width: 420px;
 }
-.scene .actions {
-  margin-top: 26px;
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
+.ld-tip span {
+  display: block;
+  animation: ld-tip 0.5s ease-out;
 }
-@media (max-width: 1100px) {
-  .scene {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: flex-start;
-    padding: 32px 24px;
-    gap: 28px;
+@keyframes ld-tip {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
   }
-  .scene .cut {
-    display: none;
-  }
-  .scene .bigm {
-    position: static;
-    transform: none;
-    width: 150px;
-    height: 150px;
-    order: -1;
-    margin-left: -14px;
-  }
-  .scene .lh {
-    font-size: 46px;
-  }
-  .scene .quote {
-    font-size: 26px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ld-turn,
+  .ld-a,
+  .ld-b,
+  .ld-tip span {
+    animation: none;
   }
 }
 

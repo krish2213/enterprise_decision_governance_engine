@@ -112,7 +112,7 @@ export default function Shell() {
         </>
       )
     }
-    return <Loading process="wake" elapsed={elapsed} />
+    return <Loading process="wake" />
   }
   return (
     <>
