@@ -519,16 +519,12 @@ def get_status(org_name):
     return jsonify(_viewer_payload(_status_payload(run) if run else dict(_EMPTY_STATUS)))
 
 
-@app.route("/api/runs", methods=["GET"])
-def list_runs():
-    """Past runs, newest first: all with the code; for visitors, public samples only."""
+def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
+    """The runs-list row for each run, in the order given (fields unchanged)."""
     from edge.needs import evidence_summary
     from edge.public_view import cross_check_counts, evidence_strength, run_summary
     from edge.run_view import outcome_row, research_row
 
-    repo = _repo()
-    public = repo.public_run_ids()
-    runs = repo.list_runs(limit=50, run_ids=None if _owner() else public)
     ids = [r["run_id"] for r in runs]
     arts = repo.artifacts_for(
         ids, ("pipeline", "need_matrix", "cross_check", "research", "outcome")
@@ -553,7 +549,109 @@ def list_runs():
             | outcome_row(a.get("outcome"), matrix, cc)
         )
         rows.append(row)
-    return jsonify({"runs": rows, "read_only": not _owner()})
+    return rows
+
+
+def _visible_heads(repo) -> tuple[list[dict], set[str]]:
+    """Every run the viewer may see (visitors: public samples only), newest first."""
+    public = repo.public_run_ids()
+    return repo.list_run_heads(None if _owner() else public), public
+
+
+@app.route("/api/runs", methods=["GET"])
+def list_runs():
+    """Runs, paged by prospect (the latest run decides the order): each prospect's
+    latest run and up to two earlier ones. ?q= searches company names, ?filter=
+    waiting|decided|all (default all), ?offset= and ?limit= (prospects, default 10).
+    ?by=run lists single runs instead, newest first (?q=, ?offset=, ?limit=, default 20).
+    All with the code; for visitors, public samples only, with public totals."""
+    from edge import run_list
+
+    repo = _repo()
+    heads, public = _visible_heads(repo)
+    q = str(request.args.get("q", ""))[:200]
+    if request.args.get("by") == "run":
+        offset, limit = run_list.page_args(request.args, run_list.RUN_PAGE)
+        found = [h for h in heads if run_list.matches(h["org_name"], q)]
+        pg = run_list.page_runs(found, offset, limit)
+        runs = repo.runs_by_ids([h["run_id"] for h in pg["page"]])
+        return jsonify(
+            {
+                "runs": _run_rows(repo, runs, public),
+                "total": pg["total"],
+                "total_runs": len(heads),
+                "offset": offset,
+                "limit": limit,
+                "next_offset": pg["next_offset"],
+                "q": q,
+                "read_only": not _owner(),
+            }
+        )
+    filt = request.args.get("filter", "all")
+    if filt not in run_list.FILTERS:
+        return jsonify({"success": False, "error": "filter must be waiting, decided or all."}), 400
+    offset, limit = run_list.page_args(request.args, run_list.PROSPECT_PAGE)
+    pg = run_list.page_prospects(heads, q, filt, offset, limit)
+    shown = [(p, True) for p in pg["pinned"]] + [(p, False) for p in pg["page"]]
+    prospects, ids = [], []
+    for p, pinned in shown:
+        first = p["run_ids"][: 1 + run_list.EARLIER_SHOWN]
+        ids += first
+        prospects.append(
+            {
+                "name": p["name"],
+                "key": p["key"],
+                "run_count": len(p["run_ids"]),
+                "run_ids": first,
+                "pinned": pinned,
+            }
+        )
+    return jsonify(
+        {
+            "runs": _run_rows(repo, repo.runs_by_ids(ids), public),
+            "prospects": prospects,
+            "counts": pg["counts"],
+            "total": pg["total"],
+            "total_runs": len(heads),
+            "offset": offset,
+            "limit": limit,
+            "next_offset": pg["next_offset"],
+            "filter": filt,
+            "q": q,
+            "read_only": not _owner(),
+        }
+    )
+
+
+@app.route("/api/prospect-runs", methods=["GET"])
+def prospect_runs():
+    """One prospect's runs, newest first, paged (?name=, ?offset=, ?limit=, default 20).
+    Visitors see its public samples only; a prospect with none answers like a missing
+    one (404)."""
+    from edge import run_list
+
+    repo = _repo()
+    heads, public = _visible_heads(repo)
+    key = run_list.prospect_key(request.args.get("name", ""))
+    mine = [h for h in heads if key and run_list.prospect_key(h["org_name"]) == key]
+    if not mine:
+        return jsonify({"success": False, "error": "No runs for this company."}), 404
+    offset, limit = run_list.page_args(request.args, run_list.RUN_PAGE)
+    pg = run_list.page_runs(mine, offset, limit)
+    runs = repo.runs_by_ids([h["run_id"] for h in pg["page"]])
+    return jsonify(
+        {
+            "name": mine[0]["org_name"],
+            "key": key,
+            "total": pg["total"],
+            "latest_run_id": mine[0]["run_id"],
+            "runs": _run_rows(repo, runs, public),
+            "offset": offset,
+            "limit": limit,
+            "next_offset": pg["next_offset"],
+            "read_only": not _owner(),
+        }
+    )
 
 
 def _run_seconds(run: dict, state: dict) -> float | None:
