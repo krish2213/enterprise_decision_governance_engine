@@ -60,7 +60,7 @@ export default function SignIn() {
     <main style={{ position: 'relative', minHeight: '100vh', overflow: 'hidden' }}>
       <div className="acut" aria-hidden="true" />
       {/* The two halves of the edge mark, as decoration only. */}
-      <svg className="big" viewBox="104 48 364 415" aria-hidden="true" focusable="false">
+      <svg className="sign-halves" viewBox="104 48 364 415" aria-hidden="true" focusable="false">
         <path d="M299 113 A191.5 191.5 0 0 0 138 459 Z" fill="#FFFFFF" />
         <path className="bh" d="M374 52 A191.5 191.5 0 0 1 212 398 Z" fill="#FF4D2E" />
       </svg>
