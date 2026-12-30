@@ -12,7 +12,7 @@ function usePublicRuns(ready) {
   useEffect(() => {
     if (!ready) return undefined
     const ctrl = new AbortController()
-    fetch('/api/runs', { headers: { Accept: 'application/json' }, signal: ctrl.signal })
+    fetch('/api/runs?limit=1', { headers: { Accept: 'application/json' }, signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setHas(Boolean(d?.runs?.length)))
       .catch(() => {})
@@ -60,7 +60,7 @@ export default function SignIn() {
     <main style={{ position: 'relative', minHeight: '100vh', overflow: 'hidden' }}>
       <div className="acut" aria-hidden="true" />
       {/* The two halves of the edge mark, as decoration only. */}
-      <svg className="big" viewBox="104 48 364 415" aria-hidden="true" focusable="false">
+      <svg className="sign-halves" viewBox="104 48 364 415" aria-hidden="true" focusable="false">
         <path d="M299 113 A191.5 191.5 0 0 0 138 459 Z" fill="#FFFFFF" />
         <path className="bh" d="M374 52 A191.5 191.5 0 0 1 212 398 Z" fill="#FF4D2E" />
       </svg>

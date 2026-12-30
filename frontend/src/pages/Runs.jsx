@@ -1,13 +1,22 @@
-import { Link, useSearchParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
 import { Icon, NotProven, Proven, Alert as AlertMark } from '../components/Icon'
+import RunHistory from '../components/RunHistory'
 import { ErrorState, StateBlock } from '../components/States'
 import { useSession } from '../lib/backend'
 import { countWord, OUTCOMES, percent, plural, sentence, shortDate } from '../lib/format'
 import { reasonWords } from '../lib/plain'
-import { useApi } from '../lib/useApi'
+import { ACTIVE } from '../lib/runWords'
+import { usePaged } from '../lib/usePaged'
 
-const ACTIVE = ['queued', 'running']
+const PAGE = 10
+const CONTROLS_MIN = 6 // fewer prospects than this: no search or filters (the server agrees)
+const FILTERS = [
+  ['waiting', 'Waiting for you'],
+  ['decided', 'Decided'],
+  ['all', 'All'],
+]
 
 // One line about the latest run, built only from stored fields: what is left open, then
 // what research did. Never says research changed the outcome unless it did.
@@ -101,7 +110,7 @@ function EarlierMark({ run }) {
   return run.outcome && run.outcome !== 'Insufficient Evidence' ? <Proven size={20} /> : <NotProven size={20} />
 }
 
-function Prospect({ runs, signedIn }) {
+function Prospect({ prospect, runs, signedIn, onShowAll }) {
   const [latest, ...earlier] = runs
   const id = encodeURIComponent(latest.run_id)
   const running = ACTIVE.includes(latest.status)
@@ -188,40 +197,113 @@ function Prospect({ runs, signedIn }) {
             </Link>
           </li>
         ))}
+        {prospect.run_count > runs.length && (
+          <li>
+            <button type="button" id={`all-${encodeURIComponent(prospect.key)}`} className="linkbtn earlier-all" onClick={() => onShowAll(prospect)}>
+              Show all {prospect.run_count} runs
+            </button>
+          </li>
+        )}
       </ul>
     </section>
   )
 }
 
-// Group by prospect (the latest run decides the order), newest first.
-export function groupRuns(runs) {
-  const groups = new Map()
-  for (const r of runs || []) {
-    const key = String(r.org_name || '').trim().toLowerCase()
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(r)
+// The prospects of every loaded page, in order, each with its shown runs (latest first).
+export function prospectsOf(bodies) {
+  const byId = new Map()
+  for (const b of bodies) for (const r of b.runs || []) byId.set(r.run_id, r)
+  const out = []
+  for (const b of bodies) {
+    for (const p of b.prospects || []) {
+      const runs = (p.run_ids || []).map((id) => byId.get(id)).filter(Boolean)
+      if (runs.length) out.push({ prospect: p, runs })
+    }
   }
-  const out = [...groups.values()].map((g) => g.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))))
-  return out.sort((a, b) => String(b[0].created_at).localeCompare(String(a[0].created_at)))
+  return out
+}
+
+function Controls({ text, onText, filter, counts, onFilter }) {
+  return (
+    <div className="rc">
+      <div className="rc-q">
+        <label className="label" htmlFor="rq">
+          Search by company name
+        </label>
+        <input id="rq" className="field" type="search" autoComplete="off" value={text} onChange={(e) => onText(e.target.value)} />
+      </div>
+      <div className="chips" role="group" aria-label="Show">
+        {FILTERS.map(([k, label]) => (
+          <button key={k} type="button" className={`chip${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => onFilter(k)}>
+            {label} <span className="num">{counts?.[k] ?? 0}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
 }
 
 export default function Runs() {
   const { signedIn } = useSession()
-  const { data, error, loading, reload } = useApi('/api/runs')
-  const groups = groupRuns(data?.runs)
-  const waiting = groups.filter((g) => g[0].status === 'awaiting_approval').length
-  const readOnly = data?.read_only
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const q = params.get('q') || ''
+  const chosen = params.get('show') || ''
+  const panel = params.get('panel')
+  const shown = Math.max(PAGE, Math.min(100, Number(params.get('n')) || PAGE))
+  const list = usePaged(`/api/runs?filter=${chosen || 'default'}${q ? `&q=${encodeURIComponent(q)}` : ''}`, { first: shown, step: PAGE })
+  const head = list.head
+  const items = prospectsOf(list.bodies)
+  const readOnly = head?.read_only
   const badZohoLink = params.get('crm') === 'invalid_state'
+  const controls = (head?.overall?.all ?? 0) >= CONTROLS_MIN
+  const waiting = head?.overall?.waiting ?? 0
+
+  // The search box follows the address (Back), and the address follows the box after a
+  // short pause, without adding a history entry per key.
+  const [text, setText] = useState(q)
+  useEffect(() => setText(q), [q])
+  useEffect(() => {
+    if (text.trim() === q) return undefined
+    const t = setTimeout(() => update({ q: text.trim() || null, n: null }), 300)
+    return () => clearTimeout(t)
+  }, [text])
+
+  function update(changes, { push = false, state } = {}) {
+    const next = new URLSearchParams(params)
+    for (const [k, v] of Object.entries(changes)) {
+      if (v == null || v === '') next.delete(k)
+      else next.set(k, String(v))
+    }
+    setParams(next, { replace: !push, state })
+  }
+
+  const loaded = items.filter((i) => !i.prospect.pinned).length
+  async function showMore() {
+    await list.more()
+  }
+  useEffect(() => {
+    if (loaded > PAGE && loaded !== shown) update({ n: loaded })
+  }, [loaded])
+
+  const openPanel = (p) => update({ panel: p.name }, { push: true, state: { panel: true } })
+  const closePanel = () => {
+    if (location.state?.panel) navigate(-1)
+    else update({ panel: null })
+  }
+  const panelKey = panel ? panel.trim().toLowerCase() : ''
 
   let heading = 'Runs'
-  if (data && !readOnly) {
+  if (head && !readOnly) {
     heading =
       waiting > 0
         ? `${countWord(waiting)} ${plural(waiting, 'prospect is', 'prospects are')} waiting for your decision`
         : 'No prospect is waiting for your decision'
   }
-  if (data && readOnly) heading = 'Sample runs'
+  if (head && readOnly) heading = 'Sample runs'
+  const filter = head?.filter || chosen || 'all'
+  const empty = head && !items.length
 
   return (
     <main id="main" className="pad page">
@@ -249,7 +331,10 @@ export default function Runs() {
           </span>
         </p>
       )}
-      {loading && !data && (
+      {controls && (
+        <Controls text={text} onText={setText} filter={filter} counts={head?.counts} onFilter={(k) => update({ show: k, n: null })} />
+      )}
+      {list.loading && !head && (
         <div aria-busy="true" aria-label="Loading runs">
           {[0, 1].map((i) => (
             <section key={i} className="pros">
@@ -264,8 +349,8 @@ export default function Runs() {
           ))}
         </div>
       )}
-      {error && <ErrorState error={error} onRetry={reload} />}
-      {data && groups.length === 0 && (
+      {list.error && <ErrorState error={list.error} onRetry={list.reload} />}
+      {empty && (head.overall?.all ?? 0) === 0 && (
         <StateBlock
           mark="waiting"
           title={readOnly ? 'No sample runs yet' : 'No runs yet'}
@@ -280,14 +365,39 @@ export default function Runs() {
           }
         />
       )}
-      {groups.map((g) => (
-        <Prospect key={g[0].run_id} runs={g} signedIn={signedIn} />
+      {empty && (head.overall?.all ?? 0) > 0 && (
+        <StateBlock
+          mark="notProven"
+          title="No prospect matches"
+          text={q ? `No company name contains \u201c${q}\u201d here.` : 'No prospect is in this group.'}
+          action={
+            <button type="button" className="btn btn-sm" onClick={() => update({ q: null, show: 'all', n: null })}>
+              Show all prospects
+            </button>
+          }
+        />
+      )}
+      {items.map(({ prospect, runs }) => (
+        <Prospect key={prospect.key} prospect={prospect} runs={runs} signedIn={signedIn} onShowAll={openPanel} />
       ))}
-      {data && groups.length > 0 && (
+      {list.moreError && (
+        <p className="error-text" role="alert">
+          The next prospects did not load. Try again.
+        </p>
+      )}
+      {list.hasMore && (
+        <button type="button" className="btn" style={{ marginTop: 8 }} onClick={showMore} disabled={list.loadingMore}>
+          {list.loadingMore ? 'Loading' : 'Show more prospects'}
+        </button>
+      )}
+      {items.length > 0 && (
         <p className="muted" style={{ marginTop: 24, fontSize: 15 }}>
           Percentages are evidence strength: the share of claims a second model confirmed. They are not a chance of
           winning.
         </p>
+      )}
+      {panel && (
+        <RunHistory key={panelKey} name={panel} signedIn={signedIn} onClose={closePanel} returnFocusId={`all-${encodeURIComponent(panelKey)}`} />
       )}
     </main>
   )

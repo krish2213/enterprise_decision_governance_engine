@@ -59,6 +59,8 @@ class RunRepository(Protocol):
     def create_run(self, org_name: str, principal_name: str = "") -> str: ...
     def get_run(self, run_id: str) -> dict | None: ...
     def latest_run_for_org(self, org_name: str, run_ids: set[str] | None = None) -> dict | None: ...
+    def list_run_heads(self, run_ids: set[str] | None = None) -> list[dict]: ...
+    def runs_by_ids(self, run_ids: list[str]) -> list[dict]: ...
     def public_run_ids(self) -> set[str]: ...
     def is_public_sample(self, run_id: str) -> bool: ...
     def set_public_sample(self, run_id: str, public: bool) -> None: ...
@@ -162,6 +164,31 @@ class SqlRunRepository:
                 q = q.where(Run.id.in_(run_ids))
             rows = s.scalars(q.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit)).all()
             return [self._run_dict(r) for r in rows]
+
+    def list_run_heads(self, run_ids: set[str] | None = None) -> list[dict]:
+        """Every run (with run_ids, only those), newest first, with only the fields
+        the runs list pages on. No limit: paging happens on these (edge/run_list.py)."""
+        if run_ids is not None and not run_ids:
+            return []
+        with self._session() as s:
+            q = select(Run.id, Run.org_name, Run.status, Run.created_at)
+            if run_ids is not None:
+                q = q.where(Run.id.in_(run_ids))
+            rows = s.execute(q.order_by(Run.created_at.desc(), Run.id.desc())).all()
+        return [
+            {"run_id": i, "org_name": o, "status": st, "created_at": _iso(c)}
+            for i, o, st, c in rows
+        ]
+
+    def runs_by_ids(self, run_ids: list[str]) -> list[dict]:
+        """Full run dicts for these ids, in the order given (unknown ids skipped)."""
+        if not run_ids:
+            return []
+        with self._session() as s:
+            found = {
+                r.id: self._run_dict(r) for r in s.scalars(select(Run).where(Run.id.in_(run_ids)))
+            }
+        return [found[i] for i in run_ids if i in found]
 
     # ── public samples (owner, 2026-12-26) ──────────────────────────────────
     # A run is private unless the owner marks it as a public sample. The setting is an

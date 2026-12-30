@@ -384,7 +384,7 @@ svg {
 }
 /* The two halves of the mark. Bottom right, in full; shorter windows shrink them so they
    stay clear of the headline above. */
-.big {
+.sign-halves {
   position: absolute;
   right: max(48px, calc(50% - 616px));
   bottom: 7vh;
@@ -411,7 +411,7 @@ svg {
   }
   .acut,
   .ar,
-  .big {
+  .sign-halves {
     display: none;
   }
   .sign-mb {
@@ -419,7 +419,7 @@ svg {
   }
 }
 @media (max-height: 480px) {
-  .big {
+  .sign-halves {
     display: none;
   }
 }
@@ -719,6 +719,26 @@ svg {
 .earlier-link:hover strong {
   text-decoration: underline;
 }
+.earlier-all {
+  min-height: 44px;
+  font-weight: 600;
+  color: var(--ink);
+}
+/* search and filters above the prospects */
+.rc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px 24px;
+  padding-bottom: 28px;
+}
+.rc-q {
+  flex: 1 1 280px;
+  max-width: 420px;
+}
+.rc .chips {
+  margin-bottom: 0;
+}
 .skel,
 .skel-cell {
   background: var(--panel);
@@ -929,6 +949,163 @@ svg {
   from {
     transform: translateY(28px);
   }
+}
+
+/* ── side panel (a prospect's runs; the audit log's runs on phones) ── */
+.no-scroll {
+  overflow: hidden;
+}
+.side {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(460px, 100vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: #fff;
+  color: var(--ink);
+  box-shadow: -24px 0 60px rgba(20, 18, 31, 0.25);
+  animation: side-slide 0.25s cubic-bezier(0.2, 0, 0.1, 1);
+}
+.side::backdrop {
+  background: rgba(20, 18, 31, 0.55);
+  animation: veil 0.25s ease-out;
+}
+@keyframes side-slide {
+  from {
+    transform: translateX(100%);
+  }
+}
+.side-in {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.side-head {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 22px 24px 18px;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+.side-t {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+.side-sub {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+.side-x {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+}
+.side-x:hover {
+  background: var(--panel);
+}
+.side-body {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 24px 32px;
+}
+@media (max-width: 600px) {
+  .side {
+    width: 100vw;
+  }
+}
+/* one prospect's runs: by month, joined by a line as in the audit log */
+.rl-month {
+  margin: 22px 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.rl {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.rl li {
+  position: relative;
+}
+.rl li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  top: 34px;
+  bottom: 0;
+  width: 2px;
+  background: var(--ink);
+}
+.rl-a {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 0 14px;
+  padding-bottom: 20px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.rl-a:hover {
+  color: var(--ink);
+}
+.rl-a:hover .rl-o {
+  text-decoration: underline;
+}
+.rl-m {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+}
+.rl-b {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.rl-d {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 14px;
+  color: var(--muted);
+  min-height: 34px;
+}
+.rl-tag {
+  padding: 0 7px;
+  border: 1px solid var(--ink);
+  font-size: 12.5px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.rl-o {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.rl-s {
+  font-size: 15px;
+  color: var(--body);
 }
 
 /* ── shared headings ── */
@@ -2249,6 +2426,21 @@ svg {
   background: var(--ink);
   color: #fff;
 }
+.au-runs .au-q {
+  margin-bottom: 14px;
+}
+.au-more {
+  margin-top: 12px;
+}
+.au-pick {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.au-run-h {
+  margin: 0 0 16px;
+  font-size: 18px;
+}
 .au-st {
   font-weight: 600;
   margin-top: 6px;
@@ -2344,6 +2536,11 @@ svg {
     grid-auto-flow: column;
     grid-auto-columns: minmax(200px, 1fr);
     overflow-x: auto;
+  }
+  .side .au-runs ul {
+    grid-auto-flow: row;
+    grid-auto-columns: auto;
+    overflow-x: visible;
   }
   .ev {
     grid-template-columns: 34px minmax(0, 1fr);
@@ -2501,14 +2698,12 @@ svg {
 .doc-quotes .src {
   font-size: 12.5px;
 }
-.doc-list,
 .doc-ol,
 .doc-ul {
   margin: 0;
   padding-left: 20px;
   line-height: 1.55;
 }
-.doc-list li,
 .doc-ol li,
 .doc-ul li {
   margin-top: 4px;
@@ -2681,7 +2876,7 @@ svg {
     display: block;
     margin-top: 12px;
   }
-  .au-print-h {
+  .au-run-h {
     margin: 0 0 16px;
     font-size: 14pt;
     font-weight: 600;
