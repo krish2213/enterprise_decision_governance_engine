@@ -561,10 +561,12 @@ def _visible_heads(repo) -> tuple[list[dict], set[str]]:
 @app.route("/api/runs", methods=["GET"])
 def list_runs():
     """Runs, paged by prospect (the latest run decides the order): each prospect's
-    latest run and up to two earlier ones. ?q= searches company names, ?filter=
-    waiting|decided|all (default all), ?offset= and ?limit= (prospects, default 10).
-    ?by=run lists single runs instead, newest first (?q=, ?offset=, ?limit=, default 20).
-    All with the code; for visitors, public samples only, with public totals."""
+    latest run and up to two earlier ones. ?q= searches company names. ?filter=
+    waiting|decided|all|default (default all; "default" is waiting when any prospect
+    is waiting, else all; the answer's `filter` says which). ?offset= and ?limit=
+    count prospects (default 10). ?by=run lists single runs instead, newest first
+    (?q=, ?offset=, ?limit=, default 20). All with the code; for visitors, public
+    samples only, with public totals."""
     from edge import run_list
 
     repo = _repo()
@@ -589,7 +591,9 @@ def list_runs():
         )
     filt = request.args.get("filter", "all")
     if filt not in run_list.FILTERS:
-        return jsonify({"success": False, "error": "filter must be waiting, decided or all."}), 400
+        return jsonify(
+            {"success": False, "error": "filter must be waiting, decided, all or default."}
+        ), 400
     offset, limit = run_list.page_args(request.args, run_list.PROSPECT_PAGE)
     pg = run_list.page_prospects(heads, q, filt, offset, limit)
     shown = [(p, True) for p in pg["pinned"]] + [(p, False) for p in pg["page"]]
@@ -611,12 +615,13 @@ def list_runs():
             "runs": _run_rows(repo, repo.runs_by_ids(ids), public),
             "prospects": prospects,
             "counts": pg["counts"],
+            "overall": pg["overall"],
             "total": pg["total"],
             "total_runs": len(heads),
             "offset": offset,
             "limit": limit,
             "next_offset": pg["next_offset"],
-            "filter": filt,
+            "filter": pg["filter"],
             "q": q,
             "read_only": not _owner(),
         }

@@ -236,3 +236,24 @@ def test_page_prospects_groups_case_insensitively():
     pg = run_list.page_prospects(heads, "", "all", 0, 10)
     [p] = pg["page"]
     assert p["name"] == "ACME " and p["run_ids"] == ["b", "a"] and p["status"] == "completed"
+
+
+def test_default_filter_is_waiting_only_when_any_wait(client, repo):  # noqa: F811
+    for i in range(5):
+        make(repo, f"Decided {i} Synthetic", i, status="completed")
+    assert get(client, "/api/runs?filter=default")["filter"] == "all"
+    make(repo, "Alpha Waiting Synthetic", 9, status="awaiting_approval")
+    body = get(client, "/api/runs?filter=default")
+    assert body["filter"] == "waiting"
+    assert [p["name"] for p in body["prospects"]] == ["Alpha Waiting Synthetic"]
+    # overall counts ignore the search; counts follow it
+    body = get(client, "/api/runs?filter=default&q=decided%201")
+    assert body["filter"] == "all" and body["counts"]["all"] == 1
+    assert body["overall"] == {"waiting": 1, "decided": 5, "all": 6}
+
+
+def test_default_is_all_when_the_page_shows_no_filters(client, repo):  # noqa: F811
+    make(repo, "Beta Decided Synthetic", 0, status="completed")
+    make(repo, "Alpha Waiting Synthetic", 1, status="awaiting_approval")
+    body = get(client, "/api/runs?filter=default")  # 2 prospects: no filter controls
+    assert body["filter"] == "all" and len(body["prospects"]) == 2

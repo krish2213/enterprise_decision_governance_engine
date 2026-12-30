@@ -14,10 +14,13 @@ PROSPECT_PAGE = 10
 RUN_PAGE = 20
 MAX_PAGE = 100
 EARLIER_SHOWN = 2  # earlier runs shown under each prospect
+# Below this many prospects the page shows no search or filters, so "default" is "all":
+# nothing may hide behind a filter the page does not offer.
+CONTROLS_MIN = 6
 
 WAITING = frozenset({"awaiting_approval"})
 DECIDED = frozenset({"approved", "completed", "rejected"})
-FILTERS = ("waiting", "decided", "all")
+FILTERS = ("waiting", "decided", "all", "default")
 
 
 def prospect_key(name: str | None) -> str:
@@ -71,18 +74,29 @@ def kind(status: str) -> str:
     return "other"  # failed, or anything older
 
 
+def _counts(prospects: list[dict]) -> dict:
+    return {
+        "waiting": sum(kind(p["status"]) == "waiting" for p in prospects),
+        "decided": sum(kind(p["status"]) == "decided" for p in prospects),
+        "all": len(prospects),
+    }
+
+
 def page_prospects(heads: list[dict], q: str, filt: str, offset: int, limit: int) -> dict:
     """One page of prospects for a search and filter.
 
-    Counts are per filter within the search. "All" lists every prospect, a running one
-    first. Under "waiting" or "decided" a running prospect is still pinned to the top of
-    the first page (it is not counted in that filter's total)."""
-    found = [p for p in group(heads) if matches(p["name"], q)]
-    counts = {
-        "waiting": sum(kind(p["status"]) == "waiting" for p in found),
-        "decided": sum(kind(p["status"]) == "decided" for p in found),
-        "all": len(found),
-    }
+    Counts are per filter within the search; `overall` counts ignore the search.
+    "default" is "waiting" when any prospect is waiting (in the search) and there are
+    at least CONTROLS_MIN prospects in all, else "all".
+    "All" lists every prospect, a running one first. Under "waiting" or "decided" a
+    running prospect is still pinned to the top of the first page (it is not counted in
+    that filter's total)."""
+    prospects = group(heads)
+    found = [p for p in prospects if matches(p["name"], q)]
+    counts = _counts(found)
+    if filt == "default":
+        many = len(prospects) >= CONTROLS_MIN
+        filt = "waiting" if counts["waiting"] and many else "all"
     running = [p for p in found if kind(p["status"]) == "running"]
     if filt == "all":
         chosen = running + [p for p in found if kind(p["status"]) != "running"]
@@ -93,9 +107,11 @@ def page_prospects(heads: list[dict], q: str, filt: str, offset: int, limit: int
     page = chosen[offset : offset + limit]
     end = offset + len(page)
     return {
+        "filter": filt,
         "pinned": pinned,
         "page": page,
         "counts": counts,
+        "overall": _counts(prospects),
         "total": len(chosen),
         "next_offset": end if end < len(chosen) else None,
     }
