@@ -1,6 +1,5 @@
+import { X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
-
-import { Icon } from './Icon'
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])'
 
@@ -72,7 +71,7 @@ export default function SidePanel({ open, onClose, title, subtitle, returnFocusI
               {subtitle && <p className="side-sub">{subtitle}</p>}
             </div>
             <button type="button" className="side-x" aria-label="Close" onClick={onClose}>
-              <Icon name="x" size={22} />
+              <X size={22} />
             </button>
           </div>
           <div className="side-body" ref={bodyRef}>

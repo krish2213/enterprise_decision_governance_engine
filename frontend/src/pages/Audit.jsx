@@ -1,7 +1,9 @@
+import { ArrowRight, Check, CheckCheck, CircleStop, Download, FileText, Flag, Play, Search, TriangleExclamationPoint, UserRound, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
-import { Icon } from '../components/Icon'
+import Edge from '../components/Edge'
+import PageFailure from '../components/PageFailure'
 import SidePanel from '../components/SidePanel'
 import { ErrorState, StateBlock } from '../components/States'
 import { clock, plural, sentence, shortDate } from '../lib/format'
@@ -34,7 +36,7 @@ const LOGIN_FAILED = {
   missing_code: 'Zoho returned no sign-in code. Nothing was sent.',
 }
 
-// [icon, title, text, who, style] for one stored event. style: 'person' (orange disc),
+// [Icon, title, text, who, style] for one stored event. style: 'person' (orange disc),
 // 'zoho' (ink disc) or '' (outlined).
 export function describe(e, run) {
   const d = e.detail || {}
@@ -44,51 +46,51 @@ export function describe(e, run) {
       const seller = (d.seller_documents || []).length
       const client = (d.client_documents || []).length
       const docs = `${seller ? `With ${n(seller, 'company document')}` : 'With no company documents'}. ${client ? `${n(client, 'prospect document')}.` : 'No prospect documents.'}`
-      return ['play', 'Run started', docs, who || 'Not recorded', 'person']
+      return [Play, 'Run started', docs, who || 'Not recorded', 'person']
     }
     case 'first_outcome':
-      return ['flag', `First outcome: ${sentence(d.outcome)}`, `Rule ${d.rule} applied.${d.check_status ? ` ${d.check_status}.` : ''}`, 'edge', '']
+      return [Flag, `First outcome: ${sentence(d.outcome)}`, `Rule ${d.rule} applied.${d.check_status ? ` ${d.check_status}.` : ''}`, <Edge />, '']
     case 'final_outcome':
-      return ['flag', `Final outcome: ${sentence(d.outcome)}`, `Rule ${d.rule} applied.`, 'edge', '']
+      return [Flag, `Final outcome: ${sentence(d.outcome)}`, `Rule ${d.rule} applied.`, <Edge />, '']
     case 'research_summary': {
       const before = d.outcome_before?.outcome
       const after = d.outcome_after?.outcome
       if (d.status !== 'completed') {
-        return ['search', `Research ${d.status || 'not recorded'}`, d.reason ? `${sentence(plainText(d.reason, run)).replace(/\.$/, '')}.` : 'No reason was recorded.', 'Researcher', '']
+        return [Search, `Research ${d.status || 'not recorded'}`, d.reason ? `${sentence(plainText(d.reason, run)).replace(/\.$/, '')}.` : 'No reason was recorded.', 'Researcher', '']
       }
       const change = before && after && before !== after ? ` ${sentence(before)} became ${after.toLowerCase()}.` : ''
-      return ['search', 'Researched the gap', `${n(d.searches, 'search', 'searches')} and ${n(d.page_reads, 'page')} read, ${n(d.findings_added, 'finding')} added.${change}`, 'Researcher', '']
+      return [Search, 'Researched the gap', `${n(d.searches, 'search', 'searches')} and ${n(d.page_reads, 'page')} read, ${n(d.findings_added, 'finding')} added.${change}`, 'Researcher', '']
     }
     case 'cross_check_summary': {
       const total = (d.confirmed ?? 0) + (d.rejected ?? 0) + (d.unchecked ?? 0)
       const counts = total ? `${d.confirmed} of ${total} confirmed, ${d.rejected} rejected${d.unchecked ? `, ${d.unchecked} not checked` : ''}.` : 'No claims were sent.'
-      return ['checks', d.check_status === 'Not cross-checked' ? 'Not cross-checked' : 'Claims cross-checked', counts, 'Second model', '']
+      return [CheckCheck, d.check_status === 'Not cross-checked' ? 'Not cross-checked' : 'Claims cross-checked', counts, 'Second model', '']
     }
     case 'stopped':
-      return ['x', 'Stopped', 'The analysis was stopped before it finished.', who || 'Not recorded', 'person']
+      return [CircleStop, 'Stopped', 'The analysis was stopped before it finished.', who || 'Not recorded', 'person']
     case 'approved': {
       const o = d.override
       const text = o
         ? `Changed the outcome from ${sentence(o.original)} to ${sentence(o.outcome)}. Reason: ${o.reason}`
         : `Agreed with ${sentence(d.verdict)}.${d.reason ? ` Reason: ${d.reason}` : ''}`
-      return ['tickCircle', 'Approved', text, who || 'Not recorded', 'person']
+      return [Check, 'Approved', text, who || 'Not recorded', 'person']
     }
     case 'rejected':
-      return ['x', 'Rejected', d.reason ? `Reason: ${d.reason}` : 'No reason was recorded.', who || 'Not recorded', 'person']
+      return [X, 'Rejected', d.reason ? `Reason: ${d.reason}` : 'No reason was recorded.', who || 'Not recorded', 'person']
     case 'crm_not_sent':
-      return ['x', 'Finished without sending', d.reason ? `Reason: ${d.reason}` : 'Nothing was sent to Zoho CRM.', who || 'Not recorded', 'person']
+      return [X, 'Finished without sending', d.reason ? `Reason: ${d.reason}` : 'Nothing was sent to Zoho CRM.', who || 'Not recorded', 'person']
     case 'crm_skipped':
-      return ['x', 'Not sent to Zoho', 'Zoho sending is off on this server.', 'edge', '']
+      return [X, 'Not sent to Zoho', 'Zoho sending is off on this server.', <Edge />, '']
     case 'crm_push':
       return d.status === 'success'
-        ? ['arrow', 'Lead created in Zoho CRM', d.lead_id ? `Lead ID ${d.lead_id}.` : 'Zoho returned no lead ID.', 'Zoho CRM', 'zoho']
-        : ['errorDoc', 'Zoho didn\u2019t accept the lead', d.error ? String(d.error) : 'No reason was recorded.', 'Zoho CRM', 'zoho']
+        ? [ArrowRight, 'Lead created in Zoho CRM', d.lead_id ? `Lead ID ${d.lead_id}.` : 'Zoho returned no lead ID.', 'Zoho CRM', 'zoho']
+        : [TriangleExclamationPoint, 'Zoho didn\u2019t accept the lead', d.error ? String(d.error) : 'No reason was recorded.', 'Zoho CRM', 'zoho']
     case 'crm_login_failed':
-      return ['errorDoc', 'Zoho sign-in did not finish', LOGIN_FAILED[d.reason] || 'Nothing was sent.', 'Zoho CRM', 'zoho']
+      return [TriangleExclamationPoint, 'Zoho sign-in did not finish', LOGIN_FAILED[d.reason] || 'Nothing was sent.', 'Zoho CRM', 'zoho']
     case 'visibility':
-      return ['person', d.public_sample ? 'Made a public sample' : 'Made private', d.public_sample ? 'Visitors can see this run, read-only.' : 'Only people with the code can see this run.', who || 'edge', '']
+      return [UserRound, d.public_sample ? 'Made a public sample' : 'Made private', d.public_sample ? 'Visitors can see this run, read-only.' : 'Only people with the code can see this run.', who || <Edge />, '']
     default:
-      return ['doc', sentence(String(e.event || 'Event').replace(/_/g, ' ')), '', who || 'edge', '']
+      return [FileText, sentence(String(e.event || 'Event').replace(/_/g, ' ')), '', who || <Edge />, '']
   }
 }
 
@@ -119,16 +121,16 @@ function Chain({ run, filter }) {
           This run was made before every step was recorded. Only the events below were logged.
         </p>
       ) : null}
-      {!all.length && <StateBlock mark="notProven" title="No events were recorded" text="This run has no audit events." />}
+      {!all.length && <StateBlock mark="notConfirmed" title="No events were recorded" text="This run has no audit events." />}
       {all.length > 0 && !shown.length && <p className="muted">No events of this kind for this run.</p>}
       {shown.length > 0 && (
         <ol className="au-chain">
           {shown.map((e, i) => {
-            const [icon, title, text, who, style] = describe(e, data)
+            const [EventIcon, title, text, who, style] = describe(e, data)
             return (
               <li key={i} className="ev">
                 <span className={`ev-i ${style}`}>
-                  <Icon name={icon} size={20} />
+                  <EventIcon size={20} />
                 </span>
                 <div className="ev-b">
                   <p className="ev-t wrap-any">{title}</p>
@@ -161,7 +163,6 @@ function RunPicker({ text, onText, list, chosen, onChoose }) {
         <input id="aq" className="field" type="search" autoComplete="off" value={text} onChange={(e) => onText(e.target.value)} />
       </div>
       {list.loading && !list.head && <p className="muted">Loading runs.</p>}
-      {list.error && <ErrorState error={list.error} onRetry={list.reload} />}
       {list.head && !runs.length && <p className="muted">No company name contains that.</p>}
       <ul>
         {runs.map((r) => {
@@ -228,13 +229,20 @@ export default function Audit() {
   }
   const picker = <RunPicker text={text} onText={setText} list={list} chosen={chosen} onChoose={choose} />
 
+  if (list.error) {
+    return (
+      <main id="main">
+        <PageFailure error={list.error} onRetry={list.reload} />
+      </main>
+    )
+  }
   return (
     <main id="main" className="pad au">
       <div className="au-head">
         <h1 className="dh">Who did what, and why</h1>
         {run && (
           <button type="button" className="btn btn-dark no-print" onClick={() => window.print()}>
-            <Icon name="download" />
+            <Download size={20} />
             Download as PDF
           </button>
         )}
@@ -245,7 +253,6 @@ export default function Audit() {
         </p>
       )}
       {list.loading && !list.head && <p className="muted">Loading runs.</p>}
-      {list.error && !list.head && <ErrorState error={list.error} onRetry={list.reload} />}
       {none && (
         <div style={{ marginTop: 32 }}>
           <StateBlock

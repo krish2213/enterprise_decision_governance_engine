@@ -86,3 +86,6 @@ logs/
 
 # Fresh verification venv
 .venv-fresh/
+
+# The approved design (kept locally, never committed)
+edge-design/

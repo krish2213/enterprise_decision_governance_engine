@@ -1,9 +1,11 @@
+import { ArrowRight, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
-import { Icon, NotProven, Proven, Alert as AlertMark } from '../components/Icon'
-import RunHistory from '../components/RunHistory'
-import { ErrorState, StateBlock } from '../components/States'
+import PageFailure from '../components/PageFailure'
+import RunHistory, { runMark } from '../components/RunHistory'
+import { StateBlock } from '../components/States'
+import Status from '../components/Status'
 import { useSession } from '../lib/backend'
 import { countWord, OUTCOMES, percent, plural, sentence, shortDate } from '../lib/format'
 import { reasonWords } from '../lib/plain'
@@ -89,7 +91,7 @@ function Board({ run }) {
               <span className="was-note">
                 <span style={{ fontSize: 15 }}>Before research</span>
                 <span className="mv" aria-hidden="true">
-                  <Icon name="arrow" stroke="#FF4D2E" />
+                  <ArrowRight size={20} color="#FF4D2E" />
                 </span>
               </span>
             </div>
@@ -103,12 +105,6 @@ function Board({ run }) {
       })}
     </div>
   )
-}
-
-function EarlierMark({ run }) {
-  if (run.status === 'failed') return <AlertMark size={20} tone="fail" />
-  if (ACTIVE.includes(run.status)) return <NotProven size={20} />
-  return run.outcome && run.outcome !== 'Insufficient Evidence' ? <Proven size={20} /> : <NotProven size={20} />
 }
 
 function Prospect({ prospect, runs, signedIn, onShowAll }) {
@@ -136,7 +132,7 @@ function Prospect({ prospect, runs, signedIn, onShowAll }) {
           {running ? (
             <Link to={`/runs/${id}`} className="btn btn-dark">
               Watch it
-              <Icon name="arrow" />
+              <ArrowRight size={20} />
             </Link>
           ) : (
             <Link to={`/runs/${id}`} className="btn">
@@ -146,7 +142,7 @@ function Prospect({ prospect, runs, signedIn, onShowAll }) {
           {waiting && signedIn && (
             <Link to={`/runs/${id}/decision`} className="btn btn-dark">
               Decide
-              <Icon name="arrow" />
+              <ArrowRight size={20} />
             </Link>
           )}
           {decided && (
@@ -163,7 +159,7 @@ function Prospect({ prospect, runs, signedIn, onShowAll }) {
       ) : latest.status === 'failed' ? (
         <div style={{ marginTop: 28 }}>
           <StateBlock
-            mark="fail"
+            mark="failed"
             title="The run stopped"
             text="No outcome was recorded. Open it to see what happened."
             action={
@@ -175,7 +171,7 @@ function Prospect({ prospect, runs, signedIn, onShowAll }) {
         </div>
       ) : latest.status === 'stopped' ? (
         <div style={{ marginTop: 28 }}>
-          <StateBlock mark="alert" title="Stopped" text="A person stopped this analysis, so it has no outcome." />
+          <StateBlock mark="skipped" title="Stopped" text="A person stopped this analysis, so it has no outcome." />
         </div>
       ) : latest.outcome ? (
         <div style={{ marginTop: 28 }}>
@@ -186,7 +182,7 @@ function Prospect({ prospect, runs, signedIn, onShowAll }) {
         <li>Latest run {shortDate(latest.created_at)}</li>
         {earlier.map((r) => (
           <li key={r.run_id}>
-            <EarlierMark run={r} />
+            <Status is={runMark(r)} size={20} />
             <Link to={`/runs/${encodeURIComponent(r.run_id)}`} className="earlier-link">
               <span>{shortDate(r.created_at)}</span>
               <strong>
@@ -301,7 +297,7 @@ export default function Runs() {
   }
   const panelKey = panel ? panel.trim().toLowerCase() : ''
 
-  let heading = 'Runs'
+  let heading = 'Prospects'
   if (head && !readOnly) {
     heading =
       waiting > 0
@@ -312,26 +308,34 @@ export default function Runs() {
   const filter = head?.filter || chosen || 'all'
   const empty = head && !items.length
 
+  if (list.error) {
+    return (
+      <main id="main">
+        <PageFailure error={list.error} onRetry={list.reload} />
+      </main>
+    )
+  }
+
   return (
     <main id="main" className="pad page">
       <div className="runs-head">
         <h1 style={{ fontSize: 26, letterSpacing: '-0.02em', fontWeight: 600 }}>{heading}</h1>
         {signedIn && (
           <Link to="/new" className="btn btn-orange">
-            <Icon name="plus" />
+            <Plus size={20} />
             New analysis
           </Link>
         )}
       </div>
       {badZohoLink && (
         <p className="notice" role="status" style={{ marginBottom: 24 }}>
-          <AlertMark size={24} />
+          <Status is="info" size={24} />
           <span>That Zoho sign-in link was not valid or was already used. Nothing was sent. Open the run to connect again.</span>
         </p>
       )}
       {readOnly && (
         <p className="notice" style={{ marginBottom: 24 }}>
-          <AlertMark size={24} />
+          <Status is="info" size={24} />
           <span>
             You are viewing runs the owner made public, read-only. <Link to="/signin">Sign in</Link> to start
             analyses and make decisions.
@@ -356,7 +360,6 @@ export default function Runs() {
           ))}
         </div>
       )}
-      {list.error && <ErrorState error={list.error} onRetry={list.reload} />}
       {empty && (head.overall?.all ?? 0) === 0 && (
         <StateBlock
           mark="waiting"
@@ -365,7 +368,7 @@ export default function Runs() {
           action={
             signedIn ? (
               <Link to="/new" className="btn btn-sm btn-orange">
-                <Icon name="plus" />
+                <Plus size={20} />
                 New analysis
               </Link>
             ) : null
@@ -374,7 +377,7 @@ export default function Runs() {
       )}
       {empty && (head.overall?.all ?? 0) > 0 && (
         <StateBlock
-          mark="notProven"
+          mark="notConfirmed"
           title="No prospect matches"
           text={q ? `No company name contains \u201c${q}\u201d here.` : 'No prospect is in this group.'}
           action={

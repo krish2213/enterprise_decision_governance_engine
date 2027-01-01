@@ -1,12 +1,14 @@
+import { Download } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
-import { Icon, NotProven, Proven, Alert } from '../components/Icon'
 import Loading from '../components/Loading'
-import { ErrorState } from '../components/States'
+import PageFailure from '../components/PageFailure'
+import Status from '../components/Status'
 import { longDate, sentence } from '../lib/format'
 import { conditionWords, holdWords, plainText, reasonWords } from '../lib/plain'
+import { sourceOf } from '../lib/sources'
 import { useApi } from '../lib/useApi'
-import { ErrorRows, Gauge, claimRows, headline, sourceOf } from './Result'
+import { ErrorRows, Gauge, claimRows, headline } from './Result'
 
 // The PDFs: the final report (design: Report1 and Report2), and the error log. Each is a
 // page laid out for A4 print; "Download PDF" opens the browser's print dialog, where
@@ -26,7 +28,7 @@ function Toolbar({ back, label }) {
     <div className="pad doc-bar no-print">
       <Link to={back}>{label}</Link>
       <button type="button" className="btn btn-orange" onClick={() => window.print()}>
-        <Icon name="download" />
+        <Download size={20} />
         Download PDF
       </button>
     </div>
@@ -36,7 +38,7 @@ function Toolbar({ back, label }) {
 function Mark({ ok, label }) {
   return (
     <span className="doc-mark">
-      {ok ? <Proven size={22} /> : <NotProven size={22} />}
+      <Status is={ok ? 'confirmed' : 'notConfirmed'} size={22} />
       {label}
     </span>
   )
@@ -86,7 +88,7 @@ function checkRow(name, c, run) {
     clear: <Mark ok label="Clear" />,
     proven: (
       <span className="doc-mark">
-        <Alert size={22} tone="fail" />
+        <Status is="failed" size={22} />
         Rules them out
       </span>
     ),
@@ -115,13 +117,7 @@ export function ReportPage({ runId }) {
   const id = encodeURIComponent(runId)
   const run = useApi(`/api/runs/${id}`)
   const outreach = useApi(`/api/runs/${id}/outreach`)
-  if (run.error) {
-    return (
-      <div className="pad page">
-        <ErrorState error={run.error} onRetry={run.reload} />
-      </div>
-    )
-  }
+  if (run.error) return <PageFailure error={run.error} onRetry={run.reload} />
   if (!run.data) return <Loading process="report" />
   const r = run.data
   const o = r.outcome
@@ -260,7 +256,7 @@ export function ReportPage({ runId }) {
             <ul className="doc-np">
               {notProven.map((t, i) => (
                 <li key={i}>
-                  <NotProven size={22} label="Not proven" />
+                  <Status is="notConfirmed" size={22} label="Not proven" />
                   <span className="wrap-any">{t}</span>
                 </li>
               ))}
@@ -333,14 +329,12 @@ export function ErrorLogPage({ runId }) {
   const run = useApi(`/api/runs/${id}`)
   const log = useApi(`/api/runs/${id}/errors`)
   const error = run.error || log.error
-  if (error) {
-    return (
-      <div className="pad page">
-        <ErrorState error={error} onRetry={() => (run.error ? run.reload() : log.reload())} />
-      </div>
-    )
+  const again = () => {
+    if (run.error) run.reload()
+    if (log.error) log.reload()
   }
-  if (!run.data || !log.data) return <Loading process="report" title="Preparing the error log" sub="Setting out what went wrong, without any code or keys." />
+  if (error) return <PageFailure error={error} onRetry={again} />
+  if (!run.data || !log.data) return <Loading process="report" title="Preparing the error log" sub="Setting out what went wrong, without any code or keys." run={run.data} />
   const r = run.data
   const footer = `Error log: ${r.org_name}, run ${String(r.run_id).slice(0, 8)}`
   return (

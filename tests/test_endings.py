@@ -189,6 +189,25 @@ def test_an_error_nobody_planned_for_answers_plainly(client, repo, monkeypatch):
     assert "error_id" not in client.get("/api/runs").get_json()
 
 
+def test_an_error_on_a_runs_page_names_the_run_to_a_signed_in_person(client, repo, monkeypatch):  # noqa: F811
+    import api
+
+    def broken(*a, **kw):
+        raise KeyError("secret detail")
+
+    repo.set_public_sample(run_id := repo.create_run("Acme"), True)
+    monkeypatch.setattr(api, "_visible", broken)
+    monkeypatch.setitem(api.app.config, "TESTING", False)
+    owner = client.get(f"/api/runs/{run_id}")
+    assert owner.status_code == 500
+    [row] = repo.list_errors(run_id)
+    assert (owner.get_json()["run_id"], owner.get_json()["error_id"]) == (run_id, row["error_id"])
+    visitor = client.application.test_client().get(f"/api/runs/{run_id}")
+    assert visitor.status_code == 500 and not {"run_id", "error_id"} & set(visitor.get_json())
+    missing = client.get("/api/runs/no-such-run").get_json()
+    assert missing["error_id"] is not None and "run_id" not in missing
+
+
 @pytest.mark.parametrize("error,key", [((429, DAILY), "ai_daily_limit"), ((503,), "ai_busy")])
 def test_the_ai_being_down_in_the_review_is_named_as_that(
     pipeline,  # noqa: F811

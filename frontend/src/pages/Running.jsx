@@ -1,8 +1,10 @@
+import { ArrowRight, FileText } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import { Icon } from '../components/Icon'
+import EdgeMark from '../components/EdgeMark'
 import { ErrorState } from '../components/States'
+import Status from '../components/Status'
 import { api } from '../lib/api'
 import { AGENT_ICONS, AGENT_NAMES, NODES, eventWords, stageHeading } from '../lib/agents'
 import { clock, minutesSeconds } from '../lib/format'
@@ -51,25 +53,8 @@ function nodeState(stage) {
   }
 }
 
-function Orb({ inset = -13, size = 94, width = 6, both = true }) {
-  return (
-    <svg viewBox="0 0 100 100" aria-hidden="true" className="orb" style={{ position: 'absolute', inset, width: size, height: size }}>
-      <path d="M50 4 A46 46 0 0 1 96 50" fill="none" stroke="#FF4D2E" strokeWidth={width} strokeLinecap="round" />
-      {both && <path d="M50 96 A46 46 0 0 1 4 50" fill="none" stroke="#14121F" strokeWidth={width} strokeLinecap="round" />}
-    </svg>
-  )
-}
-
-function DoneTick() {
-  return (
-    <span className="tk node-tick">
-      <svg viewBox="0 0 24 24" aria-hidden="true" width="24" height="24">
-        <circle cx="12" cy="12" r="11" fill="#FF4D2E" />
-        <path d="M7 12.4l3.4 3.4L17 9" fill="none" stroke="#14121F" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </span>
-  )
-}
+// The turning ring around an agent that is working.
+const Orb = ({ small }) => <span className={`orb${small ? ' orb-s' : ''}`} aria-hidden="true" />
 
 function Graph({ stages }) {
   const by = Object.fromEntries((stages || []).map((s) => [s.key, s]))
@@ -112,10 +97,14 @@ function Graph({ stages }) {
             <div key={n.key}>
               <div className={cls} style={{ left: x, top: y }}>
                 <span className="node-c">
-                  <Icon name={n.icon} size={28} />
+                  <n.icon size={28} />
                 </span>
                 {s.run && <Orb />}
-                {s.fin && <DoneTick />}
+                {s.fin && (
+                  <span className="tk node-tick">
+                    <Status is="confirmed" size={24} tone="orange" />
+                  </span>
+                )}
               </div>
               <p className={`node-l${s.run ? ' run' : s.fin ? ' fin' : ''}`} style={{ left: lx, top: ly }}>
                 <span>
@@ -157,7 +146,7 @@ function Feed({ items }) {
       {items.map((f, i) => (
         <li key={f.key} className={`enter${i === 0 ? ' first' : ''}${f.tone ? ` ${f.tone}` : ''}`}>
           <span className="feed-i">
-            <Icon name={f.icon} size={20} />
+            <f.icon size={20} />
           </span>
           <span className="wrap-any">
             {f.tone === 'fail' && <span className="sr-only">Problem: </span>}
@@ -183,12 +172,13 @@ function Started({ times, crossCheck }) {
     <ol className="started">
       {rows.map((a, i) => {
         const run = a.status === 'running'
+        const AgentIcon = AGENT_ICONS[a.agent] || FileText
         return (
           <li key={a.agent} className="enter">
             {i < rows.length - 1 && <span className="started-line" aria-hidden="true" />}
             <span className={`started-i${run ? ' run' : ''}`}>
-              {run && <Orb inset={-5} size={44} width={9} both={false} />}
-              <Icon name={AGENT_ICONS[a.agent] || 'doc'} size={18} />
+              {run && <Orb small />}
+              <AgentIcon size={18} />
             </span>
             <span style={{ fontWeight: run ? 700 : 500 }}>
               {AGENT_NAMES[a.agent] || a.agent}
@@ -291,18 +281,20 @@ export default function Running({ runId, run, onFinished }) {
               {done && (
                 <button type="button" className="btn btn-light" onClick={onFinished}>
                   {failed ? 'See what was found' : 'Open the result'}
-                  <Icon name="arrow" />
+                  <ArrowRight size={20} />
                 </button>
               )}
             </div>
           </div>
-          <svg className="hm" viewBox="0 0 512 512" role="img" aria-label={`${finished} of ${total} stages finished`}>
-            <path d="M299 113 A191.5 191.5 0 0 0 138 459 Z" fill="#FFFFFF" />
-            <path d="M374 52 A191.5 191.5 0 0 1 212 398 Z" fill="none" stroke="#5A566B" strokeWidth="3" strokeDasharray="7 9" />
-            <g className="hm-half" style={{ transform: `translate(${-150 * left}px, ${322 * left}px)` }}>
-              <path className={done ? undefined : 'hum'} d="M374 52 A191.5 191.5 0 0 1 212 398 Z" fill={failed ? '#A3243A' : '#FF4D2E'} />
-            </g>
-          </svg>
+          <EdgeMark
+            box="0 0 512 512"
+            className="hm"
+            dark
+            ghost
+            label={`${finished} of ${total} stages finished`}
+            slide={{ className: 'hm-half', style: { transform: `translate(${-150 * left}px, ${322 * left}px)` } }}
+            right={{ className: done ? undefined : 'hum', fill: failed ? '#A3243A' : '#FF4D2E' }}
+          />
         </div>
       </section>
       <div className="pad run-body">

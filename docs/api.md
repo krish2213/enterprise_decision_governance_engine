@@ -26,4 +26,4 @@ Every endpoint of the backend (`api.py`). The access code is sent as the `X-Edge
 | `GET` | `/api/outreach/{org}`, `/api/download/{file}` | yes | Older: outreach of the org's latest run; stored run files (the error log download returns safe fields only). |
 | `GET` | `/healthz`, `/api/healthz`, `/api/version`, `/api/health` | no | Health (database included) and version. `/api/health` names the company being analysed only with the code. |
 
-An unexpected server error answers 500 `{"success": false, "error"}` with a plain message, plus `error_id` (its row in the error log) for a signed-in user only.
+An unexpected server error answers 500 `{"success": false, "error"}` with a plain message, plus, for a signed-in user only, `error_id` (its row in the error log) and `run_id` (only when the address names an analysis that exists).

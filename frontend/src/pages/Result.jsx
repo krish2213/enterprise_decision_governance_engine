@@ -1,14 +1,16 @@
+import { ArrowRight, Ban, CheckCheck, Download, FileText, Flag, Hourglass, Newspaper, Pause, Play, ScrollText, Search } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import Dialog from '../components/Dialog'
-import { Icon, NotProven, Proven } from '../components/Icon'
 import { ErrorState } from '../components/States'
+import Status from '../components/Status'
 import { AGENT_ICONS } from '../lib/agents'
 import { useSession } from '../lib/backend'
 import { OUTCOMES, countWord, plural, safeUrl, secondsBetween, sentence, shortDate, siteName } from '../lib/format'
 import { answerWords, conditionWords, holdWords, matchTitle, plainText, reasonWords, statusWord } from '../lib/plain'
 import { failureText } from '../lib/api'
+import { itemOf, sourceOf } from '../lib/sources'
 import { useApi } from '../lib/useApi'
 
 // The result of a finished run (design: Main.dc.html). Everything comes from the stored
@@ -97,25 +99,6 @@ export function Gauge({ strength, rejectedMatches, run }) {
   )
 }
 
-// ── sources: names and links, never their text ──
-const KIND_WORDS = {
-  news: 'News result',
-  research_page: 'Page the Researcher read',
-  client_doc: 'Prospect document',
-  principal_doc: 'Your company documents',
-}
-export function sourceOf(run, sourceId) {
-  if (!sourceId) return null
-  const kind = String(sourceId).split(':')[0]
-  const row = (run.sources || []).find((s) => s.source_id === sourceId)
-  const link = row?.links?.[0]
-  const url = safeUrl(link?.direct_url || link?.url)
-  let label = KIND_WORDS[kind] || (kind.startsWith('web_') ? 'Web result' : 'Source')
-  if (kind === 'news' && link?.publisher) label = link.publisher
-  else if (kind === 'research_page' && url) label = siteName(url) || label
-  return { label, url }
-}
-
 function Quote({ text }) {
   return (
     <p className="q">
@@ -142,12 +125,6 @@ function SourceLine({ src, extra }) {
 }
 
 const strip = (t) => String(t || '').replace(/^(Confirmed|Not supported):\s*/, '')
-
-function itemOf(m, id) {
-  if (!m || !id) return null
-  if (String(id).startsWith('timing:')) return (m.timing?.signals || [])[Number(String(id).slice(7))] || null
-  return [...(m.needs || []), ...(m.requirements || []), ...(m.services || [])].find((x) => x.id === id) || null
-}
 
 // One row per item: what is proven first, then what is not, the deciding blocker first.
 export function claimRows(run) {
@@ -229,7 +206,7 @@ function Claims({ run }) {
     <ul className="claims">
       {rows.map((c) => (
         <li key={c.key} className="row">
-          <span style={{ paddingTop: 1 }}>{c.proven ? <Proven size={26} label="Proven" /> : <NotProven size={26} label="Not proven" />}</span>
+          <span style={{ paddingTop: 1 }}><Status is={c.proven ? 'confirmed' : 'notConfirmed'} size={26} label={c.proven ? 'Proven' : 'Not proven'} /></span>
           <div>
             <h3 className="row-h wrap-any">{c.title}</h3>
             {c.sub && <p className="row-s">{c.sub}</p>}
@@ -261,30 +238,30 @@ const DIRECTION = { oppose: 'Looked for evidence against it', outdated: 'Searche
 function researchSteps(research, row, run) {
   const steps = (research?.steps || []).map((s) => {
     const check = s.check?.answer ? ` Check: ${answerWords(s.check.answer).toLowerCase()}.` : ''
-    if (s.rejected) return { icon: 'refused', did: 'Stopped by a rule', got: `A rule stopped it: ${plainText(s.rejected, run)}.`, tone: 1 }
+    if (s.rejected) return { icon: Ban, did: 'Stopped by a rule', got: `A rule stopped it: ${plainText(s.rejected, run)}.`, tone: 1 }
     if (s.action === 'search') {
-      return { icon: 'search', did: DIRECTION[s.direction] || 'Searched', got: `${s.query ? `\u201c${s.query}\u201d.` : ''}${check}`.trim() || 'No query recorded.', tone: 0 }
+      return { icon: Search, did: DIRECTION[s.direction] || 'Searched', got: `${s.query ? `\u201c${s.query}\u201d.` : ''}${check}`.trim() || 'No query recorded.', tone: 0 }
     }
     if (s.action === 'read_page') {
       const site = siteName(safeUrl(s.url))
-      return { icon: 'article', did: 'Read an article', got: `${site ? `On ${site}.` : ''}${check}`.trim() || 'Page read.', tone: 0 }
+      return { icon: Newspaper, did: 'Read an article', got: `${site ? `On ${site}.` : ''}${check}`.trim() || 'Page read.', tone: 0 }
     }
     if (s.action === 'read_docs') {
-      return { icon: 'doc', did: 'Read your company documents', got: `${s.query ? `\u201c${s.query}\u201d.` : ''}${check}`.trim() || 'Documents read.', tone: 0 }
+      return { icon: FileText, did: 'Read your company documents', got: `${s.query ? `\u201c${s.query}\u201d.` : ''}${check}`.trim() || 'Documents read.', tone: 0 }
     }
-    if (s.action === 'finish') return { icon: 'flag', did: 'Finished', got: 'It said it had what it needed.', tone: 0 }
-    return { icon: 'search', did: sentence(String(s.action || 'Step')), got: check.trim(), tone: 0 }
+    if (s.action === 'finish') return { icon: Flag, did: 'Finished', got: 'It said it had what it needed.', tone: 0 }
+    return { icon: Search, did: sentence(String(s.action || 'Step')), got: check.trim(), tone: 0 }
   })
   const before = research?.outcome_before?.outcome
   const after = research?.outcome_after?.outcome
   const added = (research?.added || []).length
   const addedText = added ? `${countWord(added)} ${plural(added, 'finding')} added.` : ''
   if (row === 'changed_outcome') {
-    steps.push({ icon: 'flag', did: 'Changed the outcome', got: `${addedText} ${sentence(before)} became ${lowerOutcome(after)}.`.trim(), tone: 2 })
+    steps.push({ icon: Flag, did: 'Changed the outcome', got: `${addedText} ${sentence(before)} became ${lowerOutcome(after)}.`.trim(), tone: 2 })
   } else if (row === 'found_new') {
-    steps.push({ icon: 'flag', did: 'Added findings', got: `${addedText} The outcome stayed ${lowerOutcome(after || before)}.`.trim(), tone: 2 })
+    steps.push({ icon: Flag, did: 'Added findings', got: `${addedText} The outcome stayed ${lowerOutcome(after || before)}.`.trim(), tone: 2 })
   } else if (row === 'found_nothing_new') {
-    steps.push({ icon: 'flag', did: 'Found nothing new', got: `The outcome stayed ${lowerOutcome(after || before)}.`, tone: 0 })
+    steps.push({ icon: Flag, did: 'Found nothing new', got: `The outcome stayed ${lowerOutcome(after || before)}.`, tone: 0 })
   }
   return steps
 }
@@ -342,7 +319,7 @@ function ResearchPath({ run }) {
           <h2 className="h-lg">{title}</h2>
           {steps.length > 1 && (
             <button type="button" className="btn-ghost" onClick={() => setPlay(!play)}>
-              <Icon name={play ? 'pause' : 'play'} />
+              {play ? <Pause size={20} /> : <Play size={20} />}
               {play ? 'Pause' : 'Play'}
             </button>
           )}
@@ -392,7 +369,7 @@ function ResearchPath({ run }) {
                     transform: on ? 'scale(1.18)' : 'scale(1)',
                   }}
                 >
-                  <Icon name={s.icon} size={24} />
+                  <s.icon size={24} />
                 </button>
               )
             })}
@@ -478,18 +455,18 @@ function piecesOf(run, stages) {
   const first = (stages || []).map((s) => s.started_at).filter(Boolean).sort()[0]
   const out = []
   const ready = secondsBetween(run.started_at, first)
-  if (ready != null && ready > 0) out.push({ key: 'ready', name: 'Getting ready', secs: ready, what: 'Waiting for the first agent', icon: 'pause', grey: true })
+  if (ready != null && ready > 0) out.push({ key: 'ready', name: 'Getting ready', secs: ready, what: 'Waiting for the first agent', icon: Hourglass, grey: true })
   for (const ids of PIECES) {
     const id = ids[0]
     if (id === 'cross_check') {
-      if (cc?.duration_seconds > 0) out.push({ key: id, name: 'Second model', secs: cc.duration_seconds, what: 'Judged the claims', icon: 'checks' })
+      if (cc?.duration_seconds > 0) out.push({ key: id, name: 'Second model', secs: cc.duration_seconds, what: 'Judged the claims', icon: CheckCheck })
       continue
     }
     const a = by[id]
     if (!a || !(a.duration_seconds > 0)) continue
     const names = ids.map((x) => by[x]?.name).filter(Boolean)
     const what = ids.map((x) => by[x]?.result).filter(Boolean)
-    out.push({ key: id, name: PIECE_NAMES[id] || names.join(' and ') || a.name, secs: a.duration_seconds, what: plainText([...new Set(what)].join('. '), run), icon: AGENT_ICONS[id] || 'doc' })
+    out.push({ key: id, name: PIECE_NAMES[id] || names.join(' and ') || a.name, secs: a.duration_seconds, what: plainText([...new Set(what)].join('. '), run), icon: AGENT_ICONS[id] || FileText })
   }
   return out
 }
@@ -560,7 +537,7 @@ function AgentTime({ run, stages }) {
               <li key={p.key}>
                 <button type="button" className="agb" aria-pressed={on} onClick={() => setSel(p.key)} onMouseEnter={() => setSel(p.key)} style={{ fontWeight: on ? 700 : 400 }}>
                   <span className={`agb-i${on ? ' on' : ''}${p.grey ? ' grey' : ''}`}>
-                    <Icon name={p.icon} size={20} />
+                    <p.icon size={20} />
                   </span>
                   <span style={{ flex: 1 }}>{p.name}</span>
                   <span className="num">{Math.round(p.secs)} s</span>
@@ -667,7 +644,7 @@ function ErrorLog({ runId, open, onClose }) {
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 10, marginTop: 20 }}>
           {data && (data.errors || []).length > 0 && (
             <Link to={`/runs/${encodeURIComponent(runId)}/errors`} className="btn btn-sm">
-              <Icon name="download" />
+              <Download size={20} />
               Download as PDF
             </Link>
           )}
@@ -687,7 +664,7 @@ function DecisionButton({ run }) {
     return signedIn ? (
       <Link to={`/runs/${id}/decision`} className="btn btn-dark btn-lg">
         Make your decision
-        <Icon name="arrow" />
+        <ArrowRight size={20} />
       </Link>
     ) : null
   }
@@ -695,7 +672,7 @@ function DecisionButton({ run }) {
     return (
       <Link to={`/runs/${id}/decision`} className="btn btn-dark btn-lg">
         Send to Zoho
-        <Icon name="arrow" />
+        <ArrowRight size={20} />
       </Link>
     )
   }
@@ -703,7 +680,7 @@ function DecisionButton({ run }) {
     return (
       <Link to={`/runs/${id}/decision`} className="btn btn-lg">
         See the decision
-        <Icon name="arrow" />
+        <ArrowRight size={20} />
       </Link>
     )
   }
@@ -772,7 +749,7 @@ export default function Result({ run }) {
             <DecisionButton run={run} />
             {hasErrors && (
               <button type="button" className="btn btn-lg" onClick={() => setErrorsOpen(true)}>
-                <Icon name="errorDoc" />
+                <ScrollText size={20} />
                 Error log
               </button>
             )}

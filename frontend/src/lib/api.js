@@ -49,6 +49,7 @@ export class ApiError extends Error {
     this.status = status
     this.body = body
     this.kind = errorKind(status, body)
+    this.offline = status === 0 && navigator.onLine === false
     // When a paused sign-in opens again, fixed now so it does not drift on re-render.
     const wait = Number(body?.retry_after_seconds)
     this.retryAt = wait > 0 ? new Date(Date.now() + wait * 1000) : null
@@ -108,42 +109,8 @@ function errorKind(status, body) {
   return 'error'
 }
 
-// Plain words for the refusals a person can meet. Server text is shown only where it is
-// already written for people; never with the access code in it (it never is).
-export function friendlyMessage(err) {
-  switch (err?.kind) {
-    case 'run_cap':
-      return `Today's free limit is used up. New runs open again at ${resetTimeLocal()}. Past results still work.`
-    case 'quota':
-      return `Today's free model quota is nearly used up. New runs open again at ${resetTimeLocal()}. Past results still work.`
-    case 'code_limit':
-      return err.retryAt
-        ? `Sign-in is paused for a short while on this network. You can try again at ${retryTimeLocal(err.retryAt)}.`
-        : 'Sign-in is paused for a short while on this network. Try again in a few minutes.'
-    case 'needs_code':
-      return 'That access code was not accepted.'
-    case 'read_only_server':
-      return 'Changes are switched off on this server: it runs read-only.'
-    case 'uploads_off':
-      return 'Uploads are switched off on this server.'
-    case 'unreachable':
-      return 'The server is not answering. It may be starting up or restarting.'
-    case 'network':
-      return 'The connection was lost. Check your network, then try again.'
-    case 'not_found':
-      return 'This run does not exist, or it is private.'
-    case 'active_run':
-      return 'Another analysis is running. Edge runs one at a time.'
-    case 'files_gone':
-      return 'The server no longer has the files for this analysis. Add them again, then start.'
-    case 'no_text':
-      return 'This file has no readable text. It may be a scanned image. Upload a PDF with selectable text, or a text file.'
-    default:
-      return err?.message || 'Something went wrong.'
-  }
-}
-
-export async function api(path, { method = 'GET', body, signal, form } = {}) {
+// `timeout` (ms): no answer by then counts as no answer at all.
+export async function api(path, { method = 'GET', body, signal, form, timeout } = {}) {
   const headers = { Accept: 'application/json' }
   const code = accessCode()
   if (code) headers['X-Edge-Access'] = code
@@ -153,12 +120,19 @@ export async function api(path, { method = 'GET', body, signal, form } = {}) {
     headers['Content-Type'] = 'application/json'
     payload = JSON.stringify(body)
   }
+  const ctrl = new AbortController()
+  const stop = () => ctrl.abort()
+  if (signal?.aborted) stop()
+  signal?.addEventListener('abort', stop)
+  const timer = timeout ? setTimeout(stop, timeout) : null
   let res
   try {
-    res = await fetch(path, { method, headers, body: payload, signal })
+    res = await fetch(path, { method, headers, body: payload, signal: ctrl.signal })
   } catch (e) {
-    if (e?.name === 'AbortError') throw e
+    if (signal?.aborted) throw e
     throw new ApiError(0, 'Network error', null)
+  } finally {
+    clearTimeout(timer)
   }
   let data = null
   try {

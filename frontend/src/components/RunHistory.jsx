@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 
-import { NotProven, Proven } from './Icon'
 import SidePanel from './SidePanel'
 import { ErrorState } from './States'
+import Status from './Status'
 import { percent, plural, sentence, shortDate } from '../lib/format'
 import { ACTIVE, byMonth, runStatus } from '../lib/runWords'
 import { usePaged } from '../lib/usePaged'
@@ -19,9 +19,12 @@ function readSaved(key) {
   }
 }
 
-function Mark({ run }) {
-  const proven = run.outcome && run.outcome !== 'Insufficient Evidence' && !ACTIVE.includes(run.status) && run.status !== 'failed'
-  return proven ? <Proven size={26} /> : <NotProven size={26} />
+// The mark for an analysis in a list.
+export function runMark(run) {
+  if (ACTIVE.includes(run.status)) return 'running'
+  if (run.status === 'failed') return 'failed'
+  if (run.status === 'stopped') return 'skipped'
+  return run.outcome && run.outcome !== 'Insufficient Evidence' ? 'confirmed' : 'notConfirmed'
 }
 
 function outcomeWords(run) {
@@ -40,7 +43,7 @@ function Row({ run, latest, signedIn, onOpen }) {
     <li>
       <Link to={`/runs/${encodeURIComponent(run.run_id)}`} className="rl-a" onClick={onOpen}>
         <span className="rl-m">
-          <Mark run={run} />
+          <Status is={runMark(run)} size={26} />
         </span>
         <span className="rl-b">
           <span className="rl-d">
