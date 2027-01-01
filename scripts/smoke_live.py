@@ -17,16 +17,14 @@ status and outcome with the rule that produced it (decision 0012), the outcome b
 after the review, review challenges accepted and rejected (with reasons), the citation
 pass rate, LLM calls per stage, and Serper credits. The
 confirmation question goes to stderr, so it stays visible when stdout is redirected. Exit code 0 = analysis finished (awaiting approval; nothing is pushed to the CRM), 1 = failed, 2 = not started, 130 = interrupted (Ctrl+C; the run is
-marked failed).
+marked stopped).
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import sys
-import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -166,13 +164,14 @@ def preflight(repo, budget) -> list[str]:
 
 
 def execute_run(repo, run_id: str, runner) -> bool:
-    """Run the pipeline. On Ctrl+C, mark the run failed (interrupted) so it does not
-    stay 'running' and block the next run. Returns False if interrupted."""
+    """Run the pipeline. On Ctrl+C, mark the run stopped so it does not stay
+    'running' and block the next run. Returns False if interrupted."""
     try:
         runner()
         return True
     except KeyboardInterrupt:
-        repo.fail_run(run_id, "Interrupted: stopped with Ctrl+C during the run.", stage="failed")
+        repo.request_stop(run_id, "Ctrl+C in the smoke script")
+        repo.end_run(run_id, "stopped")
         return False
 
 
@@ -215,25 +214,19 @@ def run(args) -> int:
         print("not started: cancelled")
         return 2
 
-    # Principal document: index only this file into the (shared) principal store.
-    from rag.doc_loader import PRINCIPAL_SCOPE, embed_and_store_documents
-
-    with tempfile.TemporaryDirectory() as tmp:
-        shutil.copy(args.principal_doc, tmp)
-        chunks = embed_and_store_documents(tmp, PRINCIPAL_SCOPE, repo=repo)
-    print(f"principal doc indexed: {chunks} chunks (the principal store is shared and may")
-    print("  also hold documents uploaded earlier through the UI)")
-
-    # Client document: same path as POST /api/upload/client + POST /api/run.
-    data = Path(args.client_doc).read_bytes()
-    safe_name = edge_files.sanitize_filename(Path(args.client_doc).name)
-    edge_files.validate_upload(data, safe_name)
-    stored_name, path = edge_files.stage_upload(data, safe_name)
-    upload_id = repo.create_upload(
-        Path(args.client_doc).name, stored_name, path, len(data), edge_files.sha256_bytes(data)
-    )
+    # Both documents: the same path as POST /api/upload + POST /api/run.
+    upload_ids = []
+    for side, doc in (("company", args.principal_doc), ("prospect", args.client_doc)):
+        name, data = Path(doc).name, Path(doc).read_bytes()
+        safe_name = edge_files.sanitize_filename(name)
+        read = edge_files.validate_upload(data, safe_name)
+        stored_name, path = edge_files.stage_upload(data, safe_name)
+        sha = edge_files.sha256_bytes(data)
+        upload_ids.append(
+            repo.create_upload(name, stored_name, path, len(data), sha, side, read["pages"])
+        )
     run_id = repo.create_run(args.client, args.principal)
-    uploads = repo.claim_uploads(run_id, [upload_id])
+    uploads = repo.claim_uploads(run_id, upload_ids)
     print(f"run_id: {run_id} (running; this can take several minutes)")
 
     import api
@@ -241,7 +234,7 @@ def run(args) -> int:
     if not execute_run(
         repo, run_id, lambda: api._run_pipeline(run_id, args.client, args.principal, uploads)
     ):
-        print(f"\ninterrupted: run {run_id} marked failed (interrupted)")
+        print(f"\ninterrupted: run {run_id} marked stopped")
         return 130
 
     run_row = repo.get_run(run_id) or {"run_id": run_id, "status": "unknown"}

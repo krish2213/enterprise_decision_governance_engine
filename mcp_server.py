@@ -10,6 +10,7 @@ from edge.dates import news_date
 from edge.repository import get_repository
 from edge.search import FETCHED_AT, SerperClient, save_links
 from edge.sources import register_sources
+from edge.stop import RunStopped
 from error_handler import log_error
 from rag.doc_retriever import (
     CLIENT_QUERY,
@@ -22,6 +23,7 @@ from rag.doc_retriever import (
 # loading .env here hid missing keys locally that were missing on Render.
 
 mcp = FastMCP("sales_agent")
+AGENT = "client_collector"  # the only agent that calls these tools
 
 
 def record_memory() -> None:
@@ -49,6 +51,8 @@ def stdout_to_stderr(fn):
         with contextlib.redirect_stdout(sys.stderr):
             try:
                 return fn(*args, **kwargs)
+            except RunStopped:  # the pipeline stops before its next step; keep serving
+                return {"error": "The analysis was stopped."}
             finally:
                 record_memory()
 
@@ -59,9 +63,6 @@ def stdout_to_stderr(fn):
 def tool(fn):
     """Register an MCP tool whose prints go to stderr."""
     return mcp.tool()(stdout_to_stderr(fn))
-
-
-# ── Embedding helper ───────────────────────────────────────────────────────────
 
 
 # ── Tool: Retrieve principal company context from RAG ─────────────────────────
@@ -78,7 +79,7 @@ def retrieve_principal_company_context():
             return {"sources": [], "warning": "No documents found in vector store"}
         return {"sources": sources}
     except Exception as e:
-        log_error("rag", "retrieve_principal_company_context", e)
+        log_error("rag", AGENT, e)
         return {"sources": [], "error": f"{type(e).__name__}: {e}"}
 
 
@@ -93,7 +94,7 @@ def retrieve_target_client_internal_docs():
         unique = list(dict.fromkeys(c.replace(chr(10), " ") for c in ctx))
         return {"sources": register_sources("client_doc", unique)}
     except Exception as e:
-        log_error("rag", "retrieve_target_client_internal_docs", e)
+        log_error("rag", AGENT, e)
         return {"sources": [], "error": f"{type(e).__name__}: {e}"}
 
 
@@ -120,7 +121,7 @@ def _save_links(kind: str, rows: list, data: dict) -> None:
     web topics, the first three: the ones whose snippets became the run's evidence. A
     failure is logged and the tool goes on: the links are a convenience, not evidence."""
     try:
-        save_links(os.getenv("EDGE_RUN_ID"), kind, rows, data.get(FETCHED_AT), get_repository())
+        save_links(os.getenv("EDGE_RUN_ID"), kind, rows, data.get(FETCHED_AT))
     except Exception as e:
         log_error("links", f"save_links_{kind}", e, {})
 
@@ -156,7 +157,7 @@ def fetch_target_client_latest_news(org_name: str):
             out[key] = register_sources("news", texts)
         return out
     except Exception as e:
-        log_error("news", "fetch_target_client_latest_news", e, {"org_name": org_name})
+        log_error("news", AGENT, e, {"org_name": org_name})
         return out | {"error": f"news unavailable: {type(e).__name__}: {e}"}
 
 
@@ -186,7 +187,7 @@ def fetch_target_client_info(org_name: str):
     try:
         client = _search_client()
     except Exception as e:
-        log_error("search", "fetch_target_client_info", e, {"org_name": org_name})
+        log_error("search", AGENT, e, {"org_name": org_name})
         return out | {"error": f"search unavailable: {type(e).__name__}: {e}"}
     for field, q in queries.items():
         try:
@@ -198,9 +199,7 @@ def fetch_target_client_info(org_name: str):
             registered = register_sources(f"web_{field}", [" ".join(snippets[:3])])
             out[field] = registered[0] if registered else "not_available"
         except Exception as e:
-            log_error(
-                "search", "fetch_target_client_info", e, {"org_name": org_name, "field": field}
-            )
+            log_error("search", AGENT, e, {"org_name": org_name, "field": field})
             out[field] = f"not_available — {type(e).__name__}"
     return out
 

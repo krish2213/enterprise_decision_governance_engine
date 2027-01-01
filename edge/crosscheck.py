@@ -46,6 +46,10 @@ TIMING_CLAIM = (
 Ask = Callable[[str, str, int, dict], str]
 
 
+class CrossCheckIncomplete(RuntimeError):
+    """Some claims got no verdict: an unreadable reply, or the time limit."""
+
+
 class Evidence(BaseModel):
     source_id: str
     quote: str
@@ -537,20 +541,29 @@ def cross_check(
     previous: dict | None = None,
     org: str | None = None,
     seconds_left: Callable[[], float] | None = None,
+    on_problem: Callable[[Exception, bool], None] | None = None,
 ) -> CrossCheckResult:
     """Judge every claim; return the status, the verdicts and the final disputed items.
     `ask` failing for one batch leaves that batch's claims unchecked; the rest stand.
 
     `previous` is an earlier pass on the same run (before research). A claim it rejected
     stays rejected while its quotes are the same, whatever this pass would say or whether
-    it can run; only new evidence with a different quote is judged again."""
+    it can run; only new evidence with a different quote is judged again.
+
+    `on_problem(exc, recovered)` is told once per cause why batches failed, and whether
+    every claim in them was judged after all."""
     review_disputed = set((review or {}).get("disputed") or [])
     claims = build_claims(matrix, outcome, review, sources, org=org)
     carried = _carried_rejections(claims, previous)
 
     failures: list[str] = []
+    problems: dict[str, tuple[Exception, set[str]]] = {}
     sent = 0
     timed_out = False
+
+    def note(exc: Exception, ids) -> None:
+        cause = f"{type(exc).__name__}: {exc}"
+        problems.setdefault(cause, (exc, set()))[1].update(ids)
 
     def result(status: str, reason: str, verdicts: list[Verdict]) -> CrossCheckResult:
         by_id = {v.id: v for v in verdicts}
@@ -645,17 +658,21 @@ def cross_check(
             user = user_prompt(batch)
             ids = ", ".join(c.id for c in batch)
             sent += 1
+            batch_ids = [c.id for c in batch]
             try:
                 reply = ask(SYSTEM, user, estimate_tokens(SYSTEM + user), reply_schema(len(batch)))
             except Exception as e:  # this batch's claims stay unchecked; the cause is kept
                 if "time limit" in str(e):
                     timed_out = True
                     return
+                note(e, batch_ids)
                 failures.append(f"{attempt} [{ids}]: {public_message(f'{type(e).__name__}: {e}')}")
                 continue
             got = _parse(reply, batch)
             if len(got) < len(batch):
                 missing = ", ".join(c.id for c in batch if c.id not in {v.id for v in got})
+                unread = set(batch_ids) - {v.id for v in got}
+                note(CrossCheckIncomplete("The reply held no readable verdict."), unread)
                 failures.append(
                     f"{attempt} [{ids}]: no readable verdict for {missing}; "
                     f'reply began: "{_snippet(reply)}"'
@@ -675,6 +692,11 @@ def cross_check(
     if timed_out:
         left = [c.id for c in claims if c.id not in {v.id for v in verdicts}]
         failures.append(f"{TIME_LIMIT}; not judged: {', '.join(left)}")
+        note(CrossCheckIncomplete(TIME_LIMIT), left)
+    if on_problem:
+        done = {v.id for v in verdicts}
+        for exc, ids in problems.values():
+            on_problem(exc, ids <= done)
 
     n = len({v.id for v in verdicts})
     if n == len(claims):

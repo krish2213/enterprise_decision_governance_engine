@@ -7,8 +7,12 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import date, datetime, timezone
 from typing import Protocol
+
+from edge import stop
+from edge.calls import Problem, elapsed_ms
 
 SERPER_ENDPOINTS = {
     "search": "https://google.serper.dev/search",
@@ -59,15 +63,32 @@ def cache_key(provider: str, payload: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-class SerperClient:
-    def __init__(
-        self,
-        api_key: str | None = None,
-        http=None,
-        repo=None,
-        run_id: str | None = None,
-        now=None,
-    ):
+RESEARCHER = "researcher"  # the node name of the Researcher's searches and page reads
+
+
+def search_detail(query: str, data: dict | None = None) -> dict:
+    """What a usage row keeps of a search: its words, and what each result was."""
+    rows = [
+        r for key in ("organic", "news") for r in (data or {}).get(key) or [] if isinstance(r, dict)
+    ]
+    return {
+        "words": query,
+        "results": [
+            {
+                "title": r.get("title"),
+                "link": r.get("link"),
+                "publisher": r.get("source"),
+                "date": r.get("date"),
+            }
+            for r in rows
+        ],
+    }
+
+
+class _Serper:
+    """What the search and page clients share: the key, one recorded request per call."""
+
+    def __init__(self, api_key: str | None = None, http=None, repo=None, run_id: str | None = None):
         self.api_key = api_key if api_key is not None else os.getenv("SERPER_API_KEY", "")
         if http is None:
             import requests
@@ -79,6 +100,69 @@ class SerperClient:
             repo = get_repository()
         self.http, self.repo = http, repo
         self.run_id = run_id if run_id is not None else os.getenv("EDGE_RUN_ID")
+
+    def _record_cached(self, node: str, kind: str, detail: dict) -> None:
+        self.repo.record_usage(
+            self.run_id, "serper", node, kind, 0, True, status="cached", detail=detail
+        )
+
+    def _post(self, url: str, body: dict, timeout: int, node: str, kind: str, detail: dict):
+        """One request. Returns (its JSON, a function that records it as ok). A failed one
+        is recorded with its error row and raised; it costs no credits."""
+        if not self.api_key:
+            raise SearchConfigError("SERPER_API_KEY is not set.")
+        started, t0, status = datetime.now(timezone.utc), time.perf_counter(), None
+
+        def record(units: int, state: str, **fields) -> None:
+            self.repo.record_usage(
+                self.run_id,
+                "serper",
+                node,
+                kind,
+                units,
+                False,
+                started_at=started,
+                duration_ms=took,
+                attempt=1,
+                status=state,
+                http_status=status,
+                **fields,
+            )
+
+        try:
+            resp = self.http.post(
+                url,
+                headers={"X-API-KEY": self.api_key, "Content-Type": "application/json"},
+                json=body,
+                timeout=timeout,
+            )
+            status = getattr(resp, "status_code", None)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as e:
+            took = elapsed_ms(t0)
+            # The Researcher's own stages: a failed search of its own is not a failed
+            # collection step, which the outcome rules read.
+            own = node == RESEARCHER
+            stage = ("research_page" if kind == "scrape" else "research_search") if own else kind
+            agent = RESEARCHER if own else "client_collector"
+            error_id = Problem(self.repo, self.run_id, stage, agent).failed(e)
+            record(0, "failed", error_id=error_id, detail=detail)
+            raise
+        took = elapsed_ms(t0)
+        return data, lambda units, kept: record(units, "ok", detail=kept)
+
+
+class SerperClient(_Serper):
+    def __init__(
+        self,
+        api_key: str | None = None,
+        http=None,
+        repo=None,
+        run_id: str | None = None,
+        now=None,
+    ):
+        super().__init__(api_key, http, repo, run_id)
         self.now = now or (lambda: datetime.fromisoformat(_now_iso()))
 
     def _stale(self, fetched: str | None) -> bool:
@@ -95,6 +179,7 @@ class SerperClient:
     def search(self, query: str, kind: str = "search", num: int = 5, node: str = "search") -> dict:
         if kind not in SERPER_ENDPOINTS:
             raise ValueError(f"unknown search kind {kind!r}")
+        stop.check(self.repo, self.run_id)
         payload = {"kind": kind, "q": query, "num": num}
         key = cache_key("serper", payload)
         cached = self.repo.cache_get(key)
@@ -103,21 +188,16 @@ class SerperClient:
             stored = self.repo.cache_created_at(key)
             cached = {**cached, FETCHED_AT: stored.isoformat() if stored else _now_iso()}
         if cached is not None and not self._stale(cached[FETCHED_AT]):
-            self.repo.record_usage(self.run_id, "serper", node, kind, 0, cached=True)
+            self._record_cached(node, kind, search_detail(query, cached))
             return cached
-        if not self.api_key:
-            raise SearchConfigError("SERPER_API_KEY is not set.")
-        resp = self.http.post(
-            SERPER_ENDPOINTS[kind],
-            headers={"X-API-KEY": self.api_key, "Content-Type": "application/json"},
-            json={"q": query, "num": num},
-            timeout=10,
+        body = {"q": query, "num": num}
+        data, record_ok = self._post(
+            SERPER_ENDPOINTS[kind], body, 10, node, kind, search_detail(query)
         )
-        resp.raise_for_status()
         # When it was fetched, so relative dates ("3 days ago") stay right on cache hits.
-        data = {**resp.json(), FETCHED_AT: self.now().isoformat()}
+        data = {**data, FETCHED_AT: self.now().isoformat()}
         self.repo.cache_put(key, "serper", payload, data, replace=cached is not None)
-        self.repo.record_usage(self.run_id, "serper", node, kind, CREDITS_PER_REQUEST, cached=False)
+        record_ok(CREDITS_PER_REQUEST, search_detail(query, data))
         return data
 
 
@@ -148,7 +228,7 @@ def save_links(run_id: str | None, kind: str, rows: list, fetched: str | None, r
     if repo is None:
         from edge.repository import get_repository
 
-        repo = get_repository()
+        repo = get_repository().live(run_id)  # nothing is added to an ended run
     from edge.dates import news_date
 
     try:
@@ -261,45 +341,37 @@ def published_date(body: dict) -> tuple[str | None, str | None]:
     return None, None
 
 
+def page_title(body: dict) -> str | None:
+    """The page's own title, from its metadata; None when it states none."""
+    meta = (body or {}).get("metadata")
+    lowered = {str(k).casefold(): v for k, v in meta.items()} if isinstance(meta, dict) else {}
+    for key in ("og:title", "title"):
+        if title := " ".join(str(lowered.get(key) or "").split()):
+            return title[:200]
+    return None
+
+
 class PageReader(Protocol):
     def read(self, url: str, node: str = "researcher") -> dict: ...
 
 
-class SerperPageReader:
+class SerperPageReader(_Serper):
     """Reads one page through Serper's scraper: its text (cut to MAX_PAGE_CHARS) and its
     publish date. Cached by URL; credits logged per run like searches."""
 
-    def __init__(self, api_key: str | None = None, http=None, repo=None, run_id: str | None = None):
-        self.api_key = api_key if api_key is not None else os.getenv("SERPER_API_KEY", "")
-        if http is None:
-            import requests
-
-            http = requests.Session()
-        if repo is None:
-            from edge.repository import get_repository
-
-            repo = get_repository()
-        self.http, self.repo = http, repo
-        self.run_id = run_id if run_id is not None else os.getenv("EDGE_RUN_ID")
-
     def read(self, url: str, node: str = "researcher") -> dict:
+        stop.check(self.repo, self.run_id)
         payload = {"kind": "scrape", "url": url}
         key = cache_key("serper", payload)
         cached = self.repo.cache_get(key)
         if cached is not None:
-            self.repo.record_usage(self.run_id, "serper", node, "scrape", 0, cached=True)
+            self._record_cached(node, "scrape", {"link": url, "title": cached.get("title")})
             return cached
-        if not self.api_key:
-            raise SearchConfigError("SERPER_API_KEY is not set.")
-        resp = self.http.post(
-            SCRAPE_ENDPOINT,
-            headers={"X-API-KEY": self.api_key, "Content-Type": "application/json"},
-            # The request as checked live (B18); only `text` is used.
-            json={"url": url, "includeMarkdown": True},
-            timeout=20,
+        # The request as checked live (B18); only `text` is used.
+        request = {"url": url, "includeMarkdown": True}
+        body, record_ok = self._post(
+            SCRAPE_ENDPOINT, request, 20, node, "scrape", {"link": url, "title": None}
         )
-        resp.raise_for_status()
-        body = resp.json()
         credits = body.get("credits")
         if not isinstance(credits, int) or isinstance(credits, bool) or credits < 0:
             credits = SCRAPE_CREDITS_ASSUMED
@@ -308,8 +380,9 @@ class SerperPageReader:
             "text": str(body.get("text") or "")[:MAX_PAGE_CHARS],
             "published": published,
             "published_from": published_from,
+            "title": page_title(body),
             FETCHED_AT: _now_iso(),
         }
         self.repo.cache_put(key, "serper", payload, data)
-        self.repo.record_usage(self.run_id, "serper", node, "scrape", credits, cached=False)
+        record_ok(credits, {"link": url, "title": data["title"]})
         return data

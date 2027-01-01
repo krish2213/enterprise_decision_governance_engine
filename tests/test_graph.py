@@ -20,7 +20,7 @@ class Fakes:
 
     def analyse(self, org_name, principal_name, run_id, repo):
         if self.outcome == "failed":
-            repo.fail_run(run_id, "Scoring failed.", stage="failed")
+            repo.end_run(run_id, "failed", fail_reason="unknown")
             return
         repo.save_artifact(
             run_id,

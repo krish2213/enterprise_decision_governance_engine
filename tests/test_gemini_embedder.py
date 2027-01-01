@@ -2,7 +2,7 @@
 
 import pytest
 
-from edge.embeddings import EMBED_NODE, EMBED_PROVIDER, GeminiEmbedder, use_run
+from edge.embeddings import EMBED_NODE, EMBED_PROVIDER, GeminiEmbedder, GeminiHttpError, use_run
 
 
 class FakeApi:
@@ -58,7 +58,7 @@ def test_requests_are_counted_for_the_run(repo):
 
 
 def test_retryable_errors_back_off_then_succeed(repo):
-    api = FakeApi(fail_first=[RuntimeError("503 Service Unavailable")])
+    api = FakeApi(fail_first=[GeminiHttpError(503, {})])
     assert _embedder(repo, api).embed_query("x") == [1.0, 1.0]
     assert len(api.requests) == 2
 
@@ -169,7 +169,7 @@ def test_request_matches_what_google_genai_sends(monkeypatch):
 )
 def test_http_errors_are_raised_and_classified_for_retry(status, retry):
     from edge.embeddings import gemini_embed_fn
-    from edge.llm_budget import _retryable
+    from edge.failures import ai_problem
 
     body = {"error": {"code": status, "message": "quota or request problem"}}
     embed = gemini_embed_fn(
@@ -179,7 +179,7 @@ def test_http_errors_are_raised_and_classified_for_retry(status, retry):
         embed(["x"], "RETRIEVAL_QUERY")
     assert str(status) in str(info.value)
     assert "SECRET-KEY" not in str(info.value)
-    assert _retryable(info.value) is retry
+    assert (ai_problem(info.value).kind == "busy") is retry
 
 
 def test_tool_server_does_not_load_google_genai_or_numpy():

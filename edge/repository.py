@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -36,8 +37,16 @@ from edge.db import (
     utcnow,
 )
 from edge.errors import public_message
+from edge.failures import FAIL_TEXT
+
+logger = logging.getLogger("edge")
 
 ACTIVE_STATUSES = ("queued", "running")
+# What an analysis can end as. Later statuses (approved, completed, rejected) belong to the
+# human decision (edge/graph.py).
+END_STATUSES = ("awaiting_approval", "failed", "stopped")
+COMPANY, PROSPECT = "company", "prospect"  # whose file an upload or a chunk is
+SIDES = (COMPANY, PROSPECT)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -68,26 +77,38 @@ class RunRepository(Protocol):
     def update_run(self, run_id: str, **fields: Any) -> None: ...
     def set_state(self, run_id: str, state: dict) -> None: ...
     def get_state(self, run_id: str) -> dict: ...
-    def fail_run(self, run_id: str, message: str, stage: str | None = None) -> None: ...
-    def add_step(self, run_id: str, agent: str, tool: str, detail: str, kind: str) -> None: ...
+    def start_run(self, run_id: str) -> bool: ...
+    def end_run(self, run_id: str, status: str, **fields: Any) -> str | None: ...
+    def request_stop(self, run_id: str, actor: str) -> datetime | None: ...
+    def stop_requested(self, run_id: str) -> bool: ...
+    def live(self, run_id: str) -> Any: ...
+    def add_step(
+        self,
+        run_id: str,
+        agent: str,
+        tool: str,
+        detail: str,
+        kind: str,
+        data: dict | None = None,
+    ) -> None: ...
     def list_steps(self, run_id: str) -> list[dict]: ...
     def save_artifact(self, run_id: str, kind: str, data: Any) -> None: ...
     def get_artifact(self, run_id: str, kind: str) -> Any | None: ...
     def add_tool_log(self, run_id: str, entry: dict) -> None: ...
     def list_tool_logs(self, run_id: str) -> list[dict]: ...
-    def add_error(self, run_id: str | None, entry: dict) -> None: ...
+    def add_error(self, run_id: str | None, entry: dict) -> int: ...
     def list_errors(self, run_id: str) -> list[dict]: ...
-    def resolve_errors(self, run_id: str, keep_stages: tuple[str, ...] = ()) -> int: ...
+    def note_tries(self, error_id: int, tries: int, waits: list) -> None: ...
+    def resolve_error(self, error_id: int) -> None: ...
     def add_source(self, run_id: str, source_id: str, kind: str, text: str) -> None: ...
     def list_sources(self, run_id: str) -> dict[str, str]: ...
-    def save_chunks(self, scope: str, chunks: list[dict]) -> None: ...
-    def list_chunks(self, scope: str) -> list[dict]: ...
-    def count_chunks(self, scope: str) -> int: ...
-    def replace_chunks(self, scope: str, chunks: list[dict]) -> int: ...
-    def chunk_files(self, scope: str) -> list[dict]: ...
+    def save_chunks(self, scope: str, side: str, chunks: list[dict]) -> None: ...
+    def list_chunks(self, scope: str, side: str) -> list[dict]: ...
+    def count_chunks(self, scope: str, side: str | None = None) -> int: ...
+    def copy_chunks(self, from_scope: str, to_scope: str, side: str) -> int: ...
     def source_counts(self, run_id: str) -> dict[str, int]: ...
     def oauth_state_info(self, state: str) -> dict | None: ...
-    def delete_chunks_before(self, before: datetime, keep_scope: str) -> int: ...
+    def delete_chunks_before(self, before: datetime) -> int: ...
     def record_decision(
         self,
         run_id: str,
@@ -127,6 +148,12 @@ class SqlRunRepository:
             "current_agent": r.current_agent,
             "error_message": r.error_message,
             "review_status": r.review_status,
+            "fail_reason": r.fail_reason,
+            "failed_agent": r.failed_agent,
+            "error_id": r.error_id,
+            "available_at": _iso(r.available_at),
+            "stop_requested_at": _iso(r.stop_requested_at),
+            "stopped_by": r.stopped_by,
             "created_at": _iso(r.created_at),
             "updated_at": _iso(r.updated_at),
         }
@@ -227,6 +254,15 @@ class SqlRunRepository:
             r = s.scalars(select(Run).where(Run.status.in_(ACTIVE_STATUSES)).limit(1)).first()
             return self._run_dict(r) if r else None
 
+    def active_runs(self) -> list[dict]:
+        with self._session() as s:
+            rows = s.scalars(select(Run).where(Run.status.in_(ACTIVE_STATUSES)))
+            return [self._run_dict(r) for r in rows]
+
+    def is_active(self, run_id: str) -> bool:
+        with self._session() as s:
+            return s.scalar(select(Run.status).where(Run.id == run_id)) in ACTIVE_STATUSES
+
     _UPDATABLE = {"status", "current_stage", "current_agent", "error_message", "review_status"}
 
     def update_run(self, run_id: str, **fields: Any) -> None:
@@ -255,30 +291,117 @@ class SqlRunRepository:
             r = s.get(Run, run_id)
             return json.loads(r.state_json or "{}") if r else {}
 
-    def fail_run(self, run_id: str, message: str, stage: str | None = None) -> None:
-        fields: dict[str, Any] = {"status": "failed", "error_message": message}
-        if stage is not None:
-            fields["current_stage"] = stage
-        self.update_run(run_id, **fields)
-
-    def mark_interrupted_runs(self) -> int:
-        """At startup, no run can still be executing: fail any left 'running'."""
+    # ── how an analysis starts, stops and ends ──────────────────────────────
+    def start_run(self, run_id: str) -> bool:
+        """Mark a queued run as running; False if it has already ended."""
         with self._session() as s, s.begin():
             res = s.execute(
                 update(Run)
-                .where(Run.status.in_(ACTIVE_STATUSES))
-                .values(
-                    status="failed",
-                    error_message="Run interrupted: the server restarted while it was running.",
-                    updated_at=utcnow(),
+                .where(Run.id == run_id, Run.status.in_(ACTIVE_STATUSES))
+                .values(status="running", current_stage="initializing", updated_at=utcnow())
+            )
+            return bool(res.rowcount)
+
+    def request_stop(self, run_id: str, actor: str) -> datetime | None:
+        """Ask an active run to stop. Returns when it was first asked (a second request
+        changes nothing), or None if the run ended without having been asked."""
+        with self._session() as s, s.begin():
+            s.execute(
+                update(Run)
+                .where(
+                    Run.id == run_id,
+                    Run.status.in_(ACTIVE_STATUSES),
+                    Run.stop_requested_at.is_(None),
+                )
+                .values(stop_requested_at=utcnow(), stopped_by=actor)
+            )
+            at = s.scalar(select(Run.stop_requested_at).where(Run.id == run_id))
+        return at.replace(tzinfo=timezone.utc) if at is not None and at.tzinfo is None else at
+
+    def stop_requested(self, run_id: str) -> bool:
+        with self._session() as s:
+            return s.scalar(select(Run.stop_requested_at).where(Run.id == run_id)) is not None
+
+    def end_run(
+        self,
+        run_id: str,
+        status: str,
+        *,
+        fail_reason: str | None = None,
+        failed_agent: str | None = None,
+        error_id: int | None = None,
+        available_at: datetime | None = None,
+    ) -> str | None:
+        """The one way an analysis ends, and only an active run can be ended. A stop that
+        was asked for first always wins: the run is then "stopped", with one audit entry.
+        Returns the final status, or None if the run had already ended."""
+        if status not in END_STATUSES:
+            raise ValueError(f"an analysis cannot end as {status!r}")
+        if (status == "failed") != (fail_reason in FAIL_TEXT):
+            raise ValueError(f"reason {fail_reason!r} does not fit status {status!r}")
+        now = utcnow()
+        active = (Run.id == run_id, Run.status.in_(ACTIVE_STATUSES))
+        with self._session() as s, s.begin():
+            if status != "stopped":
+                res = s.execute(
+                    update(Run)
+                    .where(*active, Run.stop_requested_at.is_(None))
+                    .values(
+                        status=status,
+                        current_stage=status,
+                        fail_reason=fail_reason,
+                        error_message=FAIL_TEXT.get(fail_reason),
+                        failed_agent=failed_agent,
+                        error_id=error_id,
+                        available_at=available_at,
+                        updated_at=now,
+                    )
+                )
+                if res.rowcount:
+                    return status
+            res = s.execute(
+                update(Run)
+                .where(*active, Run.stop_requested_at.is_not(None))
+                .values(status="stopped", current_stage="stopped", updated_at=now)
+            )
+            if not res.rowcount:
+                return None
+            run = s.get(Run, run_id)
+            s.add(
+                AuditEntry(
+                    run_id=run_id,
+                    event="stopped",
+                    actor=run.stopped_by or "",
+                    detail_json=_dumps({"requested_at": _iso(run.stop_requested_at)}),
                 )
             )
-            return res.rowcount or 0
+            return "stopped"
+
+    def live(self, run_id: str) -> LiveRun:
+        """This repository as a running analysis writes to it."""
+        return LiveRun(self, run_id)
 
     # ── steps ───────────────────────────────────────────────────────────────
-    def add_step(self, run_id: str, agent: str, tool: str, detail: str, kind: str) -> None:
+    def add_step(
+        self,
+        run_id: str,
+        agent: str,
+        tool: str,
+        detail: str,
+        kind: str,
+        data: dict | None = None,
+    ) -> None:
         with self._session() as s, s.begin():
-            s.add(RunStep(run_id=run_id, agent=agent, tool=tool, detail=detail, kind=kind))
+            s.add(
+                RunStep(
+                    run_id=run_id,
+                    agent=agent,
+                    tool=tool,
+                    detail=detail,
+                    kind=kind,
+                    data_json=None if data is None else _dumps(data),
+                )
+            )
 
     def list_steps(self, run_id: str) -> list[dict]:
         with self._session() as s:
@@ -291,6 +414,7 @@ class SqlRunRepository:
                     "tool": r.tool,
                     "detail": r.detail,
                     "kind": r.kind,
+                    "data": json.loads(r.data_json) if r.data_json else None,
                     "timestamp": _iso(r.created_at),
                 }
                 for r in rows
@@ -345,20 +469,22 @@ class SqlRunRepository:
             ]
 
     # ── errors ──────────────────────────────────────────────────────────────
-    def add_error(self, run_id: str | None, entry: dict) -> None:
+    def add_error(self, run_id: str | None, entry: dict) -> int:
+        """Store an error; returns its id."""
         with self._session() as s, s.begin():
-            s.add(
-                RunError(
-                    run_id=run_id,
-                    stage=str(entry.get("stage", "")),
-                    agent=str(entry.get("agent", "")),
-                    error_type=str(entry.get("error_type", "")),
-                    message=public_message(entry.get("error_message", "")),
-                    is_rate_limit=bool(entry.get("is_rate_limit", False)),
-                    traceback=str(entry.get("traceback", "")),
-                    context_json=_dumps(entry.get("context", {})),
-                )
+            row = RunError(
+                run_id=run_id,
+                stage=str(entry.get("stage", "")),
+                agent=str(entry.get("agent", "")),
+                error_type=str(entry.get("error_type", "")),
+                message=public_message(entry.get("error_message", "")),
+                is_rate_limit=bool(entry.get("is_rate_limit", False)),
+                traceback=str(entry.get("traceback", "")),
+                context_json=_dumps(entry.get("context", {})),
             )
+            s.add(row)
+            s.flush()
+            return row.id
 
     def list_errors(self, run_id: str) -> list[dict]:
         with self._session() as s:
@@ -367,6 +493,7 @@ class SqlRunRepository:
             )
             return [
                 {
+                    "error_id": r.id,
                     "timestamp": _iso(r.created_at),
                     "stage": r.stage,
                     "agent": r.agent,
@@ -382,14 +509,18 @@ class SqlRunRepository:
                 for r in rows
             ]
 
-    def resolve_errors(self, run_id: str, keep_stages: tuple[str, ...] = ()) -> int:
-        """Mark a run's open errors resolved, except those of keep_stages."""
+    def note_tries(self, error_id: int, tries: int, waits: list) -> None:
+        """The same problem happened again: how often it was tried, and the waits."""
         with self._session() as s, s.begin():
-            query = update(RunError).where(RunError.run_id == run_id, RunError.resolved.is_(False))
-            if keep_stages:
-                query = query.where(RunError.stage.not_in(keep_stages))
-            res = s.execute(query.values(resolved=True))
-            return res.rowcount or 0
+            row = s.get(RunError, error_id)
+            if row is not None:
+                context = json.loads(row.context_json or "{}")
+                row.context_json = _dumps(context | {"tries": tries, "waits": waits})
+
+    def resolve_error(self, error_id: int) -> None:
+        """Mark one error recovered: that same call later worked. Never deleted."""
+        with self._session() as s, s.begin():
+            s.execute(update(RunError).where(RunError.id == error_id).values(resolved=True))
 
     # ── sources (evidence) ──────────────────────────────────────────────────
     def add_source(self, run_id: str, source_id: str, kind: str, text: str) -> None:
@@ -409,9 +540,19 @@ class SqlRunRepository:
             return {r.source_id: r.text for r in rows}
 
     # ── document chunks (vectors) ───────────────────────────────────────────
-    def save_chunks(self, scope: str, chunks: list[dict]) -> None:
-        """Upsert by (scope, chunk_id). Each chunk: chunk_id, filename, chunk_index,
-        text, embedding (list of floats)."""
+    @staticmethod
+    def _of_side(side: str):
+        """Chunks of one side. Rows from before migration 0008 have no side: prospect."""
+        if side not in SIDES:
+            raise ValueError(f"unknown side {side!r}")
+        own = DocChunk.side == side
+        return own if side == COMPANY else or_(own, DocChunk.side.is_(None))
+
+    def save_chunks(self, scope: str, side: str, chunks: list[dict]) -> None:
+        """Upsert by (scope, chunk_id); the id already differs per side. Each chunk:
+        chunk_id, filename, chunk_index, text, embedding (list of floats)."""
+        if side not in SIDES:
+            raise ValueError(f"unknown side {side!r}")
         with self._session() as s, s.begin():
             for c in chunks:
                 row = s.scalars(
@@ -422,14 +563,19 @@ class SqlRunRepository:
                 if row is None:
                     row = DocChunk(scope=scope, chunk_id=c["chunk_id"])
                     s.add(row)
+                row.side = side
                 row.filename = c["filename"]
                 row.chunk_index = int(c["chunk_index"])
                 row.text = c["text"]
                 row.embedding_json = json.dumps(c["embedding"])
 
-    def list_chunks(self, scope: str) -> list[dict]:
+    def list_chunks(self, scope: str, side: str) -> list[dict]:
         with self._session() as s:
-            rows = s.scalars(select(DocChunk).where(DocChunk.scope == scope).order_by(DocChunk.id))
+            rows = s.scalars(
+                select(DocChunk)
+                .where(DocChunk.scope == scope, self._of_side(side))
+                .order_by(DocChunk.id)
+            )
             return [
                 {
                     "chunk_id": r.chunk_id,
@@ -441,38 +587,27 @@ class SqlRunRepository:
                 for r in rows
             ]
 
-    def replace_chunks(self, scope: str, chunks: list[dict]) -> int:
-        """Swap a scope's chunks for new ones in one transaction: readers see the old set
-        or the new set, never both (seller documents, owner 2026-12-27). Returns how many
-        old chunks were removed."""
+    def copy_chunks(self, from_scope: str, to_scope: str, side: str) -> int:
+        """Give a new run another run's chunks of one side. Returns how many."""
         with self._session() as s, s.begin():
-            old = s.scalars(select(DocChunk).where(DocChunk.scope == scope)).all()
-            for r in old:
-                s.delete(r)
-            s.flush()
-            for c in chunks:
+            rows = s.scalars(
+                select(DocChunk)
+                .where(DocChunk.scope == from_scope, self._of_side(side))
+                .order_by(DocChunk.id)
+            ).all()
+            for r in rows:
                 s.add(
                     DocChunk(
-                        scope=scope,
-                        chunk_id=c["chunk_id"],
-                        filename=c["filename"],
-                        chunk_index=int(c["chunk_index"]),
-                        text=c["text"],
-                        embedding_json=json.dumps(c["embedding"]),
+                        scope=to_scope,
+                        side=side,
+                        chunk_id=r.chunk_id,
+                        filename=r.filename,
+                        chunk_index=r.chunk_index,
+                        text=r.text,
+                        embedding_json=r.embedding_json,
                     )
                 )
-            return len(old)
-
-    def chunk_files(self, scope: str) -> list[dict]:
-        """The files behind a scope's chunks: name, chunk count and when first stored."""
-        with self._session() as s:
-            rows = s.execute(
-                select(DocChunk.filename, func.count(), func.min(DocChunk.created_at))
-                .where(DocChunk.scope == scope)
-                .group_by(DocChunk.filename)
-                .order_by(DocChunk.filename)
-            ).all()
-        return [{"filename": f, "chunks": int(n), "added_at": _iso(at)} for f, n, at in rows]
+            return len(rows)
 
     def source_counts(self, run_id: str) -> dict[str, int]:
         """How many sources of each kind a run stored (no text)."""
@@ -484,22 +619,17 @@ class SqlRunRepository:
             ).all()
         return {k: int(n) for k, n in rows}
 
-    def count_chunks(self, scope: str) -> int:
+    def count_chunks(self, scope: str, side: str | None = None) -> int:
         with self._session() as s:
-            return int(
-                s.scalar(select(func.count()).select_from(DocChunk).where(DocChunk.scope == scope))
-                or 0
-            )
+            q = select(func.count()).select_from(DocChunk).where(DocChunk.scope == scope)
+            if side is not None:
+                q = q.where(self._of_side(side))
+            return int(s.scalar(q) or 0)
 
-    def delete_chunks_before(self, before: datetime, keep_scope: str) -> int:
-        """Retention: delete chunks created before `before`, except keep_scope's."""
+    def delete_chunks_before(self, before: datetime) -> int:
+        """Retention: delete every chunk created before `before`."""
         with self._session() as s, s.begin():
-            rows = s.scalars(
-                select(DocChunk).where(DocChunk.created_at < before, DocChunk.scope != keep_scope)
-            ).all()
-            for r in rows:
-                s.delete(r)
-            return len(rows)
+            return s.execute(delete(DocChunk).where(DocChunk.created_at < before)).rowcount or 0
 
     # ── approval decisions and audit log ────────────────────────────────────
     def record_decision(
@@ -573,7 +703,7 @@ class SqlRunRepository:
         if run_ids is not None and not run_ids:
             return []
         with self._session() as s:
-            q = select(AuditEntry, Run.org_name).join(Run, Run.id == AuditEntry.run_id)
+            q = select(AuditEntry, Run.org_name, Run.status).join(Run, Run.id == AuditEntry.run_id)
             if run_ids is not None:
                 q = q.where(AuditEntry.run_id.in_(run_ids))
             rows = s.execute(
@@ -587,8 +717,9 @@ class SqlRunRepository:
                     "actor": r.actor,
                     "detail": json.loads(r.detail_json or "{}"),
                     "created_at": _iso(r.created_at),
+                    "run_status": status,
                 }
-                for r, org in rows
+                for r, org, status in rows
             ]
 
     def artifacts_for(self, run_ids: list[str], kinds: tuple[str, ...]) -> dict:
@@ -712,7 +843,19 @@ class SqlRunRepository:
         kind: str,
         units: int,
         cached: bool,
+        *,
+        model: str | None = None,
+        started_at: datetime | None = None,
+        duration_ms: int | None = None,
+        attempt: int | None = None,
+        status: str | None = None,
+        http_status: int | None = None,
+        wait_seconds: float | None = None,
+        error_id: int | None = None,
+        detail: dict | None = None,
     ) -> None:
+        """One try of an external call (status ok or failed) or a cache hit (cached).
+        `detail` is stored as JSON: never a prompt, a reply, a key or page text."""
         with self._session() as s, s.begin():
             s.add(
                 ApiUsage(
@@ -722,8 +865,29 @@ class SqlRunRepository:
                     kind=kind,
                     units=units,
                     cached=cached,
+                    model=model,
+                    started_at=started_at,
+                    duration_ms=duration_ms,
+                    attempt=attempt,
+                    status=status,
+                    http_status=http_status,
+                    wait_seconds=wait_seconds,
+                    error_id=error_id,
+                    detail_json=None if detail is None else _dumps(detail),
                 )
             )
+
+    def daily_limit_hit(self, providers: tuple[str, ...], since: datetime) -> bool:
+        """Whether one of these providers refused a call for its daily limit since then."""
+        with self._session() as s:
+            details = s.scalars(
+                select(ApiUsage.detail_json).where(
+                    ApiUsage.provider.in_(providers),
+                    ApiUsage.http_status == 429,
+                    ApiUsage.created_at >= since,
+                )
+            ).all()
+        return any(json.loads(d or "{}").get("limit") == "daily" for d in details)
 
     def usage_summary(self, run_id: str) -> dict:
         """{provider: {"units": billed units, "calls": uncached calls,
@@ -753,9 +917,33 @@ class SqlRunRepository:
             return int(total or 0)
 
     # ── uploads ─────────────────────────────────────────────────────────────
+    @staticmethod
+    def _upload_dict(r: Upload) -> dict:
+        return {
+            "upload_id": r.id,
+            "run_id": r.run_id,
+            "side": r.side or PROSPECT,
+            "original_name": r.original_name,
+            "stored_name": r.stored_name,
+            "path": r.path,
+            "size_bytes": r.size_bytes,
+            "content_sha256": r.content_sha256,
+            "pages": r.pages,
+            "deleted_at": _iso(r.deleted_at),
+        }
+
     def create_upload(
-        self, original_name: str, stored_name: str, path: str, size_bytes: int, sha256: str
+        self,
+        original_name: str,
+        stored_name: str,
+        path: str,
+        size_bytes: int,
+        sha256: str,
+        side: str,
+        pages: int | None = None,
     ) -> str:
+        if side not in SIDES:
+            raise ValueError(f"unknown side {side!r}")
         upload_id = uuid.uuid4().hex
         with self._session() as s, s.begin():
             s.add(
@@ -766,9 +954,28 @@ class SqlRunRepository:
                     path=path,
                     size_bytes=size_bytes,
                     content_sha256=sha256,
+                    side=side,
+                    pages=pages,
                 )
             )
         return upload_id
+
+    def uploads_by_id(self, upload_ids: list[str]) -> list[dict]:
+        """These uploads, in the order given (unknown ids skipped)."""
+        if not upload_ids:
+            return []
+        with self._session() as s:
+            rows = s.scalars(select(Upload).where(Upload.id.in_(upload_ids)))
+            found = {r.id: self._upload_dict(r) for r in rows}
+        return [found[i] for i in upload_ids if i in found]
+
+    def run_uploads(self, run_id: str) -> list[dict]:
+        """The files that belong to a run, oldest first."""
+        with self._session() as s:
+            rows = s.scalars(
+                select(Upload).where(Upload.run_id == run_id).order_by(Upload.created_at, Upload.id)
+            )
+            return [self._upload_dict(r) for r in rows]
 
     def claim_uploads(self, run_id: str, upload_ids: list[str] | None = None) -> list[dict]:
         """Attach the named, still unclaimed uploads to a run. Without ids nothing is
@@ -779,21 +986,87 @@ class SqlRunRepository:
             q = select(Upload).where(Upload.run_id.is_(None), Upload.id.in_(upload_ids))
             rows = s.scalars(q.order_by(Upload.created_at)).all()
             now = utcnow()
-            out = []
             for r in rows:
                 r.run_id = run_id
                 r.claimed_at = now
-                out.append(
-                    {
-                        "upload_id": r.id,
-                        "original_name": r.original_name,
-                        "stored_name": r.stored_name,
-                        "path": r.path,
-                        "size_bytes": r.size_bytes,
-                        "content_sha256": r.content_sha256,
-                    }
+            return [self._upload_dict(r) for r in rows]
+
+    def copy_uploads(self, from_run: str, to_run: str) -> list[dict]:
+        """The same file records for a new run that starts again from an older one."""
+        now = utcnow()
+        for u in self.run_uploads(from_run):
+            with self._session() as s, s.begin():
+                s.add(
+                    Upload(
+                        id=uuid.uuid4().hex,
+                        run_id=to_run,
+                        original_name=u["original_name"],
+                        stored_name=u["stored_name"],
+                        path=u["path"],
+                        size_bytes=u["size_bytes"],
+                        content_sha256=u["content_sha256"],
+                        side=u["side"],
+                        pages=u["pages"],
+                        claimed_at=now,
+                    )
                 )
-            return out
+        return self.run_uploads(to_run)
+
+    def set_upload_path(self, upload_id: str, path: str) -> None:
+        with self._session() as s, s.begin():
+            s.execute(update(Upload).where(Upload.id == upload_id).values(path=path))
+
+    def expire_uploads(self, before: datetime) -> int:
+        """Retention: mark uploads claimed (or staged and never claimed) before `before`
+        as deleted. The record stays; the file and its chunks go."""
+        with self._session() as s, s.begin():
+            res = s.execute(
+                update(Upload)
+                .where(
+                    Upload.deleted_at.is_(None),
+                    func.coalesce(Upload.claimed_at, Upload.created_at) < before,
+                )
+                .values(deleted_at=utcnow())
+            )
+            return res.rowcount or 0
+
+
+class LiveRun:
+    """The repository as one running analysis writes to it. Once the run has ended (it
+    failed, was stopped, or another process took over after a restart), a late step or
+    result changes nothing. Reads, usage counts and error rows always go through."""
+
+    _WRITES = frozenset(
+        {
+            "add_step",
+            "add_source",
+            "add_tool_log",
+            "add_audit",
+            "save_artifact",
+            "save_chunks",
+            "set_state",
+            "update_run",
+        }
+    )
+
+    def __init__(self, repo: SqlRunRepository, run_id: str):
+        self._repo, self._run_id = repo, run_id
+
+    def live(self, run_id: str) -> LiveRun:
+        return self if run_id == self._run_id else self._repo.live(run_id)
+
+    def __getattr__(self, name: str):
+        attr = getattr(self._repo, name)
+        if name not in self._WRITES:
+            return attr
+
+        def write(*args, **kw):
+            if self._repo.is_active(self._run_id):
+                return attr(*args, **kw)
+            logger.warning("run %s has ended: a late %s was ignored", self._run_id, name)
+            return None
+
+        return write
 
 
 # ── wiring ──────────────────────────────────────────────────────────────────

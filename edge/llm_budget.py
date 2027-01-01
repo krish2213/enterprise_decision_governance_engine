@@ -9,6 +9,7 @@ quotas at midnight Pacific time), including across daylight-saving changes.
 from __future__ import annotations
 
 import collections
+import functools
 import hashlib
 import json
 import os
@@ -19,28 +20,25 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from edge import stop
+from edge.calls import AI_STAGE, WAITS, Problem, run_tries
+from edge.failures import Failure, agent_of, failure_of, mark
+
 PROVIDER = "gemini"
+EMBED_PROVIDER = "gemini_embed"
 QUOTA_TZ = ZoneInfo("America/Los_Angeles")  # needs tzdata on Windows (in requirements.txt)
-_RETRYABLE = (
-    "429",
-    "rate limit",
-    "resource exhausted",
-    "too many requests",
-    "503",
-    "500",
-    "unavailable",
-    "timeout",
-    "timed out",
-    "overloaded",
-)
 
 
 class BudgetExceeded(RuntimeError):
     """The daily LLM budget is (nearly) spent; the run stops cleanly."""
 
+    fail_key = "ai_daily_limit"
+
 
 class RunAborted(RuntimeError):
-    """The run was stopped (for example a tool timed out); no further LLM calls."""
+    """A step timed out, so the run makes no further LLM calls."""
+
+    fail_key = "step_timeout"
 
 
 @dataclass
@@ -50,10 +48,8 @@ class BudgetConfig:
     # About 13 for a full run (11 measured in four live runs, 2026-12-25, plus outreach
     # and a Synthesizer retry) plus a margin of 3.
     min_calls_per_run: int = 16
-    # Backoff 5, 10, 20 and 40 s: 75 s in all, so a per-minute 429 is outlasted
-    # (independent review, 2026-12-26).
-    max_retries: int = 4
-    base_delay: float = 5.0
+    # Seconds to wait after each busy try; Google's own retry time comes first when given.
+    waits: tuple = WAITS
     # Requests per minute for the model (15 for gemini-3.5-flash-lite on this project,
     # AI Studio, 2026-12-21). 0 turns the limiter off.
     rpm_limit: int = 15
@@ -95,11 +91,6 @@ def llm_cache_key(model: str, prompt: str, input_text: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _retryable(e: Exception) -> bool:
-    msg = f"{type(e).__name__}: {e}".lower()
-    return any(s in msg for s in _RETRYABLE)
-
-
 # One per-minute window for every Gemini call in this process, whichever run or step
 # makes it (the CrewAI agents, the review, the Researcher): the limit is per project and
 # model, not per run (independent review, 2026-12-26).
@@ -119,20 +110,29 @@ class LlmBudget:
         repo,
         run_id: str | None,
         config: BudgetConfig | None = None,
-        sleep=time.sleep,
+        sleep=None,
         clock=None,
         monotonic=time.monotonic,
     ):
         self.repo, self.run_id = repo, run_id
         self.config = config or config_from_env()
-        self._sleep = sleep
+        # A wait ends at once when the run is asked to stop.
+        self._sleep = sleep or (lambda seconds: stop.wait(repo, run_id, seconds))
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._monotonic = monotonic
         self.abort_reason: str | None = None
+        self._abort_error: int | None = None
+        self._limit: Failure | None = None  # the daily limit this run ran into
 
-    def abort(self, reason: str) -> None:
-        """Refuse every further LLM call for this run."""
-        self.abort_reason = reason
+    def abort(self, reason: str, error_id: int | None = None) -> None:
+        """Refuse every further LLM call for this run. `error_id`: the cause's error row."""
+        self.abort_reason, self._abort_error = reason, error_id
+
+    def _check_aborted(self) -> None:
+        if self.abort_reason:
+            exc = RunAborted(self.abort_reason)
+            mark(exc, error_id=self._abort_error)
+            raise exc
 
     # ── quota ───────────────────────────────────────────────────────────────
     def window(self) -> tuple[datetime, datetime]:
@@ -149,13 +149,25 @@ class LlmBudget:
         return max(0, self.config.daily_limit - self.used_today())
 
     def check(self, node: str) -> None:
-        if self.abort_reason:
-            raise RunAborted(self.abort_reason)
+        self._check_aborted()
+        if self._limit is not None:
+            exc = BudgetExceeded("Google's daily limit was reached earlier in this run.")
+            mark(exc, **vars(self._limit))
+            raise exc
         if self.remaining() <= self.config.safety_margin:
-            raise BudgetExceeded(
+            exc = BudgetExceeded(
                 f"Daily LLM budget nearly spent ({self.used_today()} of "
                 f"{self.config.daily_limit} calls used today); stopped before node '{node}'."
             )
+            agent = agent_of(node)
+            mark(exc, agent=agent, available_at=self.window()[1])
+            Problem(self.repo, self.run_id, AI_STAGE, agent or node).failed(exc)
+            self._limit = failure_of(exc)
+            raise exc
+
+    def google_limit_hit(self) -> bool:
+        """Whether Google refused a call for its daily quota today, whatever our count is."""
+        return self.repo.daily_limit_hit((PROVIDER, EMBED_PROVIDER), self._day_start())
 
     def can_start_run(self) -> bool:
         return self.remaining() - self.config.safety_margin >= self.config.min_calls_per_run
@@ -175,6 +187,8 @@ class LlmBudget:
                 f"{c.safety_margin}). Set it from the AI Studio rate-limit page; "
                 "see docs/configuration.md."
             )
+        if self.google_limit_hit():
+            return "Google's daily limit was reached today. Try again after it resets."
         if not self.can_start_run():
             return (
                 f"Daily LLM budget nearly spent ({self.used_today()} of {c.daily_limit} "
@@ -207,31 +221,44 @@ class LlmBudget:
         """`valid(reply) -> bool`: a reply that fails it (malformed JSON, say) is returned but
         never cached, and a cached reply that fails it is ignored (independent review,
         2026-12-26)."""
-        if self.abort_reason:
-            raise RunAborted(self.abort_reason)
+        stop.check(self.repo, self.run_id)
+        self._check_aborted()
         key = llm_cache_key(model, prompt, input_text)
         if cacheable:
             hit = self.repo.cache_get(key)
             if hit is not None and _passes(valid, hit):
-                self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 0, cached=True)
+                self.repo.record_usage(
+                    self.run_id, PROVIDER, node, "llm", 0, True, model=model, status="cached"
+                )
                 return hit
-        attempt = 0
-        while True:
+
+        def before() -> None:
+            stop.check(self.repo, self.run_id)
             self.check(node)
             self._throttle()
-            try:
-                result = fn()
-            except Exception as e:
-                self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 1, cached=False)
-                if attempt >= self.config.max_retries or not _retryable(e):
-                    raise
-                self._sleep(self.config.base_delay * (2**attempt))
-                attempt += 1
-                continue
-            self.repo.record_usage(self.run_id, PROVIDER, node, "llm", 1, cached=False)
-            if cacheable and isinstance(result, str) and _passes(valid, result):
-                self.repo.cache_put(key, PROVIDER, {"model": model, "node": node}, result)
-            return result
+
+        try:
+            result = run_tries(
+                fn,
+                repo=self.repo,
+                run_id=self.run_id,
+                provider=PROVIDER,
+                node=node,
+                kind="llm",
+                model=model,
+                sleep=self._sleep,
+                before=before,
+                reset_at=lambda: self.window()[1],
+                waits=self.config.waits,
+            )
+        except Exception as e:
+            failure = failure_of(e)
+            if failure.key == "ai_daily_limit":
+                self._limit = failure
+            raise
+        if cacheable and isinstance(result, str) and _passes(valid, result):
+            self.repo.cache_put(key, PROVIDER, {"model": model, "node": node}, result)
+        return result
 
 
 def _passes(valid, reply) -> bool:
@@ -266,7 +293,9 @@ def _fits(response_model):
 
 
 class UnreadableReply(RuntimeError):
-    """An agent's reply could not be read as its output model, even after one retry."""
+    """An agent's reply could not be read as its output model."""
+
+    fail_key = "ai_unreadable"
 
 
 def readable(output, model) -> bool:
@@ -284,24 +313,35 @@ def readable(output, model) -> bool:
     return True
 
 
-def readable_guardrail(model, label: str, then=None):
+def readable_guardrail(model, label: str, then=None, problem: Problem | None = None):
     """A CrewAI guardrail: an unreadable reply is asked for once more (that call misses
     the cache, since an unreadable reply is never cached); a second unreadable reply
     raises UnreadableReply, which stops the run with a clear message, never empty data
     (owner, 2026-12-26). A readable output goes on to `then`, another guardrail, if any.
-    Use with guardrail_max_retries of 1, plus what `then` needs."""
+    Use with guardrail_max_retries of 1, plus what `then` needs. `problem` records the
+    first unreadable reply, and that it was recovered when the second one reads."""
     state = {"unreadable": 0}
 
     # No return annotation: CrewAI checks it, and postponed annotations would fail that check.
     def guardrail(output):
         if readable(output, model):
+            if state["unreadable"] and problem:
+                problem.recovered()
             return then(output) if then else (True, output)
         state["unreadable"] += 1
-        if state["unreadable"] > 1:
-            raise UnreadableReply(
-                f"The {label}'s reply could not be read, even after one retry without the "
-                "cache. The run was stopped."
+        exc = UnreadableReply(
+            f"The {label}'s reply could not be read"
+            + (
+                ", even after one retry without the cache. The run was stopped."
+                if state["unreadable"] > 1
+                else "."
             )
+        )
+        if problem:
+            mark(exc, agent=agent_of(problem.agent))
+            problem.failed(exc)
+        if state["unreadable"] > 1:
+            raise exc
         return False, (
             "Your reply could not be read as the required JSON object. Reply again with "
             "only that JSON object and no other text."
@@ -310,13 +350,23 @@ def readable_guardrail(model, label: str, then=None):
     return guardrail
 
 
+def _single_call(llm):
+    """The LLM's `call` as one request. CrewAI wraps every provider's `call` so that a 429
+    is sent up to three times, unseen by us: a daily limit would be asked again, and five
+    tries would be fifteen. The budget does the retrying, so the wrapper is taken off."""
+    method = getattr(type(llm), "call", None)
+    if getattr(method, "_crewai_rate_limit_wrapped", False):
+        return functools.partial(method.__wrapped__, llm)
+    return llm.call
+
+
 def wrap_llm(llm, budget: LlmBudget, node_for, models: dict | None = None):
     """Route an LLM instance's `call` through the budget. Calls that carry tools or
     functions are counted but never cached (a cached answer would skip tool side
     effects, such as storing this run's sources). A reply that does not hold its
     agent's output model (`models`: node -> model) or the call's `response_model` is
     never cached, and such a cached reply is ignored."""
-    original = llm.call
+    original = _single_call(llm)
     model = str(getattr(llm, "model", "unknown"))
 
     def call(
@@ -362,11 +412,11 @@ def budgeted_ask(llm, budget: LlmBudget, valid=None):
     and Skeptic, the Researcher): (node, system, user) -> reply. Goes through the same
     budget as the agents, so it is counted per node and run, cached, retried and stopped.
     `valid`: replies that fail it are never cached."""
-    model = str(getattr(llm, "model", "unknown"))
+    model, call = str(getattr(llm, "model", "unknown")), _single_call(llm)
 
     def ask(node: str, system: str, user: str) -> str:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         prompt = json.dumps(messages, ensure_ascii=False)
-        return budget.call(node, model, prompt, "", lambda: str(llm.call(messages)), valid=valid)
+        return str(budget.call(node, model, prompt, "", lambda: call(messages), valid=valid))
 
     return ask

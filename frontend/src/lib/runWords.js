@@ -10,6 +10,8 @@ export function runStatus(run, signedIn = true) {
       return 'Running'
     case 'failed':
       return 'Failed'
+    case 'stopped':
+      return 'Stopped'
     case 'awaiting_approval':
       return signedIn ? 'Waiting for you' : 'Waiting for a decision'
     case 'approved':

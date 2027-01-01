@@ -12,7 +12,10 @@ from __future__ import annotations
 import collections
 import threading
 import time
+from datetime import datetime, timezone
 
+from edge import stop
+from edge.calls import Problem, elapsed_ms
 from edge.llm_budget import quota_day_start
 
 PROVIDER = "groq"
@@ -50,16 +53,17 @@ class GroqAsk:
         repo,
         run_id,
         http=None,
-        sleep=time.sleep,
+        sleep=None,
         monotonic=time.monotonic,
         clock=None,
         deadline: float | None = None,
     ):
-        from datetime import datetime, timezone
-
         self.s, self.repo, self.run_id = settings, repo, run_id
         self._http = http
-        self._sleep, self._monotonic = sleep, monotonic
+        # A wait ends at once when the run is asked to stop.
+        self._sleep = sleep or (lambda seconds: stop.wait(repo, run_id, seconds))
+        self._monotonic = monotonic
+        self._problems: dict[str, Problem] = {}  # one error row per cause
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         # [sent at, tokens]: the reservation, replaced by the tokens Groq reports it used
         # (live run f10b479e reserved 5,000 a request, used about 2,200, and so waited a
@@ -126,6 +130,7 @@ class GroqAsk:
         budget = prompt_tokens + self.s.max_output_tokens
         if budget > self.s.max_request_tokens:
             raise GroqUnavailable("request would exceed GROQ_MAX_REQUEST_TOKENS")
+        stop.check(self.repo, self.run_id)
         self._daily_check(budget)
         entry = self._space(budget)
         http = self._http
@@ -133,31 +138,65 @@ class GroqAsk:
             import requests
 
             http = requests
+        started, t0 = datetime.now(timezone.utc), time.perf_counter()
+        status = None
         try:
-            r = http.post(
-                URL,
-                headers={"Authorization": f"Bearer {self.s.api_key}"},
-                json={
-                    "model": self.s.model,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                    "max_completion_tokens": self.s.max_output_tokens,
-                    "reasoning_effort": self.s.reasoning_effort,
-                    "include_reasoning": False,  # only the answer comes back
-                    "temperature": 0,
-                    **self._format(schema),
-                },
-                timeout=self.s.timeout_seconds,
-            )
+            try:
+                r = http.post(
+                    URL,
+                    headers={"Authorization": f"Bearer {self.s.api_key}"},
+                    json={
+                        "model": self.s.model,
+                        "messages": [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": user},
+                        ],
+                        "max_completion_tokens": self.s.max_output_tokens,
+                        "reasoning_effort": self.s.reasoning_effort,
+                        "include_reasoning": False,  # only the answer comes back
+                        "temperature": 0,
+                        **self._format(schema),
+                    },
+                    timeout=self.s.timeout_seconds,
+                )
+            except Exception as e:
+                raise GroqUnavailable(f"Groq request failed: {type(e).__name__}") from e
+            status = r.status_code
+            if status != 200:
+                # The status only: Groq's error body may echo the request.
+                raise GroqUnavailable(f"Groq answered HTTP {status}")
+            content = self._content(r, entry, budget)
         except Exception as e:
-            self.repo.record_usage(self.run_id, PROVIDER, NODE, "llm", 1, cached=False)
-            raise GroqUnavailable(f"Groq request failed: {type(e).__name__}") from e
-        self.repo.record_usage(self.run_id, PROVIDER, NODE, "llm", 1, cached=False)
-        if r.status_code != 200:
-            # The status only: Groq's error body may echo the request.
-            raise GroqUnavailable(f"Groq answered HTTP {r.status_code}")
+            self._record(started, t0, "failed", status, self._problem(e))
+            raise
+        self._record(started, t0, "ok", status, None)
+        return content
+
+    def _record(self, started, t0: float, state: str, status: int | None, error_id) -> None:
+        self.repo.record_usage(
+            self.run_id,
+            PROVIDER,
+            NODE,
+            "llm",
+            1,
+            False,
+            model=self.s.model,
+            started_at=started,
+            duration_ms=elapsed_ms(t0),
+            attempt=1,
+            status=state,
+            http_status=status,
+            error_id=error_id,
+        )
+
+    def _problem(self, exc: Exception) -> int | None:
+        cause = f"{type(exc).__name__}: {exc}"
+        if cause not in self._problems:
+            self._problems[cause] = Problem(self.repo, self.run_id, NODE, NODE)
+        return self._problems[cause].failed(exc)
+
+    def _content(self, r, entry: list, budget: int) -> str:
+        """The reply's text; the tokens Groq says it used are counted either way."""
         data = r.json()
         used = int(((data.get("usage") or {}).get("total_tokens")) or budget)
         with self._lock:

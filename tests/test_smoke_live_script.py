@@ -77,7 +77,7 @@ def test_script_does_not_import_pipeline_at_module_level(smoke):
     assert "import main" not in top and "import api" not in top and "crewai" not in top
 
 
-def test_ctrl_c_marks_the_run_failed_as_interrupted(smoke, repo):
+def test_ctrl_c_marks_the_run_stopped(smoke, repo):
     run_id = repo.create_run("Acme", "Principal")
     repo.update_run(run_id, status="running")
 
@@ -86,8 +86,7 @@ def test_ctrl_c_marks_the_run_failed_as_interrupted(smoke, repo):
 
     assert smoke.execute_run(repo, run_id, runner) is False
     run = repo.get_run(run_id)
-    assert run["status"] == "failed"
-    assert run["error_message"].startswith("Interrupted")
+    assert run["status"] == "stopped" and "Ctrl+C" in run["stopped_by"]
     assert repo.active_run() is None
 
 

@@ -45,10 +45,10 @@ Render's free service sleeps after about 15 minutes without requests. Measured c
 - No keep-alive pinger: it would burn free hours for nothing at 2–3 demos a day.
 
 ## 5. Public safeguards
-- **Access code** (`EDGE_ACCESS_CODE`, at least 12 characters, header `X-Edge-Access`) for starting runs, uploads, principal setup, approve, reject, Zoho connect, downloads, outreach of private runs, and marking a run public or private. Wrong codes on read routes count towards the limit too. Without it set, the API is read-only. Wrong codes are rate limited per client IP (`EDGE_ACCESS_MAX_FAILURES` per `EDGE_ACCESS_WINDOW_SECONDS`); the client IP comes from `X-Forwarded-For` with `EDGE_TRUSTED_PROXIES` hops (1 for direct calls to Render, checked in the deploy spike with `scripts/remote_run.py proxy-check`; re-checked through Vercel in Phase G). `EDGE_DAILY_RUN_CAP` (default 5) caps runs per quota day; one live run at a time. Give judges their own code and rotate it after the competition.
+- **Access code** (`EDGE_ACCESS_CODE`, at least 12 characters, header `X-Edge-Access`) for starting runs, uploads, stop, approve, reject, Zoho connect, downloads, outreach of private runs, and marking a run public or private. Wrong codes on read routes count towards the limit too. Without it set, the API is read-only. Wrong codes are rate limited per client IP (`EDGE_ACCESS_MAX_FAILURES` per `EDGE_ACCESS_WINDOW_SECONDS`); the client IP comes from `X-Forwarded-For` with `EDGE_TRUSTED_PROXIES` hops (1 for direct calls to Render, checked in the deploy spike with `scripts/remote_run.py proxy-check`; re-checked through Vercel in Phase G). `EDGE_DAILY_RUN_CAP` (default 5) caps runs per quota day; one live run at a time. Give judges their own code and rotate it after the competition.
 - **Without the code:** read-only browsing of the runs the owner marked as public samples (`python scripts/remote_run.py --url ... public RUN_ID`). Every run is private by default, including runs made before this setting existed. No hard-coded or invented results.
 - **CRM:** pushed only after a human approves, with a Zoho token obtained for that push and revoked straight after. No refresh token is stored.
-- **Uploads:** only with the code; PDF or TXT, size limit, per-run folder, deleted with the run's retention.
+- **Uploads:** only with the code; PDF or TXT, size limit, one folder per run and side (company, prospect), read only by that run, deleted with the run's retention.
 - **Secrets** live only in each host's secret store: Gemini, Groq and Serper keys, Zoho client id and secret, access code, `DATABASE_URL`. Never in the repo, images or logs.
 - CORS allowlist, security headers and redacted logs stay on.
 
@@ -69,8 +69,8 @@ Render's free service sleeps after about 15 minutes without requests. Measured c
 |---|---|---|
 | Runs, steps, artifacts, profiles, usage, decisions, audit log | Postgres on Neon in production; SQLite locally (WAL mode) | One repository layer, Alembic migrations, standard SQL only. CI runs the tests on both. |
 | Workflow checkpoints | Same database, LangGraph checkpointer (Postgres or SQLite) | A run waiting for approval survives a Render restart. |
-| Document chunks and embeddings | Same database (`chunks` table) | Replaces Chroma: the corpora are tiny, and Render's disk is wiped on restart. |
-| Uploads | Per-run folder on Render's disk | Read into the database at run start; the files are disposable. |
+| Document chunks and embeddings | Same database (`doc_chunks` table) | Replaces Chroma: the corpora are tiny, and Render's disk is wiped on restart. |
+| Uploads | Per-run folder on Render's disk | Read into the database at run start; the files are disposable. A file uploaded before a restart but not yet used is lost: the start is refused (`files_gone`) and the page asks for it again. |
 | Secrets | Host secret stores | Never in the repo. |
 | Logs | JSON to stdout | Shown in Render's log view. |
 
@@ -84,8 +84,7 @@ The owner does the account steps. Secrets go only into the host dashboards, neve
 3. **Render.** **New → Blueprint** from the repository, branch `main`. Render reads `render.yaml`: one free web service, `edge-api`, in Singapore. Set the values `render.yaml` leaves blank: `DATABASE_URL`, `GEMINI_API_KEY`, `SERPER_API_KEY`, `EDGE_ACCESS_CODE`, `GROQ_API_KEY`. Change other settings in `render.yaml`, not in the dashboard: a Blueprint sync overwrites dashboard edits.
 4. **Check it** from the repo folder (each command asks for the access code where needed, and prints no secrets):
    - `python scripts/remote_run.py --url <service URL> wake`: health and version, and the cold-start time when the service was asleep.
-   - `python scripts/remote_run.py --url <service URL> principal`: uploads the synthetic principal document (once).
-   - `python scripts/remote_run.py --url <service URL> run`: one full run; prints outcome, calls, credits and memory.
+   - `python scripts/remote_run.py --url <service URL> run`: one full run with the synthetic company and prospect files; prints outcome, calls, credits and memory.
    - `python scripts/remote_run.py --url <service URL> proxy-check`: sends wrong codes from spoofed IPs; expects `OK`. It blocks your IP for 15 minutes.
    - `python scripts/remote_run.py --url <URL> proxy-info`: asks for the access code and prints the masked `X-Forwarded-For` chain the server received and the entry the limit uses. Sends no made-up header and blocks nothing.
    - `python scripts/remote_run.py --url <service URL> public RUN_ID` (or `private RUN_ID`): show or hide a run to visitors.

@@ -81,9 +81,20 @@ export function resetTimeLocal(now = new Date()) {
   })
 }
 
+// Why an analysis failed, in the server's own sentence, with {time} filled in. When the
+// server gives no time, the sentence that needs it is left out.
+export function failureText(failure) {
+  const text = failure?.text || ''
+  if (!text.includes('{time}')) return text
+  const at = new Date(failure.available_at || '')
+  if (Number.isNaN(at.getTime())) return text.replace(/[^.]*\{time\}[^.]*\.?/, '').trim()
+  return text.replace('{time}', retryTimeLocal(at))
+}
+
 function errorKind(status, body) {
   const text = String(body?.error || '')
   if (status === 0) return 'network'
+  if (body?.code === 'files_gone') return 'files_gone'
   if (status === 409 && /already running/i.test(text)) return 'active_run'
   if (status === 429 && /run cap/i.test(text)) return 'run_cap'
   if (status === 429 && (body?.blocked || /access code/i.test(text))) return 'code_limit'
@@ -123,6 +134,8 @@ export function friendlyMessage(err) {
       return 'This run does not exist, or it is private.'
     case 'active_run':
       return 'Another analysis is running. Edge runs one at a time.'
+    case 'files_gone':
+      return 'The server no longer has the files for this analysis. Add them again, then start.'
     case 'no_text':
       return 'This file has no readable text. It may be a scanned image. Upload a PDF with selectable text, or a text file.'
     default:

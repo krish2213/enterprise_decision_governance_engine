@@ -64,6 +64,8 @@ export function describe(e, run) {
       const counts = total ? `${d.confirmed} of ${total} confirmed, ${d.rejected} rejected${d.unchecked ? `, ${d.unchecked} not checked` : ''}.` : 'No claims were sent.'
       return ['checks', d.check_status === 'Not cross-checked' ? 'Not cross-checked' : 'Claims cross-checked', counts, 'Second model', '']
     }
+    case 'stopped':
+      return ['x', 'Stopped', 'The analysis was stopped before it finished.', who || 'Not recorded', 'person']
     case 'approved': {
       const o = d.override
       const text = o
@@ -93,6 +95,7 @@ export function describe(e, run) {
 function runLine(r) {
   if (r.status === 'running' || r.status === 'queued') return 'Running'
   if (r.status === 'failed') return 'Stopped with an error'
+  if (r.status === 'stopped') return 'Stopped'
   if (r.status === 'awaiting_approval') return 'Waiting for a decision'
   if (r.status === 'approved') return 'Approved, not sent yet'
   if (r.status === 'rejected') return 'Rejected'

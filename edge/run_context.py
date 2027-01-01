@@ -10,6 +10,8 @@ import logging
 import threading
 from datetime import datetime, timezone
 
+from edge import stop
+
 logger = logging.getLogger("edge")
 
 
@@ -44,12 +46,16 @@ class RunContext:
         self.flush()
 
     def log_stage(self, label: str) -> None:
+        """Write a stage change; a stop that was asked for takes effect here."""
+        stop.check(self.repo, self.run_id)
         self.state["current_stage"] = label
         self.state["timeline"].append({"stage": label, "timestamp": now_utc()})
         self.flush()
 
-    def emit(self, agent_id: str, tool: str, detail: str, kind: str = "tool") -> None:
-        self.repo.add_step(self.run_id, agent_id, tool, detail, kind)
+    def emit(
+        self, agent_id: str, tool: str, detail: str, kind: str = "tool", data: dict | None = None
+    ) -> None:
+        self.repo.add_step(self.run_id, agent_id, tool, detail, kind, data)
 
 
 _lock = threading.Lock()

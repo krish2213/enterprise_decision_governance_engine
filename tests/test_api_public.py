@@ -3,6 +3,7 @@
 import pytest
 
 from edge import access
+from tests.fakes import stage
 
 CODE = "correct-horse-battery"
 H = {access.HEADER: CODE}
@@ -27,8 +28,8 @@ def client(repo, monkeypatch, tmp_path):
 
 PROTECTED = [
     ("POST", "/api/run", {"json": {"org_name": "Acme"}}),
-    ("POST", "/api/upload/client", {}),
-    ("POST", "/api/upload/principal", {}),
+    ("POST", "/api/upload", {}),
+    ("POST", "/api/runs/x/stop", {"json": {"actor": "a"}}),
     ("POST", "/api/runs/x/approve", {"json": {"actor": "a"}}),
     ("POST", "/api/runs/x/reject", {"json": {"actor": "a", "reason": "r"}}),
     ("POST", "/api/runs/x/crm/connect", {}),
@@ -58,12 +59,13 @@ def test_wrong_codes_are_rate_limited(client, monkeypatch):
     assert client.post("/api/access/verify", headers=H).status_code == 429
 
 
-def test_daily_run_cap(client, repo, monkeypatch):
+def test_daily_run_cap(client, repo, monkeypatch, tmp_path):
     monkeypatch.setenv("EDGE_DAILY_RUN_CAP", "1")
-    r = client.post("/api/run", json={"org_name": "Acme"}, headers=H)
+    up = stage(repo, tmp_path, "ours.txt", "We sell.", "company")
+    r = client.post("/api/run", json={"org_name": "Acme", "upload_ids": [up]}, headers=H)
     assert r.status_code == 200
     repo.update_run(r.get_json()["run_id"], status="failed")  # not active any more
-    r = client.post("/api/run", json={"org_name": "Beta"}, headers=H)
+    r = client.post("/api/run", json={"org_name": "Beta", "upload_ids": ["x"]}, headers=H)
     assert r.status_code == 429 and "daily" in r.get_json()["error"].lower()
 
 

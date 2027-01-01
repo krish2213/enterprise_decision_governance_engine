@@ -16,12 +16,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from edge.errors import public_message
 from edge.evidence import QUOTE_JOIN, cited_quote
+from edge.failures import failure_of, mark, plain_text
 
 ROLES = ("advocate", "skeptic")
 MAX_CHALLENGES_PER_ROLE = 3
@@ -46,6 +46,12 @@ class RejectedChallenge(BaseModel):
     reason: str
 
 
+class UnreadableReview(RuntimeError):
+    """A role's reply held no challenge list."""
+
+    fail_key = "ai_unreadable"
+
+
 class ReviewResult(BaseModel):
     # completed: both roles answered | disabled: EDGE_REVIEW_DEBATE=off | skipped: nothing
     # to challenge | failed: the review did not run to the end
@@ -61,6 +67,8 @@ class ReviewResult(BaseModel):
     # None when the review failed: the outcome was not reviewed.
     outcome_after: str | None = None
     rule_after: int | None = None
+    # Why a failed review failed: the exception, for the caller only, never stored.
+    cause: Any = Field(default=None, exclude=True)
 
 
 def extract_json_block(text: str):
@@ -269,18 +277,22 @@ def review(
             **unchanged,
         )
 
-    def failed(cause: str) -> ReviewResult:
-        cause = public_message(cause)
+    def failed(cause: Exception, role: str | None = None) -> ReviewResult:
+        # The real cause keeps its reason (a daily limit stays one); anything else is the
+        # review's own failure.
+        mark(cause, key=failure_of(cause).key or "review_failed", agent=role)
+        text = plain_text(failure_of(cause).key)
         return ReviewResult(
             review_status="failed",
-            review_error=cause,
+            review_error=text,
             debate="on",
-            summary=f"Review FAILED: the outcome was not reviewed. Cause: {cause}",
+            summary=f"Review FAILED: the outcome was not reviewed. {text}",
+            cause=cause,
             **before,
         )
 
     if ask is None:
-        return failed("No LLM is configured for the review.")
+        return failed(RuntimeError("No LLM is configured for the review."))
 
     accepted: list[Challenge] = []
     rejected: list[RejectedChallenge] = []
@@ -289,10 +301,11 @@ def review(
         try:
             reply = ask(role, _system_prompt(role), prompt)
         except Exception as e:
-            return failed(f"{role.capitalize()}: {type(e).__name__}: {e}")
+            return failed(e, role)
         parsed = extract_json_block(reply if isinstance(reply, str) else "")
         if not isinstance(parsed, dict) or not isinstance(parsed.get("challenges"), list):
-            return failed(f"{role.capitalize()} returned no parseable challenges JSON.")
+            exc = UnreadableReview(f"{role.capitalize()} returned no parseable challenges JSON.")
+            return failed(exc, role)
         ok, bad = check_challenges(role, parsed["challenges"], targets, sources)
         accepted += ok
         rejected += bad

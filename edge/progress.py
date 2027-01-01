@@ -37,10 +37,10 @@ def _seconds(start: str | None, end: datetime | None) -> float | None:
     return round((end - a).total_seconds(), 1) if a and end else None
 
 
-def stages(timeline: list[dict], active: bool, now: datetime) -> list[dict]:
+def stages(timeline: list[dict], active: bool, now: datetime, stopped: bool = False) -> list[dict]:
     """Each fixed stage: pending (not reached, run active), running, done, failed,
     skipped, or not_run (never reached and the run has stopped). A stage started and
-    never ended is failed once the run has stopped."""
+    never ended is failed once the run has ended, or stopped if a person stopped it."""
     events: dict[str, list[tuple[str, str]]] = {}
     for entry in timeline or []:
         name, _, word = str(entry.get("stage") or "").partition(_SEP)
@@ -58,7 +58,7 @@ def stages(timeline: list[dict], active: bool, now: datetime) -> list[dict]:
             status = _ENDS[word.split(" ")[0].lower()]
             duration = _seconds(started_at, _when(ended))
         elif started_at:
-            status = "running" if active else "failed"
+            status = "running" if active else "stopped" if stopped else "failed"
             duration = _seconds(started_at, now) if active else None
         else:
             status, duration = ("pending" if active else "not_run"), None
@@ -189,7 +189,9 @@ def research_step_text(step: dict) -> tuple[str, str]:
 def research_step_fields(step: dict) -> dict:
     """The structured fields of one Researcher step (owner, 2026-12-27): action, item,
     query or public URL, whether a rule refused it and the rule's reason, and the check's
-    one-word answer. Code-written values only; never page text or the model's reason."""
+    one-word answer. From 2027-01-01 also its number, the page's title and site, how many
+    results a search gave, and its start and duration (null for older steps). Code-written
+    values only; never page text or the model's reason."""
     rejected = step.get("rejected")
     return {
         "action": step.get("action"),
@@ -200,6 +202,12 @@ def research_step_fields(step: dict) -> dict:
         "refused": bool(rejected),
         "reason": rejected or None,
         "answer": (step.get("check") or {}).get("answer"),
+        "n": step.get("n"),
+        "title": step.get("title"),
+        "site": step.get("site"),
+        "result_count": step.get("result_count"),
+        "started_at": step.get("started_at"),
+        "duration_ms": step.get("duration_ms"),
     }
 
 
@@ -211,7 +219,8 @@ _STEP_TEXT = re.compile(
 
 def _parse_step_text(text: str) -> dict:
     """The structured fields back from a live step-log line written by research_step_text;
-    empty when the line has another shape (old events show as a plain line)."""
+    empty when the line has another shape (old events show as a plain line). Only for
+    steps logged before run_steps.data_json existed."""
     m = _STEP_TEXT.match(str(text or ""))
     if not m:
         return {}
@@ -232,11 +241,17 @@ def _parse_step_text(text: str) -> dict:
 def events(timeline: list[dict], steps: list[dict], research: dict | None) -> list[dict]:
     """What happened, in order: stage starts and ends, tool calls, the scorer's counts and
     outcome, the cross-check status, each Researcher step and each time a rule refused
-    one of its actions. While the run is live, Researcher steps come from the step log
-    (kind "research", written by code); once its record is stored, from that record."""
+    one of its actions. Researcher steps come from the step log's saved fields; in older
+    runs from the research record, or from the log's text while there is no record."""
     from edge.errors import safe_message
 
     out = []
+    # Steps saved with their own fields, each once: a step is logged again after its check.
+    saved = {
+        s["data"]["n"]: s
+        for s in steps or []
+        if s["agent"] == "researcher" and s["kind"] == "research" and s.get("data")
+    }
     for e in timeline or []:
         name, _, word = str(e.get("stage") or "").partition(_SEP)
         kind = "stage"
@@ -261,6 +276,16 @@ def events(timeline: list[dict], steps: list[dict], research: dict | None) -> li
             status = str(s["detail"]).split(":")[0]
             out.append({"at": at, "agent": agent, "kind": "milestone",
                         "text": _cut(f"Cross-check: {status}")})  # fmt: skip
+        elif agent == "researcher" and kind == "research" and s.get("data"):
+            data = s["data"]
+            if saved[data["n"]] is s:
+                out.append({"at": data.get("started_at") or at, "agent": agent,
+                            "kind": "stopped" if data.get("refused") else "step",
+                            "text": _cut(s["detail"])} | data)  # fmt: skip
+        elif kind in ("ai_wait", "ai_ok"):
+            out.append({"at": at, "agent": agent,
+                        "kind": "warning" if kind == "ai_wait" else "milestone",
+                        "text": _cut(s["detail"])})  # fmt: skip
         elif agent == "researcher" and kind == "research" and not research:
             out.append({"at": at, "agent": agent,
                         "kind": "stopped" if "(refused:" in s["detail"] else "step",
@@ -268,7 +293,7 @@ def events(timeline: list[dict], steps: list[dict], research: dict | None) -> li
         elif kind in ("warning", "error") and agent != "researcher":
             out.append({"at": at, "agent": agent, "kind": "warning",
                         "text": _cut(safe_message(s["detail"]))})  # fmt: skip
-    for st in (research or {}).get("steps") or []:
+    for st in [] if saved else (research or {}).get("steps") or []:
         kind, text = research_step_text(st)
         out.append({"at": st.get("started_at"), "agent": "researcher", "kind": kind,
                     "text": _cut(text)} | research_step_fields(st))  # fmt: skip
@@ -286,7 +311,7 @@ def progress(
     run: dict, state: dict, steps: list[dict], artifacts: dict, active: bool, now: datetime
 ) -> dict:
     timeline = state.get("timeline") or []
-    stage_rows = stages(timeline, active, now)
+    stage_rows = stages(timeline, active, now, run["status"] == "stopped")
     first: dict[str, str] = {}
     for s in steps:
         first.setdefault(s["agent"], s["timestamp"])
@@ -297,6 +322,7 @@ def progress(
         "run_id": run["run_id"],
         "status": run["status"],
         "running": active,
+        "stopping": active and bool(run.get("stop_requested_at")),
         "started_at": run["created_at"],
         "elapsed_seconds": round((end - start).total_seconds(), 1) if start and end else None,
         "current_agent": state.get("current_agent"),

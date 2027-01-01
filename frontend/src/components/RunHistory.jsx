@@ -27,6 +27,7 @@ function Mark({ run }) {
 function outcomeWords(run) {
   if (run.outcome) return sentence(run.outcome)
   if (run.status === 'failed') return 'No outcome: the run stopped'
+  if (run.status === 'stopped') return 'No outcome: a person stopped it'
   if (ACTIVE.includes(run.status)) return 'No outcome yet'
   return run.rubric_label ? sentence(run.rubric_label) : 'No outcome recorded'
 }

@@ -8,6 +8,7 @@ import { AGENT_ICONS } from '../lib/agents'
 import { useSession } from '../lib/backend'
 import { OUTCOMES, countWord, plural, safeUrl, secondsBetween, sentence, shortDate, siteName } from '../lib/format'
 import { answerWords, conditionWords, holdWords, matchTitle, plainText, reasonWords, statusWord } from '../lib/plain'
+import { failureText } from '../lib/api'
 import { useApi } from '../lib/useApi'
 
 // The result of a finished run (design: Main.dc.html). Everything comes from the stored
@@ -734,6 +735,7 @@ export default function Result({ run }) {
   const outcome = run.outcome
   const head = headline(outcome, run.org_name, run.principal_name)
   const failed = run.status === 'failed'
+  const stopped = run.status === 'stopped'
   const rejectedMatches = (run.reasons?.hold_back || []).filter((h) => h.kind === 'match' && h.basis === 'cross_check').length
   const hasErrors = (run.errors || []).length > 0 || (run.recovered_errors || []).length > 0
   const v1 = !outcome && run.scoring
@@ -741,9 +743,11 @@ export default function Result({ run }) {
   let title = head?.[0]
   let sub = head?.[1]
   if (!head) {
-    title = failed ? 'The analysis stopped' : v1 ? 'Scored with rubric v1' : 'No outcome was recorded'
-    sub = failed
-      ? run.error_message || 'A step failed. What was found before it is shown below.'
+    title = stopped ? 'Stopped' : failed ? 'The analysis stopped' : v1 ? 'Scored with rubric v1' : 'No outcome was recorded'
+    sub = stopped
+      ? 'This analysis was stopped before it finished, so it has no outcome.'
+      : failed
+      ? failureText(run.failure) || run.error_message || 'A step failed. What was found before it is shown below.'
       : v1
         ? `This run was made before outcomes replaced scores.${run.scoring.score != null ? ` Its weighted score was ${run.scoring.score}.` : ' Its weighted score was not recorded.'}`
         : 'This run has no stored outcome.'

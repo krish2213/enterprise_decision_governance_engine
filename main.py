@@ -19,12 +19,15 @@ from config import (
     research_enabled,
     review_debate_enabled,
 )
+from edge import stop
+from edge.calls import Problem
 from edge.crosscheck import CHECKED, CROSS_CHECK_SECONDS, NOT_CHECKED, cross_check
 from edge.db import database_url
+from edge.endings import end_failed
 from edge.errors import safe_message
+from edge.failures import AI_DOWN, agent_of, failure_of, mark, plain_text
 from edge.groq import GroqAsk, VerdictCache
 from edge.llm_budget import (
-    BudgetExceeded,
     LlmBudget,
     UnreadableReply,
     budgeted_ask,
@@ -53,7 +56,7 @@ from edge.outreach import (
     outreach_evidence,
     outreach_problems,
 )
-from edge.progress import research_step_text
+from edge.progress import research_step_fields, research_step_text
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.repository import get_repository
 from edge.research import Tools, added_items, research_step, unconfirmed_needs
@@ -69,7 +72,6 @@ from error_handler import (
     build_partial_report,
     current_run_id,
     log_error,
-    resolve_errors,
 )
 from model_schemas import (
     ApproverNote,
@@ -382,20 +384,25 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
     repo = repo or get_repository()
     if run_id is None:
         run_id = repo.create_run(org_name, principal_company_name)
-    repo.update_run(run_id, status="running", current_stage="initializing")
+    repo.start_run(run_id)
+    repo = repo.live(run_id)  # once the run has ended, a late step or result changes nothing
     ctx = RunContext(run_id, org_name, repo)
     _state = ctx.state
     _current_stage = "initializing"
     run_token = current_run_id.set(run_id)
     _set_agent, _log_stage, _emit = ctx.set_agent, ctx.log_stage, ctx.emit
+    _stopped = {"status": "stopped", "run_id": run_id, "org_name": org_name}
     _err_ctx = {"org_name": org_name, "run_id": run_id}
     budget = LlmBudget(repo, run_id)
 
     def _on_tool_timeout(tool_name: str, message: str) -> None:
         # Record the failure and refuse further LLM calls; the run fails after the stage.
+        exc = ToolTimeout(message)
+        mark(exc, agent=agent_of(ctx.active_agent))
+        entry = log_error("tool_timeout", ctx.active_agent or tool_name, exc, _err_ctx, repo=repo)
+        _stop_with["tool"] = exc
         _state["tool_failure"] = message
-        budget.abort(message)
-        log_error("tool_timeout", tool_name, ToolTimeout(message), _err_ctx)
+        budget.abort(message, entry["error_id"])
 
     def _step_fallback(step_output):
         try:
@@ -415,6 +422,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
 
     sc = _step_fallback if not HOOKS_AVAILABLE else None
     _contexts: dict = {}
+    _stop_with: dict[str, Exception] = {}  # why the run stops after stage 1
+
+    def _readable(model, label: str, agent_id: str, then=None):
+        # The first unreadable reply is recorded too, and marked recovered if the second reads.
+        problem = Problem(repo, run_id, "ai_reply", agent_id)
+        return readable_guardrail(model, label, then=then, problem=problem)
 
     def _output_dict(output, stage: str, agent: str | None = None) -> dict:
         """The task's output as a dict. An unreadable one is logged and recorded in
@@ -430,7 +443,14 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 raise ValueError("the reply holds no JSON object")
             return data
         except Exception as ex:
-            log_error(stage, "pipeline", ex, _err_ctx)
+            exc = UnreadableReply(
+                f"The {agent or stage}'s reply could not be read. The run was stopped."
+            )
+            exc.__cause__ = ex
+            agent_id = _ROLE_TO_ID.get(agent)
+            mark(exc, agent=agent_id)
+            log_error(stage, agent_id or "pipeline", exc, _err_ctx, repo=repo)
+            _stop_with.setdefault("unreadable", exc)
             _state.setdefault("unreadable", agent or stage)
             return {}
 
@@ -514,6 +534,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         # an unchecked claim is never confirmed (owner, 2026-12-26).
         deadline = time.monotonic() + CROSS_CHECK_SECONDS
         ask = GroqAsk(settings, repo, run_id, deadline=deadline) if settings else None
+
+        def on_problem(exc: Exception, recovered: bool) -> None:
+            entry = log_error("cross_check", "cross_check", exc, _err_ctx, repo=repo)
+            if recovered and entry["error_id"] is not None:
+                repo.resolve_error(entry["error_id"])
+
         try:
             return cross_check(
                 matrix,
@@ -528,9 +554,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 previous=previous,
                 org=org_name,
                 seconds_left=lambda: deadline - time.monotonic(),
+                on_problem=on_problem,
             ).model_dump()
         except Exception as ex:  # a bug here must still read as not cross-checked
-            log_error("cross_check", "pipeline", ex, _err_ctx)
+            log_error("cross_check", "cross_check", ex, _err_ctx, repo=repo)
             return {
                 "check_status": NOT_CHECKED,
                 "reason": f"The cross-check raised an error: {type(ex).__name__}.",
@@ -561,7 +588,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         reader = SerperPageReader(repo=repo, run_id=run_id)
 
         def read_docs(query: str) -> list[dict]:
-            texts = retrieve_context(query, repo=repo)
+            texts = retrieve_context(query, run_id=run_id, repo=repo)
             unique = list(dict.fromkeys(t.replace("\n", " ") for t in texts))
             return register_sources("principal_doc", unique, run_id, repo)
 
@@ -577,7 +604,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         # Code-built: action, item, query or public URL, a refusal or the check's one-word
         # answer. Never page text or the check's reason (safe live events, 2026-12-27).
         _emit("researcher", step.get("action") or "step", research_step_text(step)[1][:400],
-              "research")  # fmt: skip
+              "research", research_step_fields(step))  # fmt: skip
+
+    def _on_research_error(stage: str, exc: Exception) -> None:
+        log_error(stage, "researcher", exc, _err_ctx, repo=repo)
 
     def _store_outcome(result: dict) -> None:
         repo.save_artifact(run_id, "outcome", result)
@@ -618,7 +648,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             _store_outcome(result)
             _log_stage("Need Matching — Complete")
         except Exception as ex:  # the run fails after stage 1 (no outcome), never silently
-            log_error("need_matching", "scorer", ex, _err_ctx)
+            log_error("need_matching", "scorer", ex, _err_ctx, repo=repo)
+            _stop_with["matching"] = ex
 
     def _on_outreach_done(output):
         nonlocal _current_stage
@@ -632,7 +663,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             )
             _log_stage("Outreach Drafting — Complete")
         except Exception as ex:
-            log_error("outreach_callback", "outreach_strategist", ex, _err_ctx)
+            log_error("outreach_callback", "outreach_strategist", ex, _err_ctx, repo=repo)
 
     try:
         # Per-run settings for the tool subprocess: errors, usage and client-document
@@ -669,7 +700,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             # Synthesizer never read the uploaded client document).
             try:
                 principal_docs = document_block(
-                    "principal_doc", retrieve_context(PRINCIPAL_QUERY, repo=repo), run_id, repo
+                    "principal_doc",
+                    retrieve_context(PRINCIPAL_QUERY, run_id=run_id, repo=repo),
+                    run_id,
+                    repo,
                 )
                 client_docs = document_block(
                     "client_doc",
@@ -678,7 +712,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     repo,
                 )
             except Exception as ex:
-                log_error("documents", "pipeline", ex, _err_ctx)
+                log_error("documents", "pipeline", ex, _err_ctx, repo=repo)
                 raise StageCriticalError(
                     f"The documents could not be read: {type(ex).__name__}."
                 ) from ex
@@ -722,6 +756,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 tools=[],
                 verbose=verbose,
                 allow_delegation=False,
+                max_retry_limit=0,  # retries are ours (edge/calls.py), never the whole task again
                 step_callback=sc,
             )
 
@@ -756,6 +791,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 tools=tools,
                 verbose=verbose,
                 allow_delegation=False,
+                max_retry_limit=0,  # retries are ours (edge/calls.py), never the whole task again
                 step_callback=sc,
             )
 
@@ -798,6 +834,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 tools=[],
                 verbose=verbose,
                 allow_delegation=False,
+                max_retry_limit=0,  # retries are ours (edge/calls.py), never the whole task again
                 step_callback=sc,
             )
 
@@ -819,6 +856,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 tools=[],
                 verbose=verbose,
                 allow_delegation=False,
+                max_retry_limit=0,  # retries are ours (edge/calls.py), never the whole task again
                 step_callback=sc,
             )
 
@@ -841,6 +879,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 tools=[],
                 verbose=verbose,
                 allow_delegation=False,
+                max_retry_limit=0,  # retries are ours (edge/calls.py), never the whole task again
                 step_callback=sc,
             )
 
@@ -884,6 +923,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 ),
                 verbose=verbose,
                 allow_delegation=False,
+                max_retry_limit=0,  # retries are ours (edge/calls.py), never the whole task again
                 step_callback=sc,
             )
 
@@ -942,6 +982,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 ),
                 verbose=verbose,
                 allow_delegation=False,
+                max_retry_limit=0,  # retries are ours (edge/calls.py), never the whole task again
                 step_callback=sc,
             )
 
@@ -993,7 +1034,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 output_pydantic=CompanyContext,
                 agent=company_agent,
                 callback=_on_company_done,
-                guardrail=readable_guardrail(CompanyContext, "Principal Company Analyst"),
+                guardrail=_readable(CompanyContext, "Principal Company Analyst", "company_analyst"),
                 guardrail_max_retries=1,
             )
 
@@ -1070,9 +1111,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 callback=_on_client_synth_done,
                 # Asked once more if the reply cannot be read, and once more when client
                 # sources yield no verified need (decision 0012).
-                guardrail=readable_guardrail(
+                guardrail=_readable(
                     ClientContext,
                     "Client Context Synthesizer",
+                    "client_synthesizer",
                     then=make_need_retry(lambda: repo.list_sources(run_id), _on_need_retry),
                 ),
                 guardrail_max_retries=2,
@@ -1098,7 +1140,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agent=compatibility_scorer,
                 context=[task_company, task_client_synthesize],
                 callback=_on_match_done,
-                guardrail=readable_guardrail(NeedMatchResult, "Lead Scoring Model"),
+                guardrail=_readable(NeedMatchResult, "Lead Scoring Model", "scorer"),
                 guardrail_max_retries=1,
             )
 
@@ -1127,35 +1169,40 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             stage1.kickoff()
             # Only stage 1 uses tools. A timed-out tool fails the run with its own message.
             if _state.get("tool_failure"):
-                raise StageCriticalError(f"{_state['tool_failure']} The run was stopped.")
+                raise StageCriticalError(
+                    f"{_state['tool_failure']} The run was stopped."
+                ) from _stop_with["tool"]
             if _state.get("unreadable"):
-                raise UnreadableReply(
-                    f"The {_state['unreadable']}'s reply could not be read. The run was stopped."
-                )
+                raise _stop_with["unreadable"]
             _current_stage = "stage1_complete"
 
             if _state.get("outcome") is None:
-                raise StageCriticalError("Need matching failed or produced no outcome.")
+                raise StageCriticalError(
+                    "Need matching failed or produced no outcome."
+                ) from _stop_with.get("matching")
 
             # ── Review (code step): the Advocate and the Skeptic challenge the matrix;
             # an item is disputed only with a verified opposing quote (decision 0012).
             _set_agent("auditor")
             _log_stage("Review — Started")
             matrix = _state["need_matrix"]
+            review_cause = None
             try:
-                result_review = review(
+                reviewed = review(
                     matrix,
                     _state["outcome"],
                     repo.list_sources(run_id),
                     lambda disputed: _decide(matrix, disputed),
                     ask=review_ask,
                     debate=review_debate,
-                ).model_dump()
+                )
+                result_review, review_cause = reviewed.model_dump(), reviewed.cause
             except Exception as ex:  # a bug in review() must still read as a failed review
-                log_error("review", "review", ex, _err_ctx)
+                mark(ex, key="review_failed")
+                review_cause = ex
                 result_review = {
                     "review_status": "failed",
-                    "review_error": f"{type(ex).__name__}: the review raised an error.",
+                    "review_error": plain_text("review_failed"),
                     "summary": "Review FAILED: the outcome was not reviewed.",
                 }
             repo.save_artifact(run_id, "review", result_review)
@@ -1165,9 +1212,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             ctx.flush()
             repo.update_run(run_id, review_status=_state["review_status"])
             if _state["review_status"] not in REVIEW_OK_STATUSES:
-                _emit("auditor", "review", f"Review FAILED — {_state['review_error']}", "error")
+                # The real cause, with the Advocate or the Skeptic as its agent.
+                role = failure_of(review_cause).agent or "review"
+                log_error("review", role, review_cause, _err_ctx, repo=repo)
+                _emit("auditor", "review", "The review failed.", "error")
                 _log_stage("Review — FAILED")
-                raise StageCriticalError(f"Review step failed: {_state['review_error']}")
+                raise StageCriticalError("The review step failed.") from review_cause
             if result_review.get("disputed"):
                 _store_outcome(_decide(matrix, set(result_review["disputed"])))
             _emit("auditor", "review", result_review["summary"], "milestone")
@@ -1243,7 +1293,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     output_pydantic=NeedMatchResult,
                     agent=compatibility_scorer,
                     callback=lambda out: held.__setitem__("out", out),
-                    guardrail=readable_guardrail(NeedMatchResult, "Lead Scoring Model"),
+                    guardrail=_readable(NeedMatchResult, "Lead Scoring Model", "scorer"),
                     guardrail_max_retries=1,
                 )
                 budget.check("scorer")
@@ -1253,12 +1303,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     process=Process.sequential,
                     verbose=verbose,
                 ).kickoff()
-                scored = _output_dict(held.get("out"), "new_needs_parse", "Lead Scoring Model")
-                if _state.get("unreadable"):
-                    raise UnreadableReply(
-                        f"The {_state['unreadable']}'s reply could not be read. The run was "
-                        "stopped."
-                    )
+                out = held.get("out")
+                typed = getattr(out, "pydantic", None)
+                scored = (
+                    typed.model_dump(mode="json")
+                    if typed
+                    else json_object(getattr(out, "raw", None) or "")
+                )
+                if scored is None:
+                    raise UnreadableReply("The Scorer's reply on the new needs was unreadable.")
                 return label_needs(matrix, ids, scored.get("need_matches") or [])
 
             # ── Research (the Researcher, decision 0014): a bounded loop over the open
@@ -1278,7 +1331,29 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 budget=budget,
                 tools=_research_tools,
                 on_step=_on_research_step,
+                on_error=_on_research_error,
             )
+            new_needs = [
+                a["what"][5:]
+                for a in result_research.get("added") or []
+                if str(a.get("what") or "").startswith("need:")
+            ]
+            if merged is not None and new_needs:
+                # Needs found on fetched pages go to the Scorer first (owner, 2026-12-26).
+                # If it cannot label them, the research failed and the outcome stands.
+                try:
+                    merged = _score_new_needs(merged, new_needs)
+                    result_research["usage"]["scorer_calls"] = 1
+                except Exception as ex:
+                    log_error("research", "scorer", ex, _err_ctx, repo=repo)
+                    merged = None
+                    result_research |= {
+                        "status": "failed",
+                        "reason": "The needs it found could not be labelled. The outcome "
+                        "stands as it was.",
+                        "added": [],
+                        "disputes": [],
+                    }
             disputes = result_research.get("disputes") or []
             if disputes:
                 # A refuted item the outcome rested on is disputed like a review challenge,
@@ -1293,15 +1368,6 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             if merged is not None or disputes:
                 if merged is not None:
                     matrix = merged
-                    # Needs found on fetched pages go to the Scorer first (owner, 2026-12-26).
-                    new_needs = [
-                        a["what"][5:]
-                        for a in result_research.get("added") or []
-                        if str(a.get("what") or "").startswith("need:")
-                    ]
-                    if new_needs:
-                        matrix = _score_new_needs(matrix, new_needs)
-                        result_research["usage"]["scorer_calls"] = 1
                     repo.save_artifact(run_id, "need_matrix", matrix)
                     _state["need_matrix"] = matrix
                     _state["evidence"] = evidence_summary(matrix)
@@ -1421,7 +1487,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 output_pydantic=ApproverNote,
                 agent=auditor_agent,
                 callback=lambda out: stage2_out.__setitem__("note", out),
-                guardrail=readable_guardrail(ApproverNote, "Senior Compatibility Auditor"),
+                guardrail=_readable(ApproverNote, "Senior Compatibility Auditor", "auditor"),
                 guardrail_max_retries=1,
             )
             task_report = Task(
@@ -1449,7 +1515,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 agent=reporting_agent,
                 context=[task_company, task_client_synthesize],
                 callback=lambda out: stage2_out.__setitem__("report", out),
-                guardrail=readable_guardrail(ExecutiveReport, "Final Report Presenter"),
+                guardrail=_readable(ExecutiveReport, "Final Report Presenter", "reporter"),
                 guardrail_max_retries=1,
             )
 
@@ -1468,7 +1534,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             if not note.get("note") or not all(
                 report_fields.get(k) for k in ExecutiveReport.model_fields
             ):
-                raise StageCriticalError("The approver note or the report could not be read.")
+                raise _stop_with.get("unreadable") or UnreadableReply(
+                    "The approver note or the report could not be read."
+                )
             _state["approver_note"] = note
             _emit("auditor", "approver_note", note["note"], "milestone")
             report = {
@@ -1589,7 +1657,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         output_pydantic=OutreachReport,
                         agent=outreach_agent,
                         callback=_on_outreach_done,
-                        guardrail=readable_guardrail(OutreachReport, "Outreach Strategist"),
+                        guardrail=_readable(
+                            OutreachReport, "Outreach Strategist", "outreach_strategist"
+                        ),
                         guardrail_max_retries=1,
                     )
 
@@ -1612,6 +1682,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 # named; a second bad draft is shown as not generated, and the run goes on
                 # (owner, 2026-12-26: live run f10b479e drafted "Test" and no emails).
                 problems: list[str] = []
+                drafting = Problem(repo, run_id, "outreach", "outreach_strategist")
                 for attempt in (1, 2):
                     feedback = (
                         "\n\nYOUR PREVIOUS DRAFT WAS REJECTED: "
@@ -1620,19 +1691,27 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         if problems
                         else ""
                     )
+                    draft_error: Exception | None = None
                     try:
                         outreach_result_json = _draft(_outreach_task(feedback))
-                    except BudgetExceeded:
-                        raise
                     except Exception as ex:
-                        log_error("outreach_parse", "outreach_strategist", ex, _err_ctx)
-                        outreach_result_json = None
+                        draft_error, outreach_result_json = ex, None
                     problems = (
                         outreach_problems(outreach_result_json, items, evidence)
                         if outreach_result_json
                         else ["the reply could not be read as an outreach draft"]
                     )
                     if not problems:
+                        drafting.recovered()
+                        break
+                    if draft_error is None:
+                        draft_error = RuntimeError(
+                            f"Draft {attempt} rejected: {'; '.join(problems)}"
+                        )
+                    drafting.failed(draft_error)
+                    if (down := failure_of(draft_error).key) in AI_DOWN:
+                        # The result is ready: finish without drafts, and do not ask again.
+                        problems = [plain_text(down)]
                         break
                     _emit(
                         "outreach_strategist",
@@ -1653,12 +1732,6 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     }
                     _state["outreach_error"] = outreach_payload["message"]
                     _log_stage("Outreach Drafting — Failed")
-                    log_error(
-                        "outreach",
-                        "outreach_strategist",
-                        RuntimeError(outreach_payload["message"]),
-                        _err_ctx,
-                    )
                 else:
                     outreach_payload = outreach_result_json
                     # Only questions about a listed open item are kept (code check).
@@ -1700,10 +1773,6 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "milestone",
             )
 
-            resolved = resolve_errors(run_id)
-            if resolved:
-                logger.info("%d earlier errors in run %s marked recovered", resolved, run_id)
-
             pipeline_output = _build_pipeline_output(
                 org_name, report, _state, outreach_result_json, run_id=run_id
             )
@@ -1711,18 +1780,22 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             repo.save_artifact(run_id, "pipeline", pipeline_output)
 
             _log_stage("Pipeline — Awaiting approval")
-            repo.update_run(run_id, status="awaiting_approval", current_stage="awaiting_approval")
+            if repo.end_run(run_id, "awaiting_approval") == "stopped":
+                return _stopped
             return pipeline_output
 
+    except stop.RunStopped:
+        repo.end_run(run_id, "stopped")
+        return _stopped
+
     except Exception as e:
-        log_error(_current_stage, "pipeline", e, _err_ctx)
         partial = build_partial_report(org_name, _state, e, _current_stage)
         partial["run_id"] = run_id
         partial["review_status"] = _state.get("review_status")
         partial["review_error"] = _state.get("review_error")
         repo.save_artifact(run_id, "partial_report", partial)
-        repo.fail_run(run_id, partial["error_message"], stage="failed")
-        return partial
+        ended = end_failed(repo, run_id, e, _current_stage, ctx.active_agent)
+        return _stopped if ended == "stopped" else partial
 
     finally:
         unregister_run(ctx)

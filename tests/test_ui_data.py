@@ -150,10 +150,10 @@ def test_progress_follows_the_privacy_rules(client, repo, clock):  # noqa: F811
 # ── 2. upload counts ──
 
 
-def _upload(client, name, data, endpoint="/api/upload/client"):  # noqa: F811
+def _upload(client, name, data):  # noqa: F811
     import io
 
-    return client.post(endpoint, data={"file": (io.BytesIO(data), name)},
+    return client.post("/api/upload", data={"side": "company", "file": (io.BytesIO(data), name)},
                        content_type="multipart/form-data", headers=H)  # fmt: skip
 
 
@@ -226,12 +226,12 @@ def _no_leak(text: str):
         assert bad not in text, bad
 
 
-def test_the_error_log_has_five_safe_fields_and_needs_the_code(client, repo, monkeypatch):  # noqa: F811
+def test_the_error_log_has_only_safe_fields_and_needs_the_code(client, repo, monkeypatch):  # noqa: F811
     run_id = _errors_run(repo, monkeypatch)
     assert client.get(f"/api/runs/{run_id}/errors").status_code == 401
     body = client.get(f"/api/runs/{run_id}/errors", headers=H).get_json()
     [e] = body["errors"]
-    assert set(e) == {"timestamp", "stage", "agent", "error_type", "message"}
+    assert set(e) == {"error_id", "timestamp", "stage", "agent", "error_type", "message"}
     assert (e["stage"], e["agent"], e["error_type"]) == (
         "outreach",
         "outreach_strategist",
@@ -245,7 +245,7 @@ def test_the_error_download_is_safe_too(client, repo, monkeypatch):  # noqa: F81
     r = client.get(f"/api/download/errors_Acme.json?run_id={run_id}", headers=H)
     assert r.status_code == 200
     [e] = r.get_json()
-    assert set(e) == {"timestamp", "stage", "agent", "error_type", "message"}
+    assert set(e) == {"error_id", "timestamp", "stage", "agent", "error_type", "message"}
     _no_leak(r.get_data(as_text=True))
 
 

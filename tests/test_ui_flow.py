@@ -1,14 +1,14 @@
-"""The flow for the new UI (owner, 2026-12-27): seller documents replaced as one set,
+"""The flow for the new UI (owner, 2026-12-27):
 "finish without sending", the Zoho return address, live agent times and safe events,
 research in the runs list, the final result, audit events with their source, agent
 results, reasons to go ahead or hold back, and the Zoho lead preview. Fakes only."""
 
-import io
 from datetime import timedelta
 
 import pytest
 
 from edge import crm, graph
+from tests.fakes import stage
 from tests.test_api_crm import _callback, _state
 from tests.test_api_crm import setup as crm_setup  # noqa: F401
 from tests.test_api_public import CODE, H, client  # noqa: F401
@@ -26,62 +26,6 @@ def embedder():
     set_embedder(KeywordEmbeddings())
     yield
     set_embedder(None)
-
-
-def _put_docs(client, *files):  # noqa: F811
-    data = {"files": [(io.BytesIO(body), name) for name, body in files]}
-    return client.put("/api/principal/documents", data=data,
-                      content_type="multipart/form-data", headers=H)  # fmt: skip
-
-
-def _names(client):  # noqa: F811
-    docs = client.get("/api/principal/documents", headers=H).get_json()["documents"]
-    return [d["filename"] for d in docs]
-
-
-# ── 1. seller documents ──
-
-
-def test_seller_documents_are_listed_and_replaced_as_one_set(client, repo, embedder):  # noqa: F811
-    r = _put_docs(client, ("a.txt", b"We forecast demand."), ("b.txt", b"We cut waste."))
-    assert r.status_code == 200 and [f["filename"] for f in r.get_json()["files"]] == [
-        "a.txt",
-        "b.txt",
-    ]
-    assert _names(client) == ["a.txt", "b.txt"]
-    r = _put_docs(client, ("c.txt", b"We ship nationwide."))
-    assert r.get_json()["replaced_chunks"] == 2
-    assert _names(client) == ["c.txt"]  # never old and new together
-
-
-def test_a_bad_file_replaces_nothing(client, repo, embedder):  # noqa: F811
-    _put_docs(client, ("a.txt", b"We forecast demand."))
-    r = _put_docs(client, ("b.txt", b"Fine text."), ("blank.txt", b"   \n "))
-    assert r.status_code == 400 and "no readable text" in r.get_json()["error"]
-    assert _names(client) == ["a.txt"]
-
-
-def test_seller_documents_cannot_change_while_a_run_is_active(client, repo, embedder):  # noqa: F811
-    _put_docs(client, ("a.txt", b"We forecast demand."))
-    run_id = repo.create_run("Acme")
-    repo.update_run(run_id, status="running")
-    assert _put_docs(client, ("b.txt", b"New text.")).status_code == 409
-    old = client.post("/api/upload/principal", headers=H, content_type="multipart/form-data",
-                      data={"file": (io.BytesIO(b"New text."), "b.txt")})  # fmt: skip
-    assert old.status_code == 409
-    assert _names(client) == ["a.txt"]
-
-
-def test_past_runs_keep_the_seller_text_they_read(client, repo, embedder):  # noqa: F811
-    run_id = repo.create_run("Acme")
-    repo.add_source(run_id, "principal_doc:1", "principal_doc", "We forecast demand.")
-    _put_docs(client, ("c.txt", b"Something else entirely."))
-    assert repo.list_sources(run_id) == {"principal_doc:1": "We forecast demand."}
-
-
-def test_seller_documents_need_the_code(client):  # noqa: F811
-    assert client.get("/api/principal/documents").status_code == 401
-    assert client.put("/api/principal/documents").status_code == 401
 
 
 # ── 2 and 3. finish without sending, and where Zoho returns the browser ──
@@ -317,12 +261,13 @@ def test_final_shows_the_override_and_the_pushed_lead(crm_setup, repo):  # noqa:
 # ── 7. audit events and their source ──
 
 
-def test_run_start_records_the_name_and_document_names(client, repo, embedder):  # noqa: F811
-    _put_docs(client, ("seller.txt", b"We forecast demand."))
-    up = client.post("/api/upload/client", headers=H, content_type="multipart/form-data",
-                     data={"file": (io.BytesIO(b"Acme plans to grow."), "acme.txt")}).get_json()  # fmt: skip
-    r = client.post("/api/run", headers=H, json={"org_name": "Acme", "actor": "Priya",
-                                                  "upload_ids": [up["upload_id"]]})  # fmt: skip
+def test_run_start_records_the_name_and_document_names(client, repo, tmp_path):  # noqa: F811
+    ids = [
+        stage(repo, tmp_path, "seller.txt", "We forecast demand.", "company"),
+        stage(repo, tmp_path, "acme.txt", "Acme plans to grow.", "prospect"),
+    ]
+    r = client.post("/api/run", headers=H,
+                    json={"org_name": "Acme", "actor": "Priya", "upload_ids": ids})  # fmt: skip
     run_id = r.get_json()["run_id"]
     [event] = client.get(f"/api/runs/{run_id}", headers=H).get_json()["audit"]
     assert event["event"] == "run_started" and event["source"] == "person"
@@ -698,7 +643,8 @@ def test_researcher_events_carry_structured_fields_and_keep_their_text():
     assert out[0] | {"text": None, "at": None} == {
         "at": None, "agent": "researcher", "kind": "step", "text": None, "action": "search",
         "item": "N1", "direction": None, "query": "q", "url": None, "refused": False, "reason": None,
-        "answer": "confirmed",
+        "answer": "confirmed", "n": 1, "title": None, "site": None, "result_count": None,
+        "started_at": at(60), "duration_ms": None,
     }  # fmt: skip
     assert (out[1]["url"], out[1]["refused"], out[1]["reason"]) == (
         "https://a.example/p", True, "read a search result first",

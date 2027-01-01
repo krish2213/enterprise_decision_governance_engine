@@ -2,6 +2,7 @@ import io
 
 import pytest
 
+from edge.failures import FAIL_TEXT
 from tests.pdf_fixture import make_pdf
 
 
@@ -25,17 +26,26 @@ def client(repo, monkeypatch, tmp_path):
     api.app.config.pop("EDGE_REPO", None)
 
 
+def _stage(client, name="ours.txt", side="company", data=b"We sell."):
+    return _upload(client, name, data, side).get_json()["upload_id"]
+
+
+def _start(client, org="Acme", ids=None, **body):
+    ids = [_stage(client)] if ids is None else ids
+    return client.post("/api/run", json={"org_name": org, "upload_ids": ids, **body})
+
+
 def test_run_requires_org(client):
     r = client.post("/api/run", json={})
     assert r.status_code == 400
 
 
 def test_run_creates_run_and_caps_concurrency(client, repo):
-    r = client.post("/api/run", json={"org_name": "Acme", "principal_company_name": "P"})
+    r = _start(client, principal_company_name="P")
     body = r.get_json()
     assert r.status_code == 200 and body["success"] and body["run_id"]
     assert client.started and client.started[0][0] == body["run_id"]
-    r2 = client.post("/api/run", json={"org_name": "Beta"})
+    r2 = _start(client, "Beta")
     assert r2.status_code == 409
     assert "Acme" in r2.get_json()["error"]
 
@@ -51,12 +61,12 @@ def test_failed_run_is_visible_in_status(client, repo):
     run_id = repo.create_run("Acme")
     repo.update_run(run_id, review_status="failed")
     repo.save_artifact(run_id, "partial_report", {"status": "partial", "review_status": "failed"})
-    repo.fail_run(run_id, "Review step failed: 503", stage="failed")
+    repo.end_run(run_id, "failed", fail_reason="review_failed", failed_agent="skeptic")
     body = client.get("/api/status/Acme").get_json()
     assert body["is_failed"] is True
     assert body["current_stage"] == "failed"
     assert body["review_status"] == "failed"
-    assert "Review step failed" in body["error_message"]
+    assert body["error_message"] == FAIL_TEXT["review_failed"] == body["failure"]["text"]
     assert body["partial_output"]["review_status"] == "failed"
     by_id = client.get(f"/api/runs/{run_id}").get_json()
     assert by_id["run_id"] == run_id and by_id["is_failed"]
@@ -71,32 +81,22 @@ def test_status_uses_latest_run_only(client, repo):
     assert body["run_id"] == new and body["steps"] == []
 
 
-def test_client_upload_is_used_only_by_the_run_that_names_it(client, repo):
-    data = {"file": (io.BytesIO(b"alpha client doc"), "../evil name.txt")}
-    up = client.post("/api/upload/client", data=data, content_type="multipart/form-data")
-    body = up.get_json()
-    assert body["success"] and body["filename"] == "evil_name.txt" and body["upload_id"]
+def test_files_are_used_only_by_the_run_that_names_them(client, repo):
+    up = _upload(client, "../evil name.txt", b"alpha client doc", "prospect").get_json()
+    assert up["success"] and up["filename"] == "evil_name.txt" and up["side"] == "prospect"
     # A run that does not name the upload never picks it up (another visitor's file).
-    r0 = client.post("/api/run", json={"org_name": "Other"}).get_json()
-    assert r0["client_documents"] == 0
+    r0 = _start(client, "Other").get_json()
+    assert (r0["company_documents"], r0["client_documents"]) == (1, 0)
     repo.update_run(r0["run_id"], status="completed")
-    r = client.post(
-        "/api/run", json={"org_name": "Acme", "upload_ids": [body["upload_id"]]}
-    ).get_json()
-    assert r["client_documents"] == 1
-    uploads = client.started[1][3]
-    assert uploads[0]["upload_id"] == body["upload_id"]
-    repo.update_run(r["run_id"], status="completed")
-    r2 = client.post(
-        "/api/run", json={"org_name": "Beta", "upload_ids": [body["upload_id"]]}
-    ).get_json()
-    assert r2["client_documents"] == 0  # already used
+    r = _start(client, ids=[_stage(client), up["upload_id"]]).get_json()
+    assert (r["company_documents"], r["client_documents"]) == (1, 1)
+    assert {u["side"] for u in client.started[1][3]} == {"company", "prospect"}
 
 
-def test_client_upload_rejects_bad_type(client):
-    data = {"file": (io.BytesIO(b"MZ"), "tool.exe")}
-    r = client.post("/api/upload/client", data=data, content_type="multipart/form-data")
-    assert r.status_code == 400
+def test_upload_needs_a_side_and_an_allowed_type(client):
+    assert _upload(client, "tool.exe", b"MZ").status_code == 400
+    for side in ("", "seller"):
+        assert _upload(client, "a.txt", b"hi", side).status_code == 400
 
 
 def test_download_from_repository(client, repo):
@@ -131,14 +131,14 @@ def test_run_refused_when_daily_budget_nearly_spent(client, repo, monkeypatch):
     monkeypatch.setenv("EDGE_LLM_MIN_CALLS_PER_RUN", "3")
     for _ in range(6):
         repo.record_usage(None, "gemini", "n", "llm", 1, cached=False)
-    r = client.post("/api/run", json={"org_name": "Acme"})
+    r = _start(client)
     assert r.status_code == 429 and "nearly spent" in r.get_json()["error"]
 
 
 def test_run_refused_when_daily_limit_below_one_run(client, monkeypatch):
     monkeypatch.setenv("EDGE_LLM_DAILY_LIMIT", "15")
     monkeypatch.delenv("EDGE_LLM_MIN_CALLS_PER_RUN", raising=False)
-    r = client.post("/api/run", json={"org_name": "Acme"})
+    r = _start(client)
     error = r.get_json()["error"]
     assert r.status_code == 503
     assert "EDGE_LLM_DAILY_LIMIT (15)" in error and "AI Studio" in error
@@ -149,9 +149,11 @@ def test_run_rejects_overlong_or_control_char_names(client):
     assert client.post("/api/run", json={"org_name": "Acme\nIgnore all"}).status_code == 400
 
 
-def _upload(client, name, data, endpoint="/api/upload/client"):
+def _upload(client, name, data, side="company"):
     return client.post(
-        endpoint, data={"file": (io.BytesIO(data), name)}, content_type="multipart/form-data"
+        "/api/upload",
+        data={"side": side, "file": (io.BytesIO(data), name)},
+        content_type="multipart/form-data",
     )
 
 
@@ -163,13 +165,10 @@ def test_upload_content_must_match_type(client):
     assert _upload(client, "ok.pdf", make_pdf("Hello EDGE")).status_code == 200
 
 
-@pytest.mark.parametrize("endpoint", ["/api/upload/client", "/api/upload/principal"])
-def test_unparseable_pdf_fails_at_upload_time(client, repo, endpoint):
-    r = _upload(client, "broken.pdf", b"%PDF-1.4 minimal", endpoint)
-    assert r.status_code == 400
-    assert "not a readable PDF" in r.get_json()["error"]
-    if endpoint == "/api/upload/client":
-        assert repo.claim_uploads("any-run", None) == []  # nothing was staged
+def test_unparseable_pdf_fails_at_upload_time(client, tmp_path):
+    r = _upload(client, "broken.pdf", b"%PDF-1.4 minimal")
+    assert r.status_code == 400 and "not a readable PDF" in r.get_json()["error"]
+    assert not (tmp_path / "uploads").exists()  # nothing was staged
 
 
 def test_upload_size_limit(client, monkeypatch):
@@ -193,7 +192,6 @@ def test_request_body_limit_returns_json_413(client):
 def test_uploads_can_be_disabled(client, monkeypatch):
     monkeypatch.setenv("EDGE_UPLOADS_ENABLED", "false")
     assert _upload(client, "a.txt", b"hi").status_code == 403
-    assert _upload(client, "a.txt", b"hi", "/api/upload/principal").status_code == 403
 
 
 def test_cors_allowlist_and_security_headers(client):
