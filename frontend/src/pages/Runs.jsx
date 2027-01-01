@@ -23,6 +23,7 @@ const FILTERS = [
 export function summaryLine(run) {
   if (ACTIVE.includes(run.status)) return 'The analysis is running.'
   if (run.status === 'failed') return 'The run stopped before an outcome was recorded.'
+  if (run.status === 'stopped') return 'Stopped before it finished.'
   if (!run.outcome) {
     return run.rubric_label ? `An older run: ${run.rubric_label}.` : 'No outcome was recorded.'
   }
@@ -172,6 +173,10 @@ function Prospect({ prospect, runs, signedIn, onShowAll }) {
             }
           />
         </div>
+      ) : latest.status === 'stopped' ? (
+        <div style={{ marginTop: 28 }}>
+          <StateBlock mark="alert" title="Stopped" text="A person stopped this analysis, so it has no outcome." />
+        </div>
       ) : latest.outcome ? (
         <div style={{ marginTop: 28 }}>
           <Board run={latest} />
@@ -189,6 +194,8 @@ function Prospect({ prospect, runs, signedIn, onShowAll }) {
                   ? sentence(r.outcome)
                   : r.status === 'failed'
                     ? 'Failed'
+                    : r.status === 'stopped'
+                      ? 'Stopped'
                     : ACTIVE.includes(r.status)
                       ? 'Running'
                       : r.rubric_label || 'No outcome'}

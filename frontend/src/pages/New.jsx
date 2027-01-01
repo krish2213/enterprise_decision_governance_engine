@@ -1,14 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
 import Dialog from '../components/Dialog'
 import { Icon, Proven } from '../components/Icon'
 import Loading from '../components/Loading'
-import { ErrorState, StateBlock } from '../components/States'
+import { StateBlock } from '../components/States'
 import { api, friendlyMessage, personName } from '../lib/api'
 import { useSession } from '../lib/backend'
-import { longDate, plural } from '../lib/format'
-import { useApi } from '../lib/useApi'
+import { plural } from '../lib/format'
 
 const ACCEPT = '.pdf,.txt,application/pdf,text/plain'
 
@@ -81,107 +80,8 @@ function Chooser({ pick, describedBy, text = 'Choose a file' }) {
   )
 }
 
-function CompanyDocs({ docs, loading, error, reload, onReplaced }) {
-  const [pending, setPending] = useState(null) // files waiting for the confirm
-  const [busy, setBusy] = useState(false)
-  const [fail, setFail] = useState(null)
-
-  async function replace() {
-    const files = pending
-    setPending(null)
-    setBusy(true)
-    setFail(null)
-    const form = new FormData()
-    for (const f of files) form.append('files', f)
-    try {
-      await api('/api/principal/documents', { method: 'PUT', form })
-      onReplaced()
-    } catch (e) {
-      setFail(e)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  if (error) return <ErrorState error={error} onRetry={reload} />
-  const list = docs || []
-  return (
-    <>
-      <DropArea
-        id="a-file"
-        describedBy="al"
-        multiple
-        busy={busy || (loading && !docs)}
-        busyName={busy ? (pending?.[0]?.name || 'your documents') : 'the stored documents'}
-        empty={!list.length}
-        onFiles={(files) => setPending(files)}
-      >
-        {(pick, describedBy) =>
-          list.length ? (
-            <div className="pop doc-list">
-              <ul>
-                {list.map((d) => (
-                  <li key={d.filename}>
-                    <Icon name="doc" size={28} width={1.6} />
-                    <div style={{ minWidth: 0 }}>
-                      <p className="wrap-any" style={{ fontWeight: 600 }}>
-                        {d.filename}
-                      </p>
-                      <p className="muted" style={{ fontSize: 15 }}>
-                        {d.chunks} {plural(d.chunks, 'passage')} stored
-                        {d.added_at ? `, added ${longDate(d.added_at)}` : ''}
-                      </p>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-              <button type="button" className="btn btn-sm" onClick={pick} aria-describedby={describedBy}>
-                <Icon name="replace" />
-                Replace
-              </button>
-            </div>
-          ) : (
-            <Chooser pick={pick} describedBy={describedBy} />
-          )
-        }
-      </DropArea>
-      {fail && (
-        <p className="error-text" role="alert">
-          {friendlyMessage(fail)}
-        </p>
-      )}
-      <Dialog open={Boolean(pending)} onClose={() => setPending(null)} labelledBy="rep-t">
-        <div className="dlg-body">
-          <h2 id="rep-t" style={{ fontSize: 24, fontWeight: 600 }}>
-            {list.length ? 'Replace your company documents?' : 'Add these documents?'}
-          </h2>
-          <p className="body" style={{ marginTop: 10 }}>
-            {list.length
-              ? `The ${list.length} stored ${plural(list.length, 'document')} will be replaced by ${pending?.length || 0} new ${plural(pending?.length || 0, 'file')}. Every new analysis reads the new ones. Past runs keep the text they read.`
-              : 'Every new analysis will read them.'}
-          </p>
-          <ul style={{ margin: '14px 0 0', paddingLeft: 18 }}>
-            {(pending || []).map((f) => (
-              <li key={f.name} className="wrap-any">
-                {f.name}
-              </li>
-            ))}
-          </ul>
-          <div style={{ display: 'flex', gap: 12, marginTop: 24, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-dark" onClick={replace}>
-              {list.length ? 'Replace documents' : 'Add documents'}
-            </button>
-            <button type="button" className="btn" onClick={() => setPending(null)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      </Dialog>
-    </>
-  )
-}
-
-function ProspectDocs({ files, setFiles }) {
+// One side’s documents for this analysis: add several, add more, remove one.
+function Docs({ side, id, describedBy, files, setFiles }) {
   const [busy, setBusy] = useState(null)
   const [fail, setFail] = useState(null)
   async function upload(list) {
@@ -189,9 +89,10 @@ function ProspectDocs({ files, setFiles }) {
     for (const f of list) {
       setBusy(f.name)
       const form = new FormData()
+      form.append('side', side)
       form.append('file', f)
       try {
-        const r = await api('/api/upload/client', { method: 'POST', form })
+        const r = await api('/api/upload', { method: 'POST', form })
         setFiles((prev) => [...prev, { id: r.upload_id, name: r.filename, read: r.read }])
       } catch (e) {
         setFail({ name: f.name, error: e })
@@ -202,8 +103,8 @@ function ProspectDocs({ files, setFiles }) {
   }
   return (
     <>
-      <DropArea id="b-file" describedBy="bl" multiple busy={Boolean(busy)} busyName={busy} empty={!files.length} onFiles={upload}>
-        {(pick, describedBy) =>
+      <DropArea id={id} describedBy={describedBy} multiple busy={Boolean(busy)} busyName={busy} empty={!files.length} onFiles={upload}>
+        {(pick) =>
           files.length ? (
             <div className="pop doc-list">
               <ul>
@@ -261,8 +162,7 @@ export function Handling() {
       </h2>
       <ul className="handling">
         <li>PDF with selectable text, or a plain text file. The server sets a size limit (5 MB unless the owner changed it). A scanned image has no text and is refused.</li>
-        <li>Your company documents are stored on the server and read by every new analysis until you replace them. Each run keeps its own copy of the text it read.</li>
-        <li>Prospect documents are used by this analysis only. They are kept with the run and deleted under the server&rsquo;s retention period (7 days unless the owner changed it).</li>
+        <li>Your company documents and the prospect documents are used by this analysis only. They are kept with the run and deleted under the server&rsquo;s retention period (7 days unless the owner changed it).</li>
         <li>Passages from your documents are sent to the language model (Gemini) to find needs and services, and quoted passages may be checked by a second model (Groq). The Researcher never sees prospect documents.</li>
         <li>Runs are private unless the owner marks one as a public sample. Keys and the access code are never sent to a model.</li>
       </ul>
@@ -273,22 +173,13 @@ export function Handling() {
 export default function New() {
   const { signedIn } = useSession()
   const navigate = useNavigate()
-  const docs = useApi('/api/principal/documents', { skip: !signedIn })
-  const runs = useApi('/api/runs?limit=1', { skip: !signedIn })
   const [company, setCompany] = useState('')
-  const [touched, setTouched] = useState(false)
+  const [companyFiles, setCompanyFiles] = useState([])
   const [prospect, setProspect] = useState('')
   const [files, setFiles] = useState([])
   const [starting, setStarting] = useState(false)
   const [fail, setFail] = useState(null)
   const [help, setHelp] = useState(false)
-
-  // Default "your company" to the seller name of the latest run; editable.
-  useEffect(() => {
-    if (touched || company) return
-    const latest = runs.data?.runs?.find((r) => r.principal_name)
-    if (latest) setCompany(latest.principal_name)
-  }, [runs.data, touched, company])
 
   if (!signedIn) {
     return (
@@ -308,7 +199,7 @@ export default function New() {
   }
   if (starting) return <Loading process="start" sub={`Handing ${prospect.trim()} to the agents.`} />
 
-  const hasDocs = Boolean(docs.data?.documents?.length)
+  const hasDocs = companyFiles.length > 0
   const a = company.trim()
   const b = prospect.trim()
   const ready = a && hasDocs && b
@@ -325,10 +216,14 @@ export default function New() {
     try {
       const r = await api('/api/run', {
         method: 'POST',
-        body: { org_name: b, principal_company_name: a, upload_ids: files.map((f) => f.id), actor: personName() },
+        body: { org_name: b, principal_company_name: a, upload_ids: [...companyFiles, ...files].map((f) => f.id), actor: personName() },
       })
       navigate(`/runs/${encodeURIComponent(r.run_id)}`)
     } catch (e) {
+      if (e.kind === 'files_gone') {
+        setCompanyFiles([])
+        setFiles([])
+      }
       setFail(e)
       setStarting(false)
     }
@@ -343,7 +238,7 @@ export default function New() {
           <div>
             <h2 className="col-h">Your company</h2>
             <p className="body" style={{ marginTop: 8, fontSize: 17 }}>
-              Used for every analysis
+              What you sell, for this analysis
             </p>
           </div>
           <div>
@@ -356,23 +251,14 @@ export default function New() {
               type="text"
               maxLength={200}
               value={company}
-              onChange={(e) => {
-                setTouched(true)
-                setCompany(e.target.value)
-              }}
+              onChange={(e) => setCompany(e.target.value)}
             />
           </div>
           <div>
             <p id="al" className="label">
               Company documents
             </p>
-            <CompanyDocs
-              docs={docs.data?.documents}
-              loading={docs.loading}
-              error={docs.error}
-              reload={docs.reload}
-              onReplaced={docs.reload}
-            />
+            <Docs side="company" id="a-file" describedBy="al" files={companyFiles} setFiles={setCompanyFiles} />
           </div>
         </section>
         <section className="new-col">
@@ -392,7 +278,7 @@ export default function New() {
             <p id="bl" className="label">
               Prospect documents <span style={{ fontWeight: 400, color: 'var(--muted)' }}>(optional)</span>
             </p>
-            <ProspectDocs files={files} setFiles={setFiles} />
+            <Docs side="prospect" id="b-file" describedBy="bl" files={files} setFiles={setFiles} />
           </div>
         </section>
       </div>
@@ -405,7 +291,9 @@ export default function New() {
                 ? 'Another analysis is running'
                 : fail.kind === 'run_cap' || fail.kind === 'quota'
                   ? 'Today\u2019s free limit is used up'
-                  : 'The analysis did not start'
+                  : fail.kind === 'files_gone'
+                    ? 'Your files are gone'
+                    : 'The analysis did not start'
             }
             text={friendlyMessage(fail)}
             action={

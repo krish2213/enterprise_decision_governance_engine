@@ -47,7 +47,7 @@ function nodeState(stage) {
     run: s === 'running',
     fin: s === 'done',
     failed: s === 'failed',
-    skipped: s === 'skipped' || s === 'not_run',
+    skipped: s === 'skipped' || s === 'not_run' || s === 'stopped',
   }
 }
 
@@ -237,7 +237,7 @@ export default function Running({ runId, run, onFinished }) {
 
   const stages = p?.stages || []
   const total = stages.length || 9
-  const finished = stages.filter((s) => ['done', 'skipped', 'not_run', 'failed'].includes(s.status)).length
+  const finished = stages.filter((s) => ['done', 'skipped', 'not_run', 'failed', 'stopped'].includes(s.status)).length
   const current = stages.findIndex((s) => s.status === 'running')
   const failed = p?.status === 'failed'
   const done = p && !p.running
@@ -254,6 +254,9 @@ export default function Running({ runId, run, onFinished }) {
     const bad = stages.find((s) => s.status === 'failed')
     heading = 'The analysis stopped'
     sub = bad ? `${bad.label} failed` : 'A step failed'
+  } else if (p.status === 'stopped') {
+    heading = 'Stopped'
+    sub = 'This analysis was stopped before it finished'
   } else if (done) {
     heading = 'The analysis is finished'
     sub = `All ${total} stages finished`

@@ -576,12 +576,12 @@ export default function Decision({ runId }) {
   if (!run) return <Loading process={crmResult ? 'back' : 'open'} />
   if (['queued', 'running'].includes(run.status)) return <Navigate to={`/runs/${encodeURIComponent(runId)}`} replace />
 
-  if (run.status === 'failed') {
+  if (run.status === 'failed' || run.status === 'stopped') {
     return (
       <div className="pad page">
         <StateBlock
           mark="fail"
-          title="This run stopped before an outcome"
+          title={run.status === 'stopped' ? 'Stopped' : 'This run stopped before an outcome'}
           text="There is nothing to decide. Start a new analysis to try again."
           action={
             <Link to={`/runs/${encodeURIComponent(runId)}`} className="btn btn-sm">

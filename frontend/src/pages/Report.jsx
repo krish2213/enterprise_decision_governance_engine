@@ -137,7 +137,7 @@ export function ReportPage({ runId }) {
   const could = (o?.could_change || []).filter((c) => c.if && c.outcome)
   const questions = outreach.data?.first_call_questions || []
   const dec = decisionWords(r)
-  const status = { awaiting_approval: 'Waiting for a decision', approved: 'Approved', completed: 'Approved', rejected: 'Rejected', failed: 'Stopped with an error' }[r.status] || sentence(r.status)
+  const status = { awaiting_approval: 'Waiting for a decision', approved: 'Approved', completed: 'Approved', rejected: 'Rejected', failed: 'Stopped with an error', stopped: 'Stopped' }[r.status] || sentence(r.status)
   const footer = `${r.org_name}${r.principal_name ? ` for ${r.principal_name}` : ''}, run ${String(r.run_id).slice(0, 8)}`
   const who = r.org_name
   const seller = r.principal_name || 'your company'
