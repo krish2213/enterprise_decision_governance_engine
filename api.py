@@ -26,11 +26,27 @@ if BASE_DIR not in sys.path:
 
 import edge  # noqa: E402
 from edge import files as edge_files  # noqa: E402
+from edge import stop  # noqa: E402
 from edge.access import is_owner, proxy_info, require_access  # noqa: E402
 from edge.crm import crm_status  # noqa: E402
-from edge.errors import public_message, safe_message  # noqa: E402
+from edge.endings import (  # noqa: E402
+    end_failed,
+    end_interrupted,
+    failure_view,
+    view_of,
+    without_outcome_events,
+    without_result,
+)
+from edge.errors import safe_message  # noqa: E402
 from edge.logging_setup import configure_logging, request_id_var  # noqa: E402
-from edge.repository import ACTIVE_STATUSES, get_repository, init_db  # noqa: E402
+from edge.repository import (  # noqa: E402
+    ACTIVE_STATUSES,
+    COMPANY,
+    PROSPECT,
+    SIDES,
+    get_repository,
+    init_db,
+)
 from edge.run_view import with_sources  # noqa: E402
 
 RESULT_STATUSES = ("awaiting_approval", "approved", "completed", "rejected")
@@ -107,6 +123,24 @@ def _too_large(_e):
     return jsonify({"success": False, "error": f"Upload too large (max {mb} MB)."}), 413
 
 
+SERVER_ERROR = "Something went wrong on our side. Please try again."
+
+
+@app.errorhandler(Exception)
+def _unexpected(e):
+    """An error nobody planned for: a plain message, and the row in the error log. Only
+    a signed-in user gets the row's id, and only when the row was really saved."""
+    from werkzeug.exceptions import HTTPException
+
+    if isinstance(e, HTTPException):
+        return e
+    error_id = log_error("request", "api", e, {"path": request.path}, repo=_repo())["error_id"]
+    body = {"success": False, "error": SERVER_ERROR}
+    if error_id is not None and _owner():
+        body["error_id"] = error_id
+    return jsonify(body), 500
+
+
 # Serialises the "is a run active? → create run" check (live concurrency cap: 1).
 _start_lock = threading.Lock()
 
@@ -133,127 +167,19 @@ def _retention_days() -> float:
 
 
 # ── uploads ─────────────────────────────────────────────────────────────────
-@app.route("/api/upload/principal", methods=["POST"])
+@app.route("/api/upload", methods=["POST"])
 @require_access
-def upload_principal():
-    """Adds one file to the seller documents (older endpoint). To replace them all at once,
-    use PUT /api/principal/documents."""
+def upload():
+    """Stage one document (multipart: "file", and "side", whose file it is: company or
+    prospect). It is attached only to the analysis whose /api/run request lists its
+    upload_id, and read only for that analysis."""
     if not edge_files.uploads_enabled():
         return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
-    if _repo().active_run():
-        return jsonify({"success": False, "error": SELLER_DOCS_BUSY}), 409
+    side = request.form.get("side", "")
+    if side not in SIDES:
+        return jsonify({"success": False, "error": "side must be company or prospect."}), 400
     if "file" not in request.files:
-        return jsonify({"success": False, "error": "No file provided"}), 400
-    file = request.files["file"]
-    try:
-        filename = edge_files.sanitize_filename(file.filename)
-        data = file.read()
-        read = edge_files.validate_upload(data, filename)
-    except ValueError as e:
-        return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
-    try:
-        import tempfile
-
-        from rag.doc_loader import PRINCIPAL_SCOPE, embed_and_store_documents
-
-        # Index only this file. Chunks live in the database (the host's disk is not
-        # kept), so the file itself is not kept either.
-        with tempfile.TemporaryDirectory() as tmp:
-            with open(os.path.join(tmp, filename), "wb") as f:
-                f.write(data)
-            embed_and_store_documents(tmp, PRINCIPAL_SCOPE, repo=_repo())
-        return jsonify(
-            {
-                "success": True,
-                "filename": filename,
-                "read": read,
-                "message": f'"{filename}" uploaded and indexed successfully.',
-            }
-        )
-    except Exception as e:
-        log_error("upload_principal", "api", e, {"filename": filename})
-        return jsonify({"success": False, "error": f"Indexing failed: {public_message(e)}"}), 500
-
-
-SELLER_DOCS_BUSY = "A run is in progress; seller documents can change once it has finished."
-
-
-@app.route("/api/principal/documents", methods=["GET"])
-@require_access
-def list_principal_documents():
-    """The seller documents every new run reads: file name, chunk count, when added."""
-    from rag.doc_loader import PRINCIPAL_SCOPE
-
-    return jsonify({"documents": _repo().chunk_files(PRINCIPAL_SCOPE)})
-
-
-@app.route("/api/principal/documents", methods=["PUT"])
-@require_access
-def replace_principal_documents():
-    """Replace every seller document with the files sent (multipart, field "files"). All
-    files are checked and read first; then the old set is swapped for the new one in one
-    transaction, so old and new are never mixed. Refused while a run is active. Past runs
-    keep their evidence: each run stores its own copy of the seller text it read."""
-    import tempfile
-
-    from rag.doc_loader import PRINCIPAL_SCOPE, build_chunks
-
-    if not edge_files.uploads_enabled():
-        return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
-    files = request.files.getlist("files")
-    if not files:
-        return jsonify({"success": False, "error": 'Send at least one file as "files".'}), 400
-    repo = _repo()
-    if repo.active_run():
-        return jsonify({"success": False, "error": SELLER_DOCS_BUSY}), 409
-    read, names = [], set()
-    with tempfile.TemporaryDirectory() as tmp:
-        for f in files:
-            try:
-                name = edge_files.sanitize_filename(f.filename)
-                if name in names:
-                    raise ValueError(f'"{name}" is sent twice.')
-                data = f.read()
-                stats = edge_files.validate_upload(data, name)
-            except ValueError as e:
-                return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
-            names.add(name)
-            with open(os.path.join(tmp, name), "wb") as out:
-                out.write(data)
-            read.append({"filename": name, "read": stats})
-        try:
-            chunks = build_chunks(tmp)
-        except Exception as e:
-            log_error("replace_principal_documents", "api", e, {"files": sorted(names)})
-            return jsonify(
-                {"success": False, "error": f"Indexing failed: {public_message(e)}"}
-            ), 500
-    if not chunks:
-        return jsonify({"success": False, "error": "No readable text in the files."}), 400
-    with _start_lock:  # no run can start while the set is swapped
-        if repo.active_run():
-            return jsonify({"success": False, "error": SELLER_DOCS_BUSY}), 409
-        removed = repo.replace_chunks(PRINCIPAL_SCOPE, chunks)
-    logger.info("seller documents replaced: %d files, %d chunks", len(read), len(chunks))
-    return jsonify(
-        {
-            "success": True,
-            "files": read,
-            "documents": repo.chunk_files(PRINCIPAL_SCOPE),
-            "replaced_chunks": removed,
-        }
-    )
-
-
-@app.route("/api/upload/client", methods=["POST"])
-@require_access
-def upload_client():
-    """Stage a client document. It is attached only to the run whose /api/run request
-    lists its upload_id, and indexed only for that run."""
-    if not edge_files.uploads_enabled():
-        return jsonify({"success": False, "error": "Uploads are disabled on this deployment."}), 403
-    if "file" not in request.files:
-        return jsonify({"success": True, "skipped": True, "message": "No file — skipped."})
+        return jsonify({"success": False, "error": "No file provided."}), 400
     file = request.files["file"]
     try:
         safe_name = edge_files.sanitize_filename(file.filename)
@@ -263,41 +189,65 @@ def upload_client():
         return jsonify({"success": False, "error": f"Invalid file: {e}"}), 400
     stored_name, path = edge_files.stage_upload(data, safe_name)
     upload_id = _repo().create_upload(
-        file.filename or safe_name, stored_name, path, len(data), edge_files.sha256_bytes(data)
+        file.filename or safe_name,
+        stored_name,
+        path,
+        len(data),
+        edge_files.sha256_bytes(data),
+        side,
+        read["pages"],
     )
     return jsonify(
         {
             "success": True,
             "filename": stored_name,
             "upload_id": upload_id,
+            "side": side,
             "read": read,
-            "message": f'"{stored_name}" uploaded. It will be used by the run you start next.',
+            "message": f'"{stored_name}" uploaded. It will be used by the analysis you start next.',
         }
     )
 
 
 # ── runs ────────────────────────────────────────────────────────────────────
-def _run_pipeline(run_id: str, org_name: str, principal_company_name: str, uploads: list):
+def _index_files(repo, run_id: str, uploads: list[dict], keep: bool) -> None:
+    """Read each side's files into the run. A side whose chunks were already copied from
+    an earlier run is left alone. `keep`: the files still belong to that earlier run."""
+    from edge.embeddings import use_run
+    from rag.doc_loader import embed_and_store_documents
+
+    for side in SIDES:
+        mine = [u for u in uploads if u["side"] == side]
+        if not mine or repo.count_chunks(run_id, side):
+            continue
+        stop.check(repo, run_id)
+        paths = edge_files.move_uploads_to_run(run_id, mine, side, keep=keep)
+        for upload_id, path in paths.items():
+            repo.set_upload_path(upload_id, path)
+        with use_run(run_id):  # embedding requests are counted against this run
+            folder = edge_files.run_docs_dir(run_id, side)
+            embed_and_store_documents(folder, run_id, side, repo=repo.live(run_id))
+
+
+def _run_pipeline(
+    run_id: str, org_name: str, principal_company_name: str, uploads: list, keep: bool = False
+):
     from edge import resources
 
     repo = _repo()
     sampler = None
     try:
-        repo.update_run(run_id, status="running", current_stage="initializing")
-        if uploads:
-            from edge.embeddings import use_run
-            from rag.doc_loader import embed_and_store_documents
-
-            folder = edge_files.move_uploads_to_run(run_id, uploads)
-            with use_run(run_id):  # embedding requests are counted against this run
-                embed_and_store_documents(folder, run_id, repo=repo)
-        # Analysis (all 7 agents) runs inside the workflow and stops at approval.
+        repo.start_run(run_id)
+        _index_files(repo, run_id, uploads, keep)
+        # Analysis (all the agents) runs inside the workflow and stops at approval.
         with resources.AnonSampler() as sampler:
             _workflow().start(run_id, org_name, principal_company_name)
+    except stop.RunStopped:
+        repo.end_run(run_id, "stopped")
     except Exception as e:
-        log_error("pipeline", "api", e, {"run_id": run_id, "org_name": org_name})
-        repo.fail_run(run_id, public_message(f"{type(e).__name__}: {e}"), stage="failed")
+        end_failed(repo, run_id, e, "pipeline")
     finally:
+        stop.clear(run_id)
         _record_memory(repo, run_id, sampler)
 
 
@@ -331,12 +281,18 @@ def run_pipeline():
     data = request.get_json(silent=True) or {}
     org_name = str(data.get("org_name", "")).strip()
     principal_company_name = str(data.get("principal_company_name", "")).strip()
-    upload_ids = data.get("upload_ids") or None
+    upload_ids = data.get("upload_ids") or []
+    again_from = data.get("again_from") or None
     actor = data.get("actor") or ""
     if not isinstance(actor, str) or len(actor.strip()) > 100:
         return jsonify(
             {"success": False, "error": "actor must be text of at most 100 characters."}
         ), 400
+    if again_from is not None:
+        old = _repo().get_run(again_from) if isinstance(again_from, str) else None
+        if not old:
+            return _run_not_found()
+        org_name, principal_company_name = old["org_name"], old["principal_name"] or ""
     if not org_name:
         return jsonify({"success": False, "error": "org_name is required."}), 400
     if len(org_name) > 200 or len(principal_company_name) > 200:
@@ -345,10 +301,10 @@ def run_pipeline():
         return jsonify(
             {"success": False, "error": "Names must not contain control characters."}
         ), 400
-    if upload_ids is not None and not (
-        isinstance(upload_ids, list) and all(isinstance(u, str) for u in upload_ids)
-    ):
+    if not (isinstance(upload_ids, list) and all(isinstance(u, str) for u in upload_ids)):
         return jsonify({"success": False, "error": "upload_ids must be a list of strings."}), 400
+    if again_from is None and not upload_ids:
+        return jsonify({"success": False, "error": NO_COMPANY_FILE}), 400
     repo = _repo()
     with _start_lock:
         active = repo.active_run()
@@ -360,6 +316,7 @@ def run_pipeline():
                     "run_id": active["run_id"],
                 }
             ), 409
+        edge_files.clean_up(repo, _retention_days())
         from edge.llm_budget import LlmBudget, quota_day_start
 
         cap = _daily_run_cap()
@@ -375,24 +332,103 @@ def run_pipeline():
         if refusal:
             status = 503 if budget.limit_too_low() else 429
             return jsonify({"success": False, "error": refusal}), status
+        if again_from:
+            uploads = repo.run_uploads(again_from)
+            missing = _gone_again(repo, again_from, uploads)
+        else:
+            upload_ids = list(dict.fromkeys(upload_ids))
+            uploads = repo.uploads_by_id(upload_ids)
+            missing = _gone(uploads, len(upload_ids))
+        if missing is not None:
+            return jsonify(
+                {
+                    "success": False,
+                    "code": "files_gone",
+                    "error": FILES_GONE,
+                    "org_name": org_name,
+                    "principal_company_name": principal_company_name,
+                    "missing": missing,
+                }
+            ), 409
+        if not any(u["side"] == COMPANY for u in uploads):
+            return jsonify({"success": False, "error": NO_COMPANY_FILE}), 400
         run_id = repo.create_run(org_name, principal_company_name)
-    uploads = repo.claim_uploads(run_id, upload_ids)
-    _audit_run_started(repo, run_id, actor.strip(), org_name, principal_company_name, uploads)
-    _start_thread(run_id, org_name, principal_company_name, uploads)
+        try:
+            if again_from:
+                uploads = repo.copy_uploads(again_from, run_id)
+                for side in SIDES:
+                    repo.copy_chunks(again_from, run_id, side)
+            else:
+                uploads = repo.claim_uploads(run_id, upload_ids)
+            _audit_run_started(
+                repo, run_id, actor.strip(), org_name, principal_company_name, uploads
+            )
+            _start_thread(run_id, org_name, principal_company_name, uploads, bool(again_from))
+        except Exception as e:  # never leave a run active that nothing is working on
+            end_failed(repo, run_id, e, "start")
+            raise
     return jsonify(
         {
             "success": True,
             "org_name": org_name,
             "run_id": run_id,
-            "client_documents": len(uploads),
+            "company_documents": sum(u["side"] == COMPANY for u in uploads),
+            "client_documents": sum(u["side"] == PROSPECT for u in uploads),
         }
     )
 
 
+NO_COMPANY_FILE = "Add at least one file about your company."
+FILES_GONE = "The files for this analysis are no longer on the server. Add them again."
+
+
+def _gone(uploads: list[dict], asked: int) -> list[str] | None:
+    """The names of staged files that can no longer be used (already used by another
+    analysis, expired, or lost when the server restarted), or None when all are there.
+    An id the server does not know has no name to give."""
+    bad = [
+        u["original_name"]
+        for u in uploads
+        if u["run_id"] or u["deleted_at"] or not os.path.exists(u["path"])
+    ]
+    return bad if bad or len(uploads) < asked else None
+
+
+def _gone_again(repo, run_id: str, uploads: list[dict]) -> list[str] | None:
+    """The same for starting again: a side is there when its chunks are, or (the run
+    ended before it was read) when its files still are."""
+    bad = [
+        u["original_name"]
+        for u in uploads
+        if u["deleted_at"]
+        or not (repo.count_chunks(run_id, u["side"]) or os.path.exists(u["path"]))
+    ]
+    has_company = any(u["side"] == COMPANY for u in uploads)
+    return bad if bad or not has_company else None
+
+
+@app.route("/api/runs/<run_id>/stop", methods=["POST"])
+@require_access
+def stop_run(run_id):
+    """Ask a running analysis to stop. Body {"actor"}. It ends after its current step;
+    any wait ends at once. Asking again gives the same answer."""
+    data = request.get_json(silent=True)
+    actor = data.get("actor") if isinstance(data, dict) else None
+    if not isinstance(actor, str) or not 0 < len(actor.strip()) <= 100:
+        return jsonify({"success": False, "error": "Say who stops it (1 to 100 characters)."}), 400
+    repo = _repo()
+    if not repo.get_run(run_id):
+        return _run_not_found()
+    at = repo.request_stop(run_id, actor.strip())
+    if at is None:
+        return jsonify({"success": False, "error": "This analysis has already finished."}), 409
+    if repo.is_active(run_id):
+        stop.signal(run_id)
+    return jsonify({"success": True, "run_id": run_id, "stop_requested_at": at.isoformat()})
+
+
 def _audit_run_started(repo, run_id, actor, org_name, principal_name, uploads) -> None:
     """Who started the run and with which documents: names only, never their text."""
-    from rag.doc_loader import PRINCIPAL_SCOPE
-
     repo.add_audit(
         run_id,
         "run_started",
@@ -400,8 +436,8 @@ def _audit_run_started(repo, run_id, actor, org_name, principal_name, uploads) -
         {
             "org_name": org_name,
             "principal_name": principal_name,
-            "client_documents": [u.get("original_name") for u in uploads],
-            "seller_documents": [d["filename"] for d in repo.chunk_files(PRINCIPAL_SCOPE)],
+            "client_documents": [u["original_name"] for u in uploads if u["side"] == PROSPECT],
+            "seller_documents": [u["original_name"] for u in uploads if u["side"] == COMPANY],
         },
     )
 
@@ -411,6 +447,9 @@ _EMPTY_STATUS = {
     "status": None,
     "review_status": None,
     "running": False,
+    "stopping": False,
+    "failure": None,
+    "stopped_by": None,
     "current_stage": None,
     "started_at": None,
     "current_agent": None,
@@ -441,8 +480,16 @@ def _safe_error_rows(rows: list[dict]) -> list[dict]:
     ]
 
 
+def _ending(run: dict) -> dict:
+    """Whether the run is stopping, and why it failed."""
+    return {
+        "stopping": run["status"] in ACTIVE_STATUSES and bool(run["stop_requested_at"]),
+        "failure": failure_view(run, _owner()),
+    }
+
+
 def _status_payload(run: dict) -> dict:
-    repo = _repo()
+    repo = view_of(_repo(), run)
     run_id = run["run_id"]
     state = repo.get_state(run_id)
     pipeline = repo.get_artifact(run_id, "pipeline")
@@ -451,13 +498,24 @@ def _status_payload(run: dict) -> dict:
     # A result is viewable once analysis has finished, whatever the decision.
     is_complete = run["status"] in RESULT_STATUSES and bool(pipeline)
     is_failed = run["status"] == "failed"
-    stage = "complete" if is_complete else "failed" if is_failed else "initializing"
+    stage = (
+        "complete"
+        if is_complete
+        else run["status"]
+        if run["status"] in ("failed", "stopped")
+        else "initializing"
+    )
+    message = run["error_message"]
+    if message and not run["fail_reason"]:  # text stored before reason keys existed
+        message = safe_message(message)
     recovered = [e for e in errors if e["resolved"]]
     return {
         "run_id": run_id,
         "status": run["status"],
         "review_status": run["review_status"],
         "running": run["status"] in ACTIVE_STATUSES,
+        **_ending(run),
+        "stopped_by": run["stopped_by"],
         "current_stage": stage,
         "started_at": run["created_at"],
         "current_agent": state.get("current_agent"),
@@ -474,7 +532,7 @@ def _status_payload(run: dict) -> dict:
         "errors": _safe_error_rows([e for e in errors if not e["resolved"]][-10:]),
         "recovered_errors": _safe_error_rows(recovered),
         "has_recovery": bool(recovered) and is_complete,
-        "error_message": safe_message(run["error_message"]) if run["error_message"] else None,
+        "error_message": message or None,
         "usage": repo.usage_summary(run_id),
     }
 
@@ -534,6 +592,8 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
     for run in runs:
         rid = run["run_id"]
         a = arts.get(rid, {})
+        if run["status"] == "stopped":
+            a = without_result(a)
         row = run_summary(run, a.get("pipeline"), repo.get_decision(rid), rid in public)
         matrix, cc = a.get("need_matrix"), a.get("cross_check")
         claims = evidence_summary(matrix) if matrix else None
@@ -685,6 +745,7 @@ def get_run(run_id):
     run = repo.get_run(run_id)
     if not _visible(run):
         return _run_not_found()
+    repo = view_of(repo, run)
     payload = _status_payload(run)
     payload["org_name"] = run["org_name"]
     payload["principal_name"] = run["principal_name"]
@@ -760,7 +821,8 @@ def _agent_results(repo, run: dict, state: dict, artifacts: dict | None = None) 
     if artifacts is None:
         artifacts = repo.artifacts_for([run_id], AGENT_ARTIFACTS).get(run_id, {})
     now = _now()
-    times = agent_times(stages(state.get("timeline") or [], active, now), now)
+    rows = stages(state.get("timeline") or [], active, now, run["status"] == "stopped")
+    times = agent_times(rows, now)
     return agent_results(times, artifacts, repo.source_counts(run_id))
 
 
@@ -777,6 +839,7 @@ def get_run_progress(run_id):
         return _run_not_found()
     from edge.run_view import agent_results
 
+    repo = view_of(repo, run)
     artifacts = repo.artifacts_for([run_id], AGENT_ARTIFACTS).get(run_id, {})
     body = progress(
         run,
@@ -787,7 +850,7 @@ def get_run_progress(run_id):
         _now(),
     )
     body["agent_times"] = agent_results(body["agent_times"], artifacts, repo.source_counts(run_id))
-    return jsonify(body | {"read_only": not _owner()})
+    return jsonify(body | _ending(run) | {"read_only": not _owner()})
 
 
 @app.route("/api/runs/<run_id>/errors", methods=["GET"])
@@ -814,7 +877,10 @@ def get_audit():
         limit = 100
     repo = _repo()
     owner = _owner()
-    events = with_sources(repo.list_audit_all(limit, None if owner else repo.public_run_ids()))
+    events = []
+    for e in repo.list_audit_all(limit, None if owner else repo.public_run_ids()):
+        events += without_outcome_events([e]) if e.pop("run_status") == "stopped" else [e]
+    events = with_sources(events)
     return jsonify({"events": events if owner else redact_audit(events), "read_only": not owner})
 
 
@@ -1060,7 +1126,7 @@ _DOWNLOAD = re.compile(
 
 
 def _download_body(run_id: str, kind: str):
-    repo = _repo()
+    repo = view_of(_repo(), _repo().get_run(run_id))
     if kind == "state":
         return repo.get_state(run_id)
     if kind == "steps":
@@ -1101,22 +1167,13 @@ def download_file(filename):
     )
 
 
-@app.route("/api/check/principal", methods=["GET"])
-def check_principal():
-    from rag.doc_loader import PRINCIPAL_SCOPE
-
-    chunks = _repo().count_chunks(PRINCIPAL_SCOPE)
-    ready = chunks > 0
-    return jsonify({"ready": ready, "has_docs": ready, "has_vectors": ready, "chunks": chunks})
-
-
 @app.route("/api/outreach/<path:org_name>", methods=["GET"])
 @require_access
 def get_outreach(org_name):
     """Outreach JSON from the org's latest run, if it was drafted. Kept for older clients;
     use /api/runs/<run_id>/outreach for a specific run."""
     run = _repo().latest_run_for_org(org_name)
-    data = _repo().get_artifact(run["run_id"], "outreach") if run else None
+    data = view_of(_repo(), run).get_artifact(run["run_id"], "outreach") if run else None
     if data is None:
         return jsonify({"error": f"No outreach found for '{org_name}'."}), 404
     return jsonify(data)
@@ -1130,7 +1187,7 @@ def get_run_outreach(run_id):
     run = _repo().get_run(run_id)
     if not _visible(run):
         return _run_not_found()
-    repo = _repo()
+    repo = view_of(_repo(), run)
     data = repo.get_artifact(run_id, "outreach")
     if data is None:
         return jsonify({"error": "No outreach found for this run."}), 404
@@ -1189,26 +1246,17 @@ def health():
 
 
 def startup() -> None:
-    """Check required settings, migrate the database, fail runs left 'running' by a
-    restart, and delete per-run files past the retention period."""
+    """Check required settings, migrate the database, end the runs a restart left active,
+    and delete files past the retention period."""
     import config
 
     config.check_required()
     init_db()
-    interrupted = get_repository().mark_interrupted_runs()
+    repo = get_repository()
+    interrupted = end_interrupted(repo)
     if interrupted:
-        logger.warning("%d interrupted runs marked failed at startup", interrupted)
-    removed = edge_files.cleanup_expired(_retention_days())
-    if removed:
-        logger.info("retention cleanup removed %d folders", len(removed))
-    from datetime import datetime, timedelta, timezone
-
-    from rag.doc_loader import PRINCIPAL_SCOPE
-
-    cutoff = datetime.now(timezone.utc) - timedelta(days=_retention_days())
-    chunks = get_repository().delete_chunks_before(cutoff, keep_scope=PRINCIPAL_SCOPE)
-    if chunks:
-        logger.info("retention cleanup removed %d document chunks", chunks)
+        logger.warning("%d interrupted runs ended at startup", interrupted)
+    edge_files.clean_up(repo, _retention_days())
 
 
 if __name__ == "__main__":

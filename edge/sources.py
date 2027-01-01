@@ -50,7 +50,7 @@ def register_sources(
         if repo is None:
             from edge.repository import get_repository
 
-            repo = get_repository()
+            repo = get_repository().live(run_id)  # nothing is added to an ended run
         for item in out:
             repo.add_source(run_id, item["source_id"], kind, item["text"])
     elif out:

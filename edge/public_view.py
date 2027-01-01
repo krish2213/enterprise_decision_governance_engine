@@ -174,8 +174,8 @@ def _hide_actors(detail: dict) -> dict:
 
 
 def redact_status(payload: dict) -> dict:
-    """A status payload as visitors see it: no error context, and no approver's name or
-    email anywhere (decision, override, audit)."""
+    """A status payload as visitors see it: no error context or id, and no person's name
+    or email anywhere (decision, override, audit, who stopped it)."""
     out = dict(payload)
     if out.get("decision"):
         out["decision"] = _hide_actors(dict(out["decision"]))
@@ -183,12 +183,13 @@ def redact_status(payload: dict) -> dict:
         out["override"] = _hide_actors(dict(out["override"]))
     if out.get("final") and out["final"].get("decision"):
         out["final"] = {**out["final"], "decision": _hide_actors(dict(out["final"]["decision"]))}
-    out["errors"] = [
-        {k: v for k, v in e.items() if k != "context"} for e in out.get("errors") or []
-    ]
-    out["recovered_errors"] = [
-        {k: v for k, v in e.items() if k != "context"} for e in out.get("recovered_errors") or []
-    ]
+    for key in ("errors", "recovered_errors"):
+        out[key] = [
+            {k: v for k, v in e.items() if k not in ("context", "error_id")}
+            for e in out.get(key) or []
+        ]
+    if out.get("stopped_by"):
+        out["stopped_by"] = None
     out["audit"] = redact_audit(out.get("audit") or [])
     return out
 
@@ -245,7 +246,7 @@ def redact_audit(entries: list[dict]) -> list[dict]:
         if detail.get("zoho_user"):
             entry["actor"] = VERIFIED_APPROVER
         elif entry.get("actor"):
-            entry["actor"] = APPROVER
+            entry["actor"] = REQUESTER if entry.get("event") == "stopped" else APPROVER
         out.append({**entry, "detail": _hide_actors(detail)})
     return out
 
@@ -257,6 +258,7 @@ def safe_errors(rows: list[dict]) -> list[dict]:
 
     return [
         {
+            "error_id": r.get("error_id"),
             "timestamp": r.get("timestamp"),
             "stage": r.get("stage"),
             "agent": r.get("agent"),
@@ -302,6 +304,8 @@ def evidence_strength(cc: dict | None, matrix: dict | None) -> dict:
     if counts is None:
         return none("The run was not cross-checked.")
     total = sum(counts.values())
+    if total and not counts["confirmed"] + counts["rejected"]:
+        return none("The claims couldn't be checked")
     if total < MIN_STRENGTH_CLAIMS:
         return none(f"Fewer than {MIN_STRENGTH_CLAIMS} claims were sent to the cross-check.")
     percent = round(100 * counts["confirmed"] / total)

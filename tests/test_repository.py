@@ -55,38 +55,22 @@ def test_artifact_save_is_upsert(repo):
     assert repo.get_artifact(a, "report") == {"v": 2}
 
 
-def test_fail_run_and_interrupted_runs(repo):
-    a = repo.create_run("Acme")
-    repo.update_run(a, status="running")
-    assert repo.mark_interrupted_runs() == 1
-    run = repo.get_run(a)
-    assert run["status"] == "failed" and "interrupted" in run["error_message"]
-    b = repo.create_run("Beta")
-    repo.fail_run(b, "review failed", stage="failed")
-    assert repo.get_run(b)["status"] == "failed"
-
-
-def test_resolve_errors_only_touches_that_run(repo):
-    a, b = repo.create_run("A"), repo.create_run("B")
-    repo.add_error(a, {"stage": "s", "agent": "g", "error_message": "x"})
-    repo.add_error(b, {"stage": "s", "agent": "g", "error_message": "y"})
-    assert repo.resolve_errors(a) == 1
-    assert repo.list_errors(a)[0]["resolved"] is True
-    assert repo.list_errors(b)[0]["resolved"] is False
-
-
-def test_resolve_errors_keeps_the_named_stages_open(repo):
-    a = repo.create_run("A")
-    repo.add_error(a, {"stage": "llm", "agent": "g", "error_message": "retried"})
-    repo.add_error(a, {"stage": "search", "agent": "t", "error_message": "no key"})
-    assert repo.resolve_errors(a, keep_stages=("search",)) == 1
-    by_stage = {e["stage"]: e["resolved"] for e in repo.list_errors(a)}
-    assert by_stage == {"llm": True, "search": False}
+def test_resolve_error_touches_only_that_row(repo):
+    run = repo.create_run("A")
+    first, second = (
+        repo.add_error(run, {"stage": "s", "agent": "g", "error_message": m}) for m in "xy"
+    )
+    repo.note_tries(first, 2, [5])
+    repo.resolve_error(first)
+    rows = {e["error_id"]: e["resolved"] for e in repo.list_errors(run)}
+    assert rows == {first: True, second: False}
 
 
 def test_claim_uploads_only_the_named_ones(repo):
-    u1 = repo.create_upload("a.txt", "a.txt", "/x/a.txt", 3, "h1")
-    u2 = repo.create_upload("b.txt", "b.txt", "/x/b.txt", 3, "h2")  # another visitor's
+    u1 = repo.create_upload("a.txt", "a.txt", "/x/a.txt", 3, "h1", "company")
+    u2 = repo.create_upload(
+        "b.txt", "b.txt", "/x/b.txt", 3, "h2", "prospect", 4
+    )  # another visitor's
     r1 = repo.create_run("A")
     assert [u["upload_id"] for u in repo.claim_uploads(r1, [u1])] == [u1]
     r2 = repo.create_run("B")

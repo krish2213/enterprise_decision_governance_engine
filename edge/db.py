@@ -43,6 +43,15 @@ class Run(Base):
     current_agent: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     review_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # How the analysis ended (edge/endings.py). fail_reason is a key of FAIL_TEXT.
+    fail_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    failed_agent: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # run_errors.id
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stop_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    stopped_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     state_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -59,6 +68,7 @@ class RunStep(Base):
     tool: Mapped[str] = mapped_column(String(128))
     detail: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(String(32))
+    data_json: Mapped[str | None] = mapped_column(Text, nullable=True)  # structured fields
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -114,6 +124,9 @@ class Upload(Base):
     content_sha256: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    side: Mapped[str | None] = mapped_column(String(16), nullable=True)  # company | prospect
+    pages: Mapped[int | None] = mapped_column(Integer, nullable=True)  # null for a text file
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class RunSource(Base):
@@ -146,14 +159,16 @@ class RunProfile(Base):
 
 
 class DocChunk(Base):
-    """A document chunk and its embedding (decision 0007: replaces Chroma). scope is a
-    run id for client documents, or "principal" for the principal's shared documents."""
+    """A document chunk and its embedding (decision 0007: replaces Chroma). scope is the
+    run id and side says whose file it came from (company or prospect; rows from before
+    migration 0008 have none and read as prospect)."""
 
     __tablename__ = "doc_chunks"
     __table_args__ = (UniqueConstraint("scope", "chunk_id", name="uq_doc_chunk_scope_id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     scope: Mapped[str] = mapped_column(String(36), index=True)
+    side: Mapped[str | None] = mapped_column(String(16), nullable=True)
     chunk_id: Mapped[str] = mapped_column(String(64))
     filename: Mapped[str] = mapped_column(String(255))
     chunk_index: Mapped[int] = mapped_column(Integer)
@@ -216,7 +231,9 @@ class ApiCache(Base):
 
 
 class ApiUsage(Base):
-    """One row per external call (or cache hit): credits / LLM calls per run and node."""
+    """One row per try of an external call (or cache hit): credits / LLM calls per run and
+    node, and from migration 0008 how the try went. wait_seconds is the wait after a failed
+    try, before the next one. detail_json never holds prompts, replies or page text."""
 
     __tablename__ = "api_usage"
 
@@ -230,6 +247,15 @@ class ApiUsage(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, index=True
     )
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attempt: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ok|failed|cached
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    wait_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    error_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # run_errors.id
+    detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 def database_url() -> str:

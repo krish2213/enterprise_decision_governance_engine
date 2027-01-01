@@ -64,26 +64,16 @@ def test_wake_gives_up_after_the_limit():
     assert remote_run.wake(http, clock=clock, sleep=clock.sleep, limit=20) == 1
 
 
-def test_principal_skips_upload_when_indexed():
-    http = FakeHttp([(200, {"ready": True, "chunks": 4})])
-    assert remote_run.principal(http, Path("unused.txt")) == 0
-    assert len(http.sent) == 1
-
-
-def test_principal_uploads_when_missing(tmp_path):
-    doc = tmp_path / "p.txt"
-    doc.write_text("FlameX Foods sells sauces.")
-    http = FakeHttp([(200, {"ready": False}), (200, {"message": "ok"})])
-    assert remote_run.principal(http, doc) == 0
-    assert http.sent[1]["path"] == "/api/upload/principal"
-
-
 def test_multipart_carries_the_file(tmp_path):
     doc = tmp_path / "c.txt"
     doc.write_bytes(b"hello")
-    data, ctype = remote_run.multipart(doc)
+    data, ctype = remote_run.multipart(doc, "company")
     assert ctype.startswith("multipart/form-data; boundary=")
-    assert b'filename="c.txt"' in data and b"hello" in data
+    assert (
+        b'name="side"\r\n\r\ncompany\r\n' in data
+        and b'filename="c.txt"' in data
+        and b"hello" in data
+    )
 
 
 def test_run_names_its_upload_and_reports(tmp_path, capsys):
@@ -103,14 +93,15 @@ def test_run_names_its_upload_and_reports(tmp_path, capsys):
     http = FakeHttp(
         [
             (200, {"upload_id": "u1", "message": "uploaded"}),
+            (200, {"upload_id": "u2", "message": "uploaded"}),
             (200, {"run_id": "r1"}),
             (200, {"status": "running", "current_agent": "scorer"}),
             (200, final),
         ]
     )
     clock = Clock()
-    assert remote_run.run(http, "Acme", "P", doc, clock=clock, sleep=clock.sleep) == 0
-    assert http.sent[1]["body"]["upload_ids"] == ["u1"]
+    assert remote_run.run(http, "Acme", "P", doc, doc, clock=clock, sleep=clock.sleep) == 0
+    assert http.sent[2]["body"]["upload_ids"] == ["u1", "u2"]
     out = capsys.readouterr().out
     assert "Gemini calls:  19 fresh" in out and "Serper:        6 credits" in out
     assert "11 verified, 0 failed" in out and "container peak incl. cache 380.5" in out
@@ -118,7 +109,7 @@ def test_run_names_its_upload_and_reports(tmp_path, capsys):
 
 def test_run_reports_refusal():
     http = FakeHttp([(429, {"error": "Daily run cap reached"})])
-    assert remote_run.run(http, "Acme", "P", None, sleep=lambda s: None) == 2
+    assert remote_run.run(http, "Acme", "P", None, None, sleep=lambda s: None) == 2
 
 
 def test_failed_run_exits_1():
@@ -128,7 +119,7 @@ def test_failed_run_exits_1():
             (200, {"status": "failed", "error_message": "x", "resources": {"limit_mb": 512}}),
         ]
     )
-    assert remote_run.run(http, "Acme", "P", None, sleep=lambda s: None) == 1
+    assert remote_run.run(http, "Acme", "P", None, None, sleep=lambda s: None) == 1
 
 
 def test_proxy_check_ok_when_spoofing_does_not_escape_the_limit():
@@ -243,7 +234,7 @@ def test_run_waits_for_the_memory_snapshot():
         ]
     )
     clock = Clock()
-    assert remote_run.run(http, "A", "P", None, clock=clock, sleep=clock.sleep) == 0
+    assert remote_run.run(http, "A", "P", None, None, clock=clock, sleep=clock.sleep) == 0
     assert len(http.sent) == 4
 
 

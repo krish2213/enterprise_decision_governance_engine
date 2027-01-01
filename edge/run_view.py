@@ -12,6 +12,7 @@ from edge.crm import crm_lead
 PERSON, AGENT, SYSTEM, ZOHO = "person", "agent", "system", "zoho"
 AUDIT_SOURCES = {
     "run_started": PERSON,
+    "stopped": PERSON,
     "approved": PERSON,
     "rejected": PERSON,
     "crm_not_sent": PERSON,  # "Finished without sending", chosen by a person

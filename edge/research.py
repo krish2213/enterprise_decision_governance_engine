@@ -603,6 +603,7 @@ class Researcher:
         monotonic=time.monotonic,
         on_step: Callable[[dict], None] | None = None,
         now: Callable[[], datetime] | None = None,
+        on_error: Callable[[str, Exception], None] | None = None,
     ):
         self.ask, self.tools, self.sources = ask, tools, sources
         self.org, self.client_texts, self.public_texts = org, client_texts, public_texts
@@ -616,6 +617,8 @@ class Researcher:
         # when it has one (owner, 2026-12-26).
         self._turn: tuple[str, float] | None = None
         self._on_step = on_step or (lambda step: None)
+        # Told about each failed search, page or document read: (stage, exception).
+        self._on_error = on_error or (lambda stage, exc: None)
         self._started = 0.0
         self.graph = self._build()
 
@@ -976,9 +979,11 @@ class Researcher:
             data = self.tools.search(step["query"], step["kind"], self.caps.results_per_search)
         except Exception as e:
             step["status"], step["error"] = "error", f"search failed: {type(e).__name__}"
+            self._on_error("research_search", e)
             return self._record(s, step, update, items, empty=True)
         item["searches"][step["direction"]] += 1
         rows = data.get("news" if step["kind"] == "news" else "organic") or []
+        step["result_count"] = len(rows)
         fetched = _fetched(data)
         leads = dict(s.get("leads") or {})
         new = []
@@ -1018,17 +1023,20 @@ class Researcher:
         item = next(i for i in items if i["id"] == item["id"])
         item["tried"] = True
         update["page_reads"] = s.get("page_reads", 0) + 1
+        lead = (s.get("leads") or {}).get(step["url"]) or {}
+        step["title"], step["site"] = lead.get("title") or None, _domain(step["url"]) or None
         try:
             page = self.tools.read_page(step["url"])
         except Exception as e:
             step["status"], step["error"] = "error", f"page read failed: {type(e).__name__}"
+            self._on_error("research_page", e)
             return self._record(s, step, update, items, empty=True)
+        step["title"] = step["title"] or page.get("title")
         text = str(page.get("text") or "").strip()
         if not text:
             step["status"], step["summary"] = "done", "the page had no readable text"
             return self._record(s, step, update, items, empty=True)
         stored = self.tools.store_page(text)
-        lead = (s.get("leads") or {}).get(step["url"]) or {}
         published, published_from = page.get("published"), page.get("published_from")
         if not published and len(lead.get("iso_date") or "") >= 7:  # a year alone is too vague
             published, published_from = lead["iso_date"], "search result"
@@ -1053,6 +1061,7 @@ class Researcher:
             docs = self.tools.read_docs(step["query"])
         except Exception as e:
             step["status"], step["error"] = "error", f"document read failed: {type(e).__name__}"
+            self._on_error("research_docs", e)
             return self._record(s, step, update, items, empty=True)
         if not docs:
             step["status"], step["summary"] = "done", "no seller documents found"
@@ -1569,6 +1578,7 @@ def research_step(
     today: date | None = None,
     caps: Caps | None = None,
     on_step=None,
+    on_error=None,
     monotonic=time.monotonic,
 ) -> tuple[dict, dict | None]:
     """(the `research` artifact, the merged matrix or None when nothing was added). The
@@ -1633,6 +1643,7 @@ def research_step(
             caps=caps,
             monotonic=monotonic,
             on_step=on_step,
+            on_error=on_error,
         )
         final = researcher.run(items)
         counted = {i["id"] for i in final["items"] if i.get("counted")}
@@ -1655,6 +1666,8 @@ def research_step(
         }
         return artifact, (merged if added else None)
     except Exception as e:  # recorded as failed; the decision stands
+        if on_error:
+            on_error("research", e)
         return base | {
             "status": "failed",
             "reason": f"The Researcher failed: {type(e).__name__}. The outcome stands as it was.",

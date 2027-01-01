@@ -19,6 +19,8 @@ DEFAULT_TOOL_TIMEOUT_S = 120.0
 class ToolTimeout(RuntimeError):
     """A tool did not answer within the time limit."""
 
+    fail_key = "step_timeout"
+
 
 def tool_timeout_seconds() -> float:
     return float(os.getenv("EDGE_TOOL_TIMEOUT_SECONDS", DEFAULT_TOOL_TIMEOUT_S))

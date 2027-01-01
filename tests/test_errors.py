@@ -2,7 +2,9 @@ import logging
 
 import pytest
 
+from edge.endings import end_failed
 from edge.errors import MAX_LENGTH, public_message
+from edge.failures import FAIL_TEXT
 from edge.review import review
 
 # Shape of the real AutoGen error from smoke run 640a0f19 (paths are made up).
@@ -71,7 +73,7 @@ def test_failed_review_reason_is_short():
     assert r.review_status == "failed"
     _assert_public(r.review_error)
     _assert_public(r.summary)
-    assert "model_not_found" in r.review_error
+    assert r.review_error == FAIL_TEXT["review_failed"]
 
 
 def test_api_returns_short_error_and_logs_keep_traceback(repo, monkeypatch, tmp_path, caplog):
@@ -87,7 +89,7 @@ def test_api_returns_short_error_and_logs_keep_traceback(repo, monkeypatch, tmp_
         with caplog.at_level(logging.ERROR, logger="edge"):
             entry = error_handler.log_error("stage1", "pipeline", e, {"run_id": run_id})
         partial = error_handler.build_partial_report("Acme", {}, e, "stage1")
-        repo.fail_run(run_id, f"Review step failed: {e}", stage="failed")
+        end_failed(repo, run_id, e, "stage1")
 
     # Logs keep the full text and the local traceback.
     record = next(r for r in caplog.records if getattr(r, "event", "") == "pipeline_error")
@@ -102,7 +104,8 @@ def test_api_returns_short_error_and_logs_keep_traceback(repo, monkeypatch, tmp_
     finally:
         api.app.config.pop("EDGE_REPO", None)
     _assert_public(body["error_message"])
-    assert body["error_message"].startswith("Review step failed: RuntimeError")
+    assert body["error_message"] == FAIL_TEXT["unknown"]
+    assert "error_id" not in str(body["errors"]) and body["failure"]["error_id"] is None
     assert body["errors"], "the error row should be listed"
     for err in body["errors"]:
         _assert_public(err["error_message"])

@@ -1,12 +1,12 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from google.genai.errors import APIError
 
 from edge.llm_budget import BudgetConfig, BudgetExceeded, LlmBudget, llm_cache_key, wrap_llm
+from tests.fakes import ai_error
 
-CFG = BudgetConfig(
-    daily_limit=5, safety_margin=1, min_calls_per_run=2, max_retries=2, base_delay=1.0
-)
+CFG = BudgetConfig(daily_limit=5, safety_margin=1, min_calls_per_run=2, waits=(1, 2))
 
 
 def make(repo, run_id=None, cfg=CFG, now=None):
@@ -71,11 +71,11 @@ def test_retries_with_backoff_then_succeeds(repo):
     def flaky():
         attempts.append(1)
         if len(attempts) < 3:
-            raise RuntimeError("429 Too Many Requests")
+            raise ai_error(429)
         return "ok"
 
     assert b.call("n", "m", "p", "", flaky) == "ok"
-    assert sleeps == [1.0, 2.0]
+    assert sleeps == [1, 2]
     assert repo.usage_summary(b.run_id)["gemini"]["units"] == 3  # every attempt counted
 
 
@@ -88,8 +88,8 @@ def test_non_retryable_error_raises_immediately(repo):
 
 def test_retries_exhausted_raises(repo):
     b, sleeps = make(repo)
-    with pytest.raises(RuntimeError):
-        b.call("n", "m", "p", "", lambda: (_ for _ in ()).throw(RuntimeError("503 unavailable")))
+    with pytest.raises(APIError):
+        b.call("n", "m", "p", "", lambda: (_ for _ in ()).throw(ai_error(503)))
     assert len(sleeps) == 2
 
 
@@ -304,9 +304,7 @@ def test_rpm_limit_default_and_env(monkeypatch):
 
 
 def test_default_retries_on_a_429_outlast_a_full_minute():
-    cfg = BudgetConfig()
-    waits = [cfg.base_delay * 2**i for i in range(cfg.max_retries)]
-    assert sum(waits) > 60
+    assert BudgetConfig().waits == (5, 10, 20, 40)
 
 
 def test_a_429_is_retried_past_a_minute_and_then_succeeds(repo):
@@ -314,7 +312,7 @@ def test_a_429_is_retried_past_a_minute_and_then_succeeds(repo):
     b = LlmBudget(
         repo, repo.create_run("A"), BudgetConfig(daily_limit=100, rpm_limit=0), sleep=sleeps.append
     )
-    errors = iter([RuntimeError("429 RESOURCE_EXHAUSTED")] * 4)
+    errors = iter([ai_error(429)] * 4)
 
     def fn():
         e = next(errors, None)
@@ -360,7 +358,7 @@ def test_a_429_in_the_research_loop_then_one_in_the_auditor_step(repo):
         def call(messages, **kw):
             if failures[node]:
                 failures[node] -= 1
-                raise RuntimeError("429 Too Many Requests")
+                raise ai_error(429)
             return f"{node} ok"
 
         return call

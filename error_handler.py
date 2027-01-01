@@ -12,6 +12,7 @@ import traceback
 from datetime import datetime, timezone
 
 from edge.errors import public_message
+from edge.failures import FAIL_TEXT, ai_problem, failure_of, mark
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 logger = logging.getLogger("edge")
@@ -46,36 +47,30 @@ class StageCriticalError(PipelineError):
     pass
 
 
-# ── Rate limit signal detection ───────────────────────────────────────────────
-
-RATE_LIMIT_SIGNALS = [
-    "rate limit",
-    "quota exceeded",
-    "429",
-    "too many requests",
-    "resource exhausted",
-    "token limit",
-    "tokens per",
-    "requests per",
-    "limit exceeded",
-    "model overloaded",
-    "insufficient_quota",
-    "billing",
-    "out of tokens",
-]
+# ── Rate limit detection ──────────────────────────────────────────────────────
 
 
-def is_rate_limit_error(error: Exception) -> bool:
-    msg = str(error).lower()
-    return any(signal in msg for signal in RATE_LIMIT_SIGNALS)
+def is_rate_limit_error(error: BaseException) -> bool:
+    """Whether a limit was the cause: HTTP 429 or a daily limit, never words in the text."""
+    return ai_problem(error).http_status == 429 or failure_of(error).key == "ai_daily_limit"
 
 
 # ── Unified logger ────────────────────────────────────────────────────────────
 
 
-def log_error(stage: str, agent: str, error: Exception, context: dict = None) -> dict:
-    """Record an error: one structured log line, plus a row in `run_errors`.
-    If the row cannot be written, that failure is logged too (never swallowed)."""
+def log_error(
+    stage: str,
+    agent: str,
+    error: BaseException,
+    context: dict = None,
+    repo=None,
+    message: str | None = None,
+) -> dict:
+    """Record an error: one structured log line, plus a row in `run_errors`; the entry's
+    `error_id` is that row. An error whose row was already written (a wrapper around it, or
+    the same one caught again) keeps that row: one row per problem. If the row cannot be
+    written, that failure is logged too (never swallowed) and `error_id` is None.
+    `message` replaces the exception's own text in the row."""
     context = dict(context or {})
     run_id = _resolve_run_id(context)
     tb = traceback.format_exc() if sys.exc_info()[0] is not None else ""
@@ -85,24 +80,28 @@ def log_error(stage: str, agent: str, error: Exception, context: dict = None) ->
         "stage": stage,
         "agent": agent,
         "error_type": type(error).__name__,
-        "error_message": public_message(error),
+        "error_message": public_message(message or error),
         "is_rate_limit": is_rate_limit_error(error),
         "traceback": tb,
         "context": context,
         "error_status": "process_terminated",
         "resolved": False,
+        "error_id": failure_of(error).error_id,
     }
     logger.error(
         "pipeline error stage=%s agent=%s type=%s: %s",
         stage,
         agent,
         entry["error_type"],
-        str(error),
+        message or str(error),
         exc_info=bool(tb),
         extra={"run_id": run_id, "event": "pipeline_error"},
     )
+    if entry["error_id"] is not None:
+        return entry
     try:
-        _repository().add_error(run_id, entry)
+        entry["error_id"] = (repo or _repository()).add_error(run_id, entry)
+        mark(error, error_id=entry["error_id"])
     except Exception:
         logger.exception(
             "could not persist error record (stage=%s agent=%s)",
@@ -113,30 +112,18 @@ def log_error(stage: str, agent: str, error: Exception, context: dict = None) ->
     return entry
 
 
-# Evidence collection is not retried: if one of these failed, the run finished without
-# that evidence, so the error stays open and visible (hard rule 9).
-UNRECOVERED_STAGES = ("search", "news", "rag")
-
-
-def resolve_errors(run_id: str) -> int:
-    """Mark a run's earlier errors as recovered once the run completes, except
-    evidence-collection errors. Errors are never deleted, only marked."""
-    return _repository().resolve_errors(run_id, keep_stages=UNRECOVERED_STAGES)
-
-
 # ── Partial report builder ────────────────────────────────────────────────────
 
 
-def build_partial_report(org_name: str, cache: dict, error: Exception, stage: str) -> dict:
-    """
-    Builds whatever report is possible from cached data
-    when the pipeline terminates early.
-    """
+def build_partial_report(org_name: str, cache: dict, error: BaseException, stage: str) -> dict:
+    """What was decided before the run failed, with the plain reason. The technical text
+    is in `run_errors` only."""
+    key = failure_of(error).key or "unknown"
     return {
         "status": "partial",
         "terminated_at_stage": stage,
-        "termination_reason": "rate_limit" if is_rate_limit_error(error) else "pipeline_error",
-        "error_message": public_message(error),
+        "termination_reason": key,
+        "error_message": FAIL_TEXT[key],
         "org_name": org_name,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "partial_data": {
@@ -145,12 +132,5 @@ def build_partial_report(org_name: str, cache: dict, error: Exception, stage: st
             "rule": (cache.get("outcome") or {}).get("rule"),
             "need_counts": (cache.get("outcome") or {}).get("counts"),
         },
-        "message": (
-            f"Pipeline terminated at '{stage}' due to API rate limit. "
-            "Partial results have been saved. "
-            "Wait and retry, or reduce the number of concurrent requests."
-            if is_rate_limit_error(error)
-            else f"Pipeline terminated at '{stage}' due to an unexpected error. "
-            "See the run's error list for details."
-        ),
+        "message": FAIL_TEXT[key],
     }

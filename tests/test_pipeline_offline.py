@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from edge.failures import FAIL_TEXT
 from edge.outcome import RUBRIC_VERSION
 from model_schemas import (
     ApproverNote,
@@ -236,9 +237,10 @@ def test_failed_review_fails_the_run(pipeline, repo, monkeypatch):
     assert out["status"] == "partial"
     run = repo.get_run(run_id)
     assert run["status"] == "failed" and run["review_status"] == "failed"
-    assert "Review step failed" in run["error_message"]
-    partial = repo.get_artifact(run_id, "partial_report")
-    assert partial["review_status"] == "failed" and "503" in partial["review_error"]
+    assert (run["fail_reason"], run["failed_agent"]) == ("review_failed", "advocate")
+    assert run["error_message"] == FAIL_TEXT["review_failed"]
+    [error] = repo.list_errors(run_id)  # one problem, one row
+    assert run["error_id"] == error["error_id"] and "503" in error["error_message"]
     assert repo.get_artifact(run_id, "pipeline") is None
     assert repo.get_artifact(run_id, "report") is None
     assert any(s["kind"] == "error" for s in repo.list_steps(run_id))
@@ -273,8 +275,9 @@ def test_missing_outcome_fails_the_run(pipeline, repo, monkeypatch):
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     run = repo.get_run(run_id)
     assert run["status"] == "failed"
-    assert "Need matching failed or produced no outcome" in run["error_message"]
-    assert any(e.get("stage") == "need_matching" for e in repo.list_errors(run_id))
+    [error] = repo.list_errors(run_id)
+    assert error["stage"] == "need_matching" and run["error_id"] == error["error_id"]
+    assert (run["fail_reason"], run["failed_agent"]) == ("unknown", "scorer")
     assert pipeline.fake_ask.calls == []  # no review without an outcome
 
 
@@ -284,7 +287,7 @@ def test_unreadable_approver_note_fails_the_run(pipeline, repo, monkeypatch):
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     run = repo.get_run(run_id)
     assert run["status"] == "failed"
-    assert "approver note or the report could not be read" in run["error_message"]
+    assert run["fail_reason"] == "ai_unreadable"
 
 
 @pytest.mark.parametrize(
@@ -330,7 +333,8 @@ def test_budget_exhausted_stops_run_cleanly(pipeline, repo, monkeypatch):
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     assert out["status"] == "partial"
     run = repo.get_run(run_id)
-    assert run["status"] == "failed" and "budget" in run["error_message"].lower()
+    assert run["status"] == "failed" and run["fail_reason"] == "ai_daily_limit"
+    assert run["available_at"]
 
 
 class HungTool:
@@ -378,11 +382,9 @@ def test_hung_tool_fails_the_run_with_clear_error(pipeline, repo, monkeypatch):
 
     run = repo.get_run(run_id)
     assert run["status"] == "failed"
-    assert "Tool 'retrieve_principal_company_context' did not respond within 0.3 s" in (
-        run["error_message"] or ""
-    )
-    errors = repo.list_errors(run_id)
-    assert any(e.get("stage") == "tool_timeout" for e in errors), errors
+    assert (run["fail_reason"], run["failed_agent"]) == ("step_timeout", "company_analyst")
+    [error] = repo.list_errors(run_id)
+    assert error["stage"] == "tool_timeout" and "within 0.3 s" in error["error_message"]
 
 
 def test_missing_settings_fail_the_run_before_any_agent(pipeline, repo, monkeypatch):
@@ -404,7 +406,7 @@ def test_invalid_debate_switch_fails_the_run(pipeline, repo, monkeypatch):
     run_id = repo.create_run("Acme")
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     run = repo.get_run(run_id)
-    assert run["status"] == "failed" and "EDGE_REVIEW_DEBATE" in run["error_message"]
+    assert run["status"] == "failed" and run["fail_reason"] == "unknown"
 
 
 def test_synthesizer_is_asked_once_more_when_no_need_verifies(pipeline, repo, monkeypatch):
@@ -444,11 +446,9 @@ def _chunk(scope_text: str, name: str) -> dict:
 def test_documents_are_read_by_code_and_given_to_the_tasks(pipeline, repo, monkeypatch):
     """Live run 6c121557: the Synthesizer never called the client-document tool, so the
     upload never reached it. Code now reads both documents into the tasks."""
-    from rag.doc_loader import PRINCIPAL_SCOPE
-
     run_id = repo.create_run("Acme")
-    repo.save_chunks(PRINCIPAL_SCOPE, [_chunk("We forecast demand. We are small.", "p.txt")])
-    repo.save_chunks(run_id, [_chunk("Our priority is cutting waste.", "c.txt")])
+    repo.save_chunks(run_id, "company", [_chunk("We forecast demand. We are small.", "p.txt")])
+    repo.save_chunks(run_id, "prospect", [_chunk("Our priority is cutting waste.", "c.txt")])
     agents = []
     monkeypatch.setattr(
         pipeline, "Agent", lambda **kw: agents.append(FakeAgent(**kw)) or agents[-1]
@@ -485,7 +485,7 @@ def test_unreadable_documents_fail_the_run(pipeline, repo, monkeypatch):
     pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     run = repo.get_run(run_id)
     assert run["status"] == "failed"
-    assert "The documents could not be read: OSError" in run["error_message"]
+    assert run["fail_reason"] == "unknown"  # a disk error is not an unreadable file
     assert FakeCrew.seen == []  # no agent ran
 
 
@@ -1124,7 +1124,7 @@ def test_an_unreadable_reply_fails_the_run_and_is_never_empty_data(
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     run = repo.get_run(run_id)
     assert out["status"] == "partial" and run["status"] == "failed"
-    assert "could not be read" in run["error_message"]
+    assert run["fail_reason"] == "ai_unreadable" and run["failed_agent"]
     o = repo.get_artifact(run_id, "outcome")
     assert o is None or o["outcome"] != "Insufficient Evidence"
     assert pipeline.fake_ask.calls == []  # stopped before the review

@@ -1,18 +1,18 @@
 """Retrieval over document chunks stored in the run database (decision 0007).
 
-Short documents are read in full (decision 0012): when a scope's documents fit in
+Short documents are read in full (decision 0012): when one side's documents fit in
 EDGE_FULL_READ_CHARS, each file is rebuilt from its chunks (overlaps removed) and
-returned whole, with no embedding call. Longer scopes use similarity search, plus any
+returned whole, with no embedding call. Longer ones use similarity search, plus any
 chunk containing a sentence flagged as a priority, need or compliance statement.
 
-The principal's documents are shared (it is the user's own company). Client documents
-are per run: the run is given explicitly or by EDGE_RUN_ID (the tool server's run).
-With no run, nothing is returned (never another run's documents)."""
+Every document belongs to one run and one side: the user's own company, or the prospect.
+The run is given explicitly or by EDGE_RUN_ID (the tool server's run). With no run,
+nothing is returned (never another run's documents)."""
 
 import math
 import os
 
-from rag.doc_loader import PRINCIPAL_SCOPE
+from edge.repository import COMPANY, PROSPECT
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -65,16 +65,25 @@ def _flagged(text: str) -> bool:
 
 
 def _search(
-    scope: str, query: str, k: int, embeddings=None, repo=None, full_read_chars=None
+    side: str,
+    query: str,
+    k: int,
+    run_id: str | None,
+    embeddings=None,
+    repo=None,
+    full_read_chars=None,
 ) -> list[str]:
     """Whole documents when they fit, else top-k chunks by cosine similarity plus up to
     k chunks with flagged sentences. Plain Python: a run has a few hundred chunks at
     most, so no vector library is needed."""
+    run_id = run_id or os.getenv("EDGE_RUN_ID")
+    if not run_id:
+        return []
     if repo is None:
         from edge.repository import get_repository
 
         repo = get_repository()
-    chunks = repo.list_chunks(scope)
+    chunks = repo.list_chunks(run_id, side)
     if not chunks:
         return []
     if full_read_chars is None:
@@ -95,9 +104,15 @@ def _search(
 
 
 def retrieve_context(
-    query: str, k: int = 5, embeddings=None, repo=None, full_read_chars=None
+    query: str,
+    k: int = 5,
+    run_id: str | None = None,
+    embeddings=None,
+    repo=None,
+    full_read_chars=None,
 ) -> list[str]:
-    return _search(PRINCIPAL_SCOPE, query, k, embeddings, repo, full_read_chars)
+    """The run's own company files."""
+    return _search(COMPANY, query, k, run_id, embeddings, repo, full_read_chars)
 
 
 def retrieve_client_context(
@@ -108,7 +123,5 @@ def retrieve_client_context(
     repo=None,
     full_read_chars=None,
 ) -> list[str]:
-    run_id = run_id or os.getenv("EDGE_RUN_ID")
-    if not run_id:
-        return []
-    return _search(run_id, query, k, embeddings, repo, full_read_chars)
+    """The run's prospect files."""
+    return _search(PROSPECT, query, k, run_id, embeddings, repo, full_read_chars)

@@ -1,7 +1,6 @@
 """Drive a deployed EDGE backend over HTTP (Phase E1 deploy spike). Standard library only.
 
     python scripts/remote_run.py --url https://edge-api-xxxx.onrender.com wake
-    python scripts/remote_run.py --url ... principal          # index the principal doc
     python scripts/remote_run.py --url ... run                # one full analysis
     python scripts/remote_run.py --url ... show RUN_ID        # print a run again
     python scripts/remote_run.py --url ... public RUN_ID      # show it to visitors
@@ -14,9 +13,8 @@ the deployment's quota and the daily run cap. The default documents are the synt
 test inputs in inputs/.
 
 wake:         times GET /healthz until the server answers (the free instance sleeps).
-principal:    uploads the principal document unless the server already has one.
-run:          uploads the client document, starts a run, polls until it stops, then
-              prints duration, LLM calls per stage, Serper credits, claims and memory.
+run:          uploads the company and the prospect document, starts a run, polls until
+              it ends, then prints duration, LLM calls per stage, Serper credits, claims and memory.
 show RUN_ID:  read-only (GET requests only): prints a run again with the access code:
               whether the server has the ui-flow changes, outcome and rule before and
               after research, evidence strength, cross-check counts, need matrix, each
@@ -50,7 +48,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = "X-Edge-Access"
-DONE = {"awaiting_approval", "approved", "completed", "rejected", "failed"}
+DONE = {"awaiting_approval", "approved", "completed", "rejected", "failed", "stopped"}
 
 
 class Http:
@@ -82,9 +80,11 @@ def _json(raw: bytes) -> dict:
         return {"raw": raw[:200].decode("utf-8", "replace")}
 
 
-def multipart(path: Path) -> tuple[bytes, str]:
+def multipart(path: Path, side: str) -> tuple[bytes, str]:
+    """An upload form: whose file it is (company or prospect), and the file."""
     boundary = uuid.uuid4().hex
     head = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="side"\r\n\r\n{side}\r\n'
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
         f'filename="{path.name}"\r\nContent-Type: application/octet-stream\r\n\r\n'
     ).encode()
@@ -110,17 +110,6 @@ def wake(http, clock=time.monotonic, sleep=time.sleep, limit=300) -> int:
             print(f"no answer within {limit} s")
             return 1
         sleep(5)
-
-
-def principal(http, doc: Path) -> int:
-    _, check = http.request("GET", "/api/check/principal")
-    if check.get("ready"):
-        print(f"principal already indexed ({check.get('chunks')} chunks); nothing uploaded")
-        return 0
-    data, ctype = multipart(doc)
-    status, body = http.request("POST", "/api/upload/principal", data=data, content_type=ctype)
-    print(f"upload {doc.name}: HTTP {status} {body.get('message') or body.get('error')}")
-    return 0 if status == 200 else 1
 
 
 def _stage_line(by_node: dict) -> str:
@@ -743,12 +732,22 @@ def set_public(http, run_id: str, public: bool) -> int:
     return 0
 
 
-def run(http, org, principal_name, client_doc, clock=time.monotonic, sleep=time.sleep) -> int:
+def run(
+    http,
+    org,
+    principal_name,
+    company_doc,
+    client_doc,
+    clock=time.monotonic,
+    sleep=time.sleep,
+) -> int:
     upload_ids = []
-    if client_doc:
-        data, ctype = multipart(client_doc)
-        status, body = http.request("POST", "/api/upload/client", data=data, content_type=ctype)
-        print(f"upload {client_doc.name}: HTTP {status} {body.get('message') or body.get('error')}")
+    for side, doc in (("company", company_doc), ("prospect", client_doc)):
+        if doc is None:
+            continue
+        data, ctype = multipart(doc, side)
+        status, body = http.request("POST", "/api/upload", data=data, content_type=ctype)
+        print(f"upload {doc.name}: HTTP {status} {body.get('message') or body.get('error')}")
         if status != 200:
             return 1
         upload_ids.append(body["upload_id"])
@@ -778,7 +777,7 @@ def run(http, org, principal_name, client_doc, clock=time.monotonic, sleep=time.
             seconds = clock() - start
             view = _wait_for_memory(http, run_id, view, sleep)
             print("\n".join(report(view, seconds) + _question_lines(http, view)))
-            return 0 if view["status"] != "failed" else 1
+            return 0 if view["status"] not in ("failed", "stopped") else 1
 
 
 def proxy_check(http, attempts: int = 6) -> int:
@@ -836,7 +835,6 @@ def main(argv=None) -> int:
         "command",
         choices=[
             "wake",
-            "principal",
             "run",
             "show",
             "public",
@@ -856,7 +854,7 @@ def main(argv=None) -> int:
     code = None
     if args.command in ("show", "public", "private") and not args.run_id:
         p.error(f"{args.command} needs a run id")
-    if args.command in ("principal", "run", "show", "public", "private", "proxy-info"):
+    if args.command in ("run", "show", "public", "private", "proxy-info"):
         code = getpass.getpass("Access code: ")
     http = Http(args.url, code)
     # The free instance sleeps when idle: every command waits for it first.
@@ -871,8 +869,6 @@ def main(argv=None) -> int:
 
 
 def _command(http, args) -> int:
-    if args.command == "principal":
-        return principal(http, Path(args.principal_doc))
     if args.command == "proxy-check":
         return proxy_check(http)
     if args.command == "proxy-info":
@@ -882,7 +878,7 @@ def _command(http, args) -> int:
     if args.command in ("public", "private"):
         return set_public(http, args.run_id, args.command == "public")
     doc = None if args.no_client_doc else Path(args.client_doc)
-    return run(http, args.org, args.principal, doc)
+    return run(http, args.org, args.principal, Path(args.principal_doc), doc)
 
 
 if __name__ == "__main__":

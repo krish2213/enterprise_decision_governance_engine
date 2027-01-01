@@ -22,3 +22,39 @@ class KeywordEmbeddings:
 
     def embed_documents(self, texts):
         return [self._vec(t) for t in texts]
+
+
+def ai_error(code: int, quota: str | None = None, retry: str | None = None):
+    """A real google-genai APIError as Gemini sends it: the status, and for a 429 the
+    quota id and the retry time in `details`."""
+    from google.genai.errors import APIError
+
+    details = []
+    if quota:
+        details.append(
+            {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                "violations": [{"quotaId": quota}],
+            }
+        )
+    if retry:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry})
+    body = {"error": {"code": code, "message": "SECRET PROMPT TEXT", "details": details}}
+    return APIError(code, body)
+
+
+DAILY = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+PER_MINUTE = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+
+
+def stage(repo, tmp_path, name: str, text: str, side: str) -> str:
+    """One staged text file, as POST /api/upload leaves it. Returns its upload id."""
+    import uuid
+
+    from edge.files import sha256_bytes
+
+    folder = tmp_path / uuid.uuid4().hex
+    folder.mkdir()
+    (folder / name).write_text(text, encoding="utf-8")
+    data = text.encode()
+    return repo.create_upload(name, name, str(folder / name), len(data), sha256_bytes(data), side)

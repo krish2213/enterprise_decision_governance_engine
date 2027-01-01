@@ -21,6 +21,9 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from edge.endings import end_failed
+from edge.stop import RunStopped
+
 logger = logging.getLogger(__name__)
 
 AWAITING = "awaiting_approval"
@@ -229,9 +232,14 @@ class Workflow:
         run_id = state["run_id"]
         try:
             self._analyse(state["org_name"], state.get("principal_name", ""), run_id, self.repo)
+        except RunStopped:
+            self.repo.end_run(run_id, "stopped")
         except Exception as e:  # main.main records its own failures; this is a backstop
             logger.exception("analysis crashed for run %s", run_id)
-            self.repo.fail_run(run_id, f"Analysis failed: {type(e).__name__}", stage="failed")
+            end_failed(self.repo, run_id, e, "analysis")
+        if self.repo.is_active(run_id):
+            error = RuntimeError("The analysis returned without ending the run.")
+            end_failed(self.repo, run_id, error, "analysis")
         run = self.repo.get_run(run_id) or {}
         return {"status": run.get("status", "failed")}
 
@@ -360,7 +368,7 @@ class Workflow:
 
     # public API
     def start(self, run_id: str, org_name: str, principal_name: str = "") -> str:
-        """Run the analysis; returns the run's status (awaiting_approval or failed)."""
+        """Run the analysis; returns the run's status (awaiting_approval, failed or stopped)."""
         self.graph.invoke(
             {"run_id": run_id, "org_name": org_name, "principal_name": principal_name},
             self._config(run_id),
