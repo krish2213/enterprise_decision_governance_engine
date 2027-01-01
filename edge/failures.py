@@ -121,7 +121,12 @@ class AiProblem:
 
 
 BUSY_STATUSES = (500, 502, 503, 504)
-_TIMEOUTS = ("TimeoutException", "Timeout")  # httpx's and requests' base classes
+# No answer arrived: a timeout or a dropped connection. httpx's and requests' base classes,
+# by name, so neither library is imported here.
+_NO_ANSWER = {"TransportError", "ConnectionError", "TimeoutException", "Timeout"}
+# httpx counts these as transport errors too, but the request itself is wrong (an illegal
+# character in the key, a bad address): asking again would not help.
+_BAD_REQUEST = {"LocalProtocolError", "UnsupportedProtocol"}
 
 
 def _error_details(details) -> list[dict]:
@@ -146,8 +151,9 @@ def ai_problem(exc: BaseException) -> AiProblem:
     """What kind of AI failure this is, from the HTTP status, the quota id and the retry
     time in Google's error (google.genai APIError, or edge.embeddings.GeminiHttpError)."""
     for e in _chain(exc):
-        if isinstance(e, EmptyReply | TimeoutError) or any(
-            c.__name__ in _TIMEOUTS for c in type(e).__mro__
+        names = {c.__name__ for c in type(e).__mro__}
+        if isinstance(e, EmptyReply | TimeoutError) or (
+            names & _NO_ANSWER and not names & _BAD_REQUEST
         ):
             return AiProblem("busy")
         code = getattr(e, "code", None)

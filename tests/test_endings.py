@@ -6,7 +6,9 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
+import requests
 from sqlalchemy import text
 
 from edge import stop
@@ -71,6 +73,15 @@ def _agent_call(budget, replies):
         ([ai_error(503)], [5, 10, 20, 40], "ai_busy"),  # exactly 5 tries, whatever CrewAI does
         ([""], [5, 10, 20, 40], "ai_busy"),
         ([ai_error(429, DAILY, "30s")], [], "ai_daily_limit"),  # one try
+        # A dropped connection is busy too (the Gemini agents use httpx, embeddings requests).
+        ([httpx.ConnectError("x"), httpx.RemoteProtocolError("x"), "ok"], [5, 10], None),
+        ([httpx.ReadError("x")], [5, 10, 20, 40], "ai_busy"),
+        ([requests.ConnectionError("x")], [5, 10, 20, 40], "ai_busy"),
+        # A wrong key or a bad request fails at once.
+        ([ai_error(400)], [], "unknown"),
+        ([ai_error(403)], [], "unknown"),
+        ([httpx.LocalProtocolError("illegal header value")], [], "unknown"),
+        ([httpx.UnsupportedProtocol("x")], [], "unknown"),
     ],
 )
 def test_ai_errors_through_a_real_agent(repo, replies, waits, key):
