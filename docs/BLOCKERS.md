@@ -131,3 +131,8 @@ Each entry: what is blocked, why, and the default applied. Entries are kept as a
 ## B19 — Zoho Lead Description length limit (added 2026-12-29)
 - Not checked in Zoho's docs (no web access this session). The lead Description (`edge/lead_text.py`) is kept under 2,000 characters, the smallest multi-line field limit Zoho uses, so it fits whichever limit applies.
 - Check on the first real push: the full Description arrives in the lead unchanged. If Zoho's limit is larger, `DESCRIPTION_LIMIT` may be raised.
+
+## B20 — Google's daily-limit answer not seen live (added 2027-01-01, decision 0017)
+- The code tells a daily limit from a per-minute one by the quota id in Google's 429 (`QuotaFailure.violations[].quotaId` containing `PerDay`) and reads `RetryInfo.retryDelay`. Tests use the real `google.genai` error class with a body written from memory; no live 429 was seen and the docs were not opened this session.
+- If the id is missing or named differently, a daily limit is treated as busy: 5 tries over 75 s, then `ai_busy`.
+- Check on the first real 429: the `detail_json` of its `api_usage` row holds the quota id. If it differs, only `ai_problem` in `edge/failures.py` changes.

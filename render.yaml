@@ -1,6 +1,6 @@
 # Render Blueprint for the EDGE backend (free web service; see DEPLOYMENT.md and
-# docs/decisions/0005-hosting.md). Field names follow Render's Blueprint spec as
-# understood on 2026-12-21: check them when the Blueprint is first synced.
+# docs/decisions/0005-hosting.md). Field names follow Render's Blueprint spec
+# (in use since the first sync).
 # Secrets are entered in the Render dashboard (sync: false), never in this file.
 services:
   - type: web

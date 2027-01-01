@@ -6,6 +6,7 @@ EDGE qualifies a B2B lead. Given a seller's documents and a prospect, it collect
 - **Every quote is copied by code.** Sources are stored as numbered sentences; agents cite sentence numbers and code copies the text, so every stored quote exists in its source. A citation that fails is dropped and logged.
 - **Code sets the outcome, not an agent.** Six ordered rules ([decision 0012](docs/decisions/0012-qualification-outcome.md)) give one of **Pursue, Qualify Further, Monitor, Do Not Pursue or Insufficient Evidence**, and the run records which rule fired, the open items and what could change the outcome. There are no scores or weights.
 - **Two checks challenge it.** Advocate and Skeptic agents dispute labels with cited sentences. A second model (Groq) then judges each quoted claim without seeing the outcome. Pursue needs a match and a timing signal that this cross-check confirmed; if Groq cannot run, the run reads "Not cross-checked" and cannot reach Pursue.
+- **Its own files.** Each analysis reads only the company and prospect files uploaded for it. They are deleted after the retention period.
 - **A person decides.** Runs stop at `awaiting_approval`. The approver may override the outcome with a reason; the original is kept. On approval, a one-time Zoho login (India data centre) pushes the lead and the token is revoked.
 
 A verified quote proves the text exists, not that it supports the claim. The cross-check is a second model's opinion, not proof.
