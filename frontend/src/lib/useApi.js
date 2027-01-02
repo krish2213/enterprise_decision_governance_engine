@@ -25,7 +25,8 @@ export function useApi(path, { skip = false } = {}) {
   return { ...state, reload }
 }
 
-// Polls `fn` every `ms` while `active`, paused while the tab is hidden; cleans up.
+// Calls `fn` every `ms` while `active`; paused while the tab is hidden, and at once when the
+// tab is shown or the browser is online again.
 export function usePoll(fn, ms, active) {
   const saved = useRef(fn)
   useEffect(() => {
@@ -34,30 +35,24 @@ export function usePoll(fn, ms, active) {
   useEffect(() => {
     if (!active) return undefined
     let timer
-    let stopped = false
+    let turn = 0 // only the newest round sets the next timer
     const run = async () => {
-      if (stopped) return
-      if (document.visibilityState === 'visible') {
-        try {
-          await saved.current()
-        } catch {
-          /* the caller shows its own error state */
-        }
-      }
-      if (!stopped) timer = setTimeout(run, ms)
+      clearTimeout(timer)
+      const mine = ++turn
+      if (document.visibilityState === 'visible') await saved.current()
+      if (mine === turn) timer = setTimeout(run, ms)
     }
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        clearTimeout(timer)
-        run()
-      }
+    const now = () => {
+      if (document.visibilityState === 'visible') run()
     }
     timer = setTimeout(run, ms)
-    document.addEventListener('visibilitychange', onVisible)
+    document.addEventListener('visibilitychange', now)
+    window.addEventListener('online', now)
     return () => {
-      stopped = true
+      turn = -1
       clearTimeout(timer)
-      document.removeEventListener('visibilitychange', onVisible)
+      document.removeEventListener('visibilitychange', now)
+      window.removeEventListener('online', now)
     }
   }, [ms, active])
 }

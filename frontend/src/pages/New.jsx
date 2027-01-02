@@ -1,6 +1,6 @@
 import { ArrowRight, Files, FileText, Plus, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 import Dialog from '../components/Dialog'
 import Edge from '../components/Edge'
@@ -240,15 +240,17 @@ function Handling({ settings, onClose }) {
 export default function New() {
   const { signedIn } = useSession()
   const navigate = useNavigate()
+  // Starting a failed analysis again when its files are gone: both names, and why.
+  const again = useLocation().state?.again
   const settings = useApi('/api/settings', { skip: !signedIn })
-  const [company, setCompany] = useState('')
+  const [company, setCompany] = useState(again?.company || '')
   const [companyFiles, setCompanyFiles] = useState([])
   const [companyBusy, setCompanyBusy] = useState(false)
-  const [prospect, setProspect] = useState('')
+  const [prospect, setProspect] = useState(again?.prospect || '')
   const [files, setFiles] = useState([])
   const [busy, setBusy] = useState(false)
   const [starting, setStarting] = useState(false)
-  const [fail, setFail] = useState(null)
+  const [fail, setFail] = useState(again ? { kind: 'files_gone' } : null)
   const [help, setHelp] = useState(false)
 
   // A file dropped beside a box must not replace the page, and what was typed, with it.

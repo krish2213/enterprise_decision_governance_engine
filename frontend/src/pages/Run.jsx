@@ -7,13 +7,14 @@ import { useApi } from '../lib/useApi'
 import Result from './Result'
 import Running from './Running'
 
-// /runs/:runId — the live view while the run is queued or running, the result once it
-// has finished. A refresh continues the same run from its id.
+// /runs/:runId: the live page while the analysis runs, and for good when it failed or was
+// stopped; the result once it has finished. A refresh continues the same run from its id.
 
-const LIVE = ['queued', 'running']
+const LIVE = ['queued', 'running', 'failed', 'stopped']
 
 export default function Run({ runId }) {
   const { data: run, error, loading, reload } = useApi(`/api/runs/${encodeURIComponent(runId)}`)
+  const progress = useApi(`/api/runs/${encodeURIComponent(runId)}/progress`)
   const [wanted, setWanted] = useState(false) // the person asked for the result
   const opening = wanted && loading
   const showResult = wanted && !loading
@@ -30,10 +31,14 @@ export default function Run({ runId }) {
 
   if (error) return <PageFailure error={error} onRetry={reload} />
   if (!run) return <Loading process="open" />
-  if (LIVE.includes(run.status) && !showResult) return <Running runId={runId} run={run} onFinished={openResult} />
+  if (LIVE.includes(run.status) && !showResult) {
+    if (progress.error) return <PageFailure error={progress.error} onRetry={progress.reload} />
+    if (!progress.data) return <Loading process="open" />
+    return <Running runId={runId} run={run} first={progress.data} onFinished={openResult} />
+  }
   return (
     <div className={wanted ? 'page-in' : undefined}>
-      <Result run={run} />
+      <Result run={run} stages={progress.data?.stages} />
     </div>
   )
 }

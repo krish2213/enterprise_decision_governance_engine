@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from edge.activity import lines
 from edge.failures import FAIL_TEXT
 from edge.outcome import RUBRIC_VERSION
 from model_schemas import (
@@ -234,7 +235,7 @@ def test_failed_review_fails_the_run(pipeline, repo, monkeypatch):
     run_id = with_need(monkeypatch, repo)
     pipeline.fake_ask.error = RuntimeError("503 Service Unavailable")
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
-    assert out["status"] == "partial"
+    assert out["status"] == "failed"
     run = repo.get_run(run_id)
     assert run["status"] == "failed" and run["review_status"] == "failed"
     assert (run["fail_reason"], run["failed_agent"]) == ("review_failed", "advocate")
@@ -331,7 +332,7 @@ def test_budget_exhausted_stops_run_cleanly(pipeline, repo, monkeypatch):
         repo.record_usage(None, "gemini", "n", "llm", 1, cached=False)
     run_id = repo.create_run("Acme")
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
-    assert out["status"] == "partial"
+    assert out["status"] == "failed"
     run = repo.get_run(run_id)
     assert run["status"] == "failed" and run["fail_reason"] == "ai_daily_limit"
     assert run["available_at"]
@@ -882,6 +883,14 @@ def test_the_researcher_finds_a_signal_and_the_run_is_decided_again(
     assert repo.get_artifact(run_id, "report")["outcome"] == "Pursue"
     assert repo.get_run(run_id)["status"] == "awaiting_approval"
     assert not any("Monitor" in p for p in groq.prompts)  # still blind to the outcome
+    # The live activity: what each step saved, and Quality Assurance again after research.
+    said = [e["text"] for e in lines(repo.list_steps(run_id), "Acme", "P")]
+    i = said.index("Searched “Acme tender”: 1 result")
+    assert said[i + 1 : i + 3] == [
+        "Searched for evidence against it: 1 result",
+        "Found proof in “Acme tender”, news.example.com",
+    ]
+    assert sum(s.startswith("Quality Assurance confirmed") for s in said) == 2
 
 
 def test_a_failing_researcher_leaves_the_outcome_and_the_run_continues(
@@ -1123,7 +1132,7 @@ def test_an_unreadable_reply_fails_the_run_and_is_never_empty_data(
     FakeCrew.answers[model] = "Thought: I am done. Final Answer: see above"
     out = pipeline.main("Acme", "P", run_id=run_id, repo=repo)
     run = repo.get_run(run_id)
-    assert out["status"] == "partial" and run["status"] == "failed"
+    assert out["status"] == "failed" and run["status"] == "failed"
     assert run["fail_reason"] == "ai_unreadable" and run["failed_agent"]
     o = repo.get_artifact(run_id, "outcome")
     assert o is None or o["outcome"] != "Insufficient Evidence"

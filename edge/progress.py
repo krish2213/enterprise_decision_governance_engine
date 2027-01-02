@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
+from edge.activity import LINES_KEY, ending_line, lines
+
 # (key, label for the UI, the stage name main.py writes in the timeline), in run order.
 PROGRESS_STAGES: tuple[tuple[str, str, str], ...] = (
     ("company_context", "Company context", "Company Context Extraction"),
@@ -191,7 +193,9 @@ def research_step_fields(step: dict) -> dict:
     query or public URL, whether a rule refused it and the rule's reason, and the check's
     one-word answer. From 2027-01-01 also its number, the page's title and site, how many
     results a search gave, and its start and duration (null for older steps). Code-written
-    values only; never page text or the model's reason."""
+    values only; never page text or the model's reason. From 2027-01-02 also the kind of
+    item, whether a page that failed the company check names the company, and whether the
+    search or the page read failed."""
     rejected = step.get("rejected")
     return {
         "action": step.get("action"),
@@ -208,6 +212,9 @@ def research_step_fields(step: dict) -> dict:
         "result_count": step.get("result_count"),
         "started_at": step.get("started_at"),
         "duration_ms": step.get("duration_ms"),
+        "item_kind": step.get("item_kind"),
+        "names_company": step.get("names_company"),
+        "failed": step.get("status") == "error",
     }
 
 
@@ -307,31 +314,59 @@ def events(timeline: list[dict], steps: list[dict], research: dict | None) -> li
     return (timed + [e for e in out if not e["at"]])[-MAX_EVENTS:]
 
 
+def ended_at(run: dict, timeline: list[dict], audit: list[dict]) -> str | None:
+    """When an ended run really ended. A stop is in the audit log; a failed run changes no
+    more after it ends; a finished one wrote its last stage then (a decision comes later)."""
+    if run["status"] == "stopped":
+        return next((e["created_at"] for e in audit if e["event"] == "stopped"), None)
+    if run["status"] == "failed":
+        return run.get("updated_at")
+    return timeline[-1]["timestamp"] if timeline else None
+
+
 def progress(
-    run: dict, state: dict, steps: list[dict], artifacts: dict, active: bool, now: datetime
+    run: dict,
+    state: dict,
+    steps: list[dict],
+    artifacts: dict,
+    active: bool,
+    now: datetime,
+    audit: list[dict] = (),
+    tries: int | None = None,
+    owner: bool = False,
 ) -> dict:
+    """`tries` is how often the AI was asked before the run failed, when that was saved.
+    Only the owner sees who stopped a run."""
     timeline = state.get("timeline") or []
     stage_rows = stages(timeline, active, now, run["status"] == "stopped")
     first: dict[str, str] = {}
     for s in steps:
         first.setdefault(s["agent"], s["timestamp"])
     last = steps[-1] if steps else None
-    start = _when(timeline[0]["timestamp"]) if timeline else None
-    end = now if active else _when(timeline[-1]["timestamp"] if timeline else None)
+    ended = None if active else ended_at(run, timeline, audit)
+    stopped_by = (run.get("stopped_by") or None) if owner else None
+    research = artifacts.get("research")
+    if state.get(LINES_KEY):
+        shown = lines(steps, run["org_name"], run.get("principal_name") or "")
+    else:
+        shown = events(timeline, steps, research)
+    if last_line := None if active else ending_line(run, ended, tries, stopped_by):
+        shown = [*shown, last_line]
     return {
         "run_id": run["run_id"],
         "status": run["status"],
         "running": active,
         "stopping": active and bool(run.get("stop_requested_at")),
         "started_at": run["created_at"],
-        "elapsed_seconds": round((end - start).total_seconds(), 1) if start and end else None,
+        "elapsed_seconds": _seconds(run["created_at"], now if active else _when(ended)),
+        "stopped_by": stopped_by,
         "current_agent": state.get("current_agent"),
         "current_tool": {"agent": last["agent"], "tool": last["tool"]} if last else None,
         "stages": stage_rows,
         "stages_left": sum(s["status"] in ("pending", "running") for s in stage_rows),
         "agents": [{"agent": a, "started_at": t} for a, t in first.items()],
         "agent_times": agent_times(stage_rows, now),
-        "events": events(timeline, steps, artifacts.get("research")),
+        "events": shown[-MAX_EVENTS:],
         "findings": findings(
             artifacts.get("need_matrix"),
             artifacts.get("outcome"),

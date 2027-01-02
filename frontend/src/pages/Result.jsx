@@ -8,8 +8,7 @@ import Status from '../components/Status'
 import { AGENT_ICONS } from '../lib/agents'
 import { useSession } from '../lib/backend'
 import { OUTCOMES, countWord, plural, safeUrl, secondsBetween, sentence, shortDate, siteName } from '../lib/format'
-import { answerWords, conditionWords, holdWords, matchTitle, plainText, reasonWords, statusWord } from '../lib/plain'
-import { failureText } from '../lib/api'
+import { answerWords, capital, checkWords, conditionWords, holdWords, matchTitle, plainText, reasonWords, statusWord } from '../lib/plain'
 import { itemOf, sourceOf } from '../lib/sources'
 import { useApi } from '../lib/useApi'
 
@@ -92,7 +91,7 @@ export function Gauge({ strength, rejectedMatches, run }) {
       </svg>
       <p className="gauge-pc num">{p}%</p>
       <p className="gauge-note">
-        The second model confirmed {strength.confirmed} of {strength.total} claims.
+        {run?.checker ? 'The second model' : 'Quality Assurance'} confirmed {strength.confirmed} of {strength.total} claims.
         {rejectedMatches > 0 && ` It rejected ${countWord(rejectedMatches, false)} ${plural(rejectedMatches, 'match', 'matches')}.`} This measures proof, not the chance of winning {run?.org_name || 'the prospect'}.
       </p>
     </div>
@@ -186,7 +185,7 @@ export function claimRows(run) {
       title: holdWords(h, run),
       sub: h.deciding ? 'This holds the outcome back' : h.basis === 'cross_check' ? 'Not proven yet' : 'Still open',
       why: h.why ? plainText(h.why, run, { model: true }) : null,
-      whyBy: h.why && h.basis === 'cross_check' ? 'Finding of the second model' : '',
+      whyBy: h.why && h.basis === 'cross_check' ? 'Finding of Quality Assurance' : '',
     })
   }
   return rows
@@ -198,7 +197,7 @@ function Claims({ run }) {
     const r = run.reasons
     return (
       <p className="muted" style={{ marginTop: 20 }}>
-        {r?.reason || 'This run has no claims to show.'}
+        {checkWords(r?.reason) || 'This run has no claims to show.'}
       </p>
     )
   }
@@ -302,7 +301,7 @@ function ResearchPath({ run }) {
         <div className="pad">
           <h2 className="h-lg">{title}</h2>
           <p className="band-got" style={{ marginTop: 16 }}>
-            {(research.reason ? `${sentence(plainText(research.reason, run)).replace(/\.$/, '')}.` : 'No reason was recorded.') + tail}
+            {(research.reason ? `${capital(plainText(research.reason, run)).replace(/\.$/, '')}.` : 'No reason was recorded.') + tail}
           </p>
         </div>
       </section>
@@ -445,7 +444,6 @@ const PIECES = [
 const PIECE_NAMES = {
   advocate: 'Advocate and Skeptic',
   auditor: 'Auditor and Reporter',
-  cross_check: 'Second model',
   outreach_strategist: 'Outreach Strategist',
 }
 
@@ -459,7 +457,7 @@ function piecesOf(run, stages) {
   for (const ids of PIECES) {
     const id = ids[0]
     if (id === 'cross_check') {
-      if (cc?.duration_seconds > 0) out.push({ key: id, name: 'Second model', secs: cc.duration_seconds, what: 'Judged the claims', icon: CheckCheck })
+      if (cc?.duration_seconds > 0) out.push({ key: id, name: 'Quality Assurance', secs: cc.duration_seconds, what: 'Judged the claims', icon: CheckCheck })
       continue
     }
     const a = by[id]
@@ -693,8 +691,8 @@ function CheckNotice({ cc }) {
   if (status === 'Cross-checked') return null
   const text =
     status === 'Partly cross-checked'
-      ? 'Partly cross-checked: the second model did not judge every claim. Claims it did not judge are not counted as confirmed.'
-      : 'Not cross-checked: the second model did not judge the claims, so this run cannot reach Pursue.'
+      ? 'Partly checked: Quality Assurance did not judge every claim. Claims it did not judge are not counted as confirmed.'
+      : 'Not checked: Quality Assurance did not judge the claims, so this run cannot reach Pursue.'
   return (
     <p className="notice" role="note">
       {text}
@@ -702,17 +700,14 @@ function CheckNotice({ cc }) {
   )
 }
 
-export default function Result({ run }) {
+export default function Result({ run, stages }) {
   const runId = run.run_id
   const outreach = useApi(`/api/runs/${encodeURIComponent(runId)}/outreach`, { skip: !run.outcome })
-  const progress = useApi(`/api/runs/${encodeURIComponent(runId)}/progress`)
   const [errorsOpen, setErrorsOpen] = useState(false)
   const closeErrors = useCallback(() => setErrorsOpen(false), [])
 
   const outcome = run.outcome
   const head = headline(outcome, run.org_name, run.principal_name)
-  const failed = run.status === 'failed'
-  const stopped = run.status === 'stopped'
   const rejectedMatches = (run.reasons?.hold_back || []).filter((h) => h.kind === 'match' && h.basis === 'cross_check').length
   const hasErrors = (run.errors || []).length > 0 || (run.recovered_errors || []).length > 0
   const v1 = !outcome && run.scoring
@@ -720,14 +715,10 @@ export default function Result({ run }) {
   let title = head?.[0]
   let sub = head?.[1]
   if (!head) {
-    title = stopped ? 'Stopped' : failed ? 'The analysis stopped' : v1 ? 'Scored with rubric v1' : 'No outcome was recorded'
-    sub = stopped
-      ? 'This analysis was stopped before it finished, so it has no outcome.'
-      : failed
-      ? failureText(run.failure) || run.error_message || 'A step failed. What was found before it is shown below.'
-      : v1
-        ? `This run was made before outcomes replaced scores.${run.scoring.score != null ? ` Its weighted score was ${run.scoring.score}.` : ' Its weighted score was not recorded.'}`
-        : 'This run has no stored outcome.'
+    title = v1 ? 'Scored with rubric v1' : 'No outcome was recorded'
+    sub = v1
+      ? `This run was made before outcomes replaced scores.${run.scoring.score != null ? ` Its weighted score was ${run.scoring.score}.` : ' Its weighted score was not recorded.'}`
+      : 'This run has no stored outcome.'
   }
 
   return (
@@ -782,7 +773,7 @@ export default function Result({ run }) {
       )}
 
       <Questions run={run} outreach={outreach.data} />
-      <AgentTime run={run} stages={progress.data?.stages} />
+      <AgentTime run={run} stages={stages} />
       <Sources evidence={run.evidence} />
       {!run.evidence && <div style={{ height: 96 }} />}
 

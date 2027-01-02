@@ -13,7 +13,7 @@ import { api, personName } from '../lib/api'
 import { useSession } from '../lib/backend'
 import { friendlyMessage } from '../lib/errorWords'
 import { OUTCOMES, sentence } from '../lib/format'
-import { holdWords, matchTitle, plainText } from '../lib/plain'
+import { checkWords, holdWords, matchTitle, plainText } from '../lib/plain'
 import { useApi } from '../lib/useApi'
 
 // Decide, Send to Zoho and Finished (design: Decision.dc.html, DecisionZoho, DecisionDone)
@@ -116,7 +116,7 @@ function Reasons({ run }) {
             })}
           </ul>
         ) : (
-          <p className="rs-d">{r?.reason || 'No claim was confirmed by the second model.'}</p>
+          <p className="rs-d">{checkWords(r?.reason) || 'No claim was confirmed by Quality Assurance.'}</p>
         )}
       </div>
       <div className="sr">
@@ -561,24 +561,7 @@ export default function Decision({ runId }) {
 
   if (error) return <PageFailure error={error} onRetry={reload} />
   if (!run || loading) return <Loading process={crmResult ? 'back' : 'open'} run={run} />
-  if (['queued', 'running'].includes(run.status)) return <Navigate to={`/runs/${encodeURIComponent(runId)}`} replace />
-
-  if (run.status === 'failed' || run.status === 'stopped') {
-    return (
-      <div className="pad page">
-        <StateBlock
-          mark={run.status === 'stopped' ? 'skipped' : 'failed'}
-          title={run.status === 'stopped' ? 'Stopped' : 'This run stopped before an outcome'}
-          text="There is nothing to decide. Start a new analysis to try again."
-          action={
-            <Link to={`/runs/${encodeURIComponent(runId)}`} className="btn btn-sm">
-              See what was found
-            </Link>
-          }
-        />
-      </div>
-    )
-  }
+  if (['queued', 'running', 'failed', 'stopped'].includes(run.status)) return <Navigate to={`/runs/${encodeURIComponent(runId)}`} replace />
 
   const readOnlyNote = !signedIn && (
     <div className="pad">

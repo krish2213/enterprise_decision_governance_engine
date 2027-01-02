@@ -23,6 +23,7 @@
   --body: #3d394d;
   --quote: #ffee9e;
   --fail: #a3243a;
+  --alert: #d11f2f; /* the live page: the agent that couldn't finish, and refused lines */
   --font: 'Schibsted Grotesk', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
   --serif: Newsreader, Georgia, 'Times New Roman', serif;
   color-scheme: light;
@@ -1893,7 +1894,7 @@ svg {
   min-height: 52px;
 }
 
-/* ── run in progress ── */
+/* ── an analysis, live and ended (design: 04, 04b, 04c, 04d, 04f) ── */
 .band {
   position: relative;
   overflow: hidden;
@@ -1905,7 +1906,7 @@ svg {
   justify-content: space-between;
   align-items: center;
   gap: 56px;
-  min-height: 440px;
+  min-height: 380px;
 }
 .bl {
   flex: 1;
@@ -1920,49 +1921,116 @@ svg {
 }
 .now {
   margin: 14px 0 0;
-  min-height: 1.96em;
-  font-size: 72px;
-  line-height: 0.98;
-  letter-spacing: -0.045em;
+  min-height: 1.1em;
+  font-size: 40px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
   font-weight: 600;
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
-.band-row {
+.band-sub {
+  margin: 12px 0 0;
+  font-size: 18px;
+  line-height: 1.45;
+  color: #d6d3e2;
+}
+.band-sub svg {
+  margin-right: 10px;
+  vertical-align: -4px;
+}
+.band-act {
+  min-height: 46px;
+  margin-top: 24px;
+}
+.band-btns {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 16px 28px;
-  margin-top: 30px;
+  gap: 10px;
 }
-.band-clock {
-  margin: 0;
-  font-size: 34px;
-  line-height: 1;
-  letter-spacing: -0.03em;
-  font-weight: 600;
+.band-act .btn,
+.stop-dlg .btn {
+  min-height: 46px;
+  padding: 0 18px;
+  font-size: 16px;
 }
-.band-sub {
+.band-act .btn-light {
+  min-height: 48px;
+  padding: 0 20px;
+}
+.btn-band {
+  background: transparent;
+  color: #fff;
+  border-color: #77738a;
+}
+.btn-band:hover {
+  background: #fff;
+  color: var(--ink);
+}
+.band-stopping {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
   margin: 0;
-  font-size: 18px;
   color: #d6d3e2;
+}
+.band-refusal {
+  margin: 14px 0 0;
+  max-width: 40em;
+}
+.band-refusal a {
+  color: #fff;
+  font-weight: 600;
 }
 .hm {
   flex: none;
-  width: 400px;
-  height: 400px;
+  width: 340px;
+  height: 340px;
   overflow: visible;
 }
 .hm-half {
   transition: transform 1.1s cubic-bezier(0.5, 0, 0.1, 1);
 }
-.hum {
-  animation: hum 1.6s ease-in-out infinite alternate;
+.hum-a {
+  animation: hum 1.8s ease-in-out infinite alternate;
+}
+.hum-b {
+  animation: hum 1.8s ease-in-out infinite alternate-reverse;
 }
 @keyframes hum {
-  to {
-    transform: translate(-9px, 19px);
+  from {
+    transform: translate(-5px, 11px);
   }
+  to {
+    transform: translate(5px, -11px);
+  }
+}
+.dlg.stop-dlg {
+  max-width: min(460px, calc(100vw - 48px));
+  padding: 26px 28px 28px;
+  border-radius: 6px;
+}
+.stop-dlg::backdrop {
+  background: rgba(20, 18, 31, 0.6);
+}
+.stop-dlg h2 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-weight: 600;
+}
+.stop-dlg p {
+  margin: 8px 0 22px;
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+.stop-dlg .error-text {
+  color: var(--fail);
+}
+.stop-dlg .btn {
+  padding: 0 20px;
 }
 .run-body {
   padding-block: 56px 64px;
@@ -1973,13 +2041,13 @@ svg {
 .graph {
   position: relative;
   width: 1232px;
-  height: 300px;
+  height: 316px;
 }
 .graph-lines {
   position: absolute;
   inset: 0;
   width: 1232px;
-  height: 300px;
+  height: 316px;
   overflow: visible;
 }
 .pk {
@@ -2017,7 +2085,8 @@ svg {
   box-shadow: inset 0 0 0 2px #c9cdda;
   transition: background-color 0.4s, color 0.4s;
 }
-.node.fin .node-c {
+.node.fin .node-c,
+.node.cut .node-c {
   color: var(--ink);
   box-shadow: inset 0 0 0 2px var(--ink);
 }
@@ -2026,25 +2095,27 @@ svg {
   color: #fff;
   box-shadow: inset 0 0 0 2px var(--ink);
 }
-.node.failed .node-c {
-  color: var(--fail);
-  box-shadow: inset 0 0 0 2px var(--fail);
+.node.bad .node-c {
+  color: var(--alert);
+  box-shadow: inset 0 0 0 2px var(--alert);
 }
-.orb {
+.node.bad .mk {
+  color: var(--alert);
+}
+.ring {
   position: absolute;
   inset: -13px;
-  border: 6px solid transparent;
-  border-top-color: var(--orange);
-  border-bottom-color: var(--ink);
-  border-radius: 50%;
-  animation: orb 1.6s linear infinite;
+  width: 94px;
+  max-width: none;
+  height: 94px;
+  animation: ring 1.6s linear infinite;
 }
-.orb-s {
+.ring-s {
   inset: -5px;
-  border-width: 4px;
-  border-bottom-color: transparent;
+  width: 44px;
+  height: 44px;
 }
-@keyframes orb {
+@keyframes ring {
   to {
     transform: rotate(360deg);
   }
@@ -2080,18 +2151,45 @@ svg {
   background: #fff;
   padding: 0 4px;
 }
-.node-l.fin {
+.node-l.fin,
+.node-l.run,
+.node-l.bad,
+.node-l.cut {
   color: var(--ink);
 }
-.node-l.run {
-  color: var(--ink);
+.node-l.run,
+.node-l.bad,
+.node-l.held {
   font-weight: 700;
 }
 .bot {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 340px;
   gap: 56px;
+  align-items: start;
   margin-top: 40px;
+}
+.feed-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 20px;
+  margin-bottom: 14px;
+}
+.feed-h h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.015em;
+  font-weight: 600;
+}
+.feed-h p {
+  margin: 0;
+  font-size: 15px;
+  color: var(--muted);
+}
+.feed-h a {
+  font-weight: 600;
 }
 .enter {
   animation: enter 0.45s ease-out;
@@ -2123,6 +2221,7 @@ svg {
   color: var(--ink);
 }
 .feed-i {
+  position: relative;
   width: 38px;
   height: 38px;
   border-radius: 50%;
@@ -2132,28 +2231,58 @@ svg {
   background: var(--panel);
   color: var(--ink);
 }
-.feed li.first .feed-i {
-  background: var(--orange);
-}
-.feed li.refused .feed-i,
-.feed li.fail .feed-i {
-  background: #fbe3e7;
-  color: var(--fail);
-}
-.feed li.fail {
-  color: var(--fail);
+.feed-x {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .feed-t {
   font-size: 15px;
   font-weight: 400;
   color: var(--muted);
 }
+.feed li.alert .feed-i {
+  color: var(--alert);
+}
+.feed li.live,
+.feed li.live .feed-t {
+  color: #d13a14;
+  font-weight: 600;
+}
+.feed li.live .feed-i {
+  background: #fff;
+  color: var(--orange);
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+.feed li.live .feed-i::before,
+.feed li.live .feed-i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  opacity: 0;
+  animation: sig 2.2s cubic-bezier(0.2, 0.5, 0.4, 1) infinite;
+}
+.feed li.live .feed-i::after {
+  animation-delay: 1.1s;
+}
+@keyframes sig {
+  from {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  to {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
 .started-box {
   background: var(--panel);
-  padding: 22px 24px;
+  padding: 12px 20px;
 }
 .started {
-  position: relative;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -2165,14 +2294,21 @@ svg {
   gap: 0 14px;
   align-items: center;
   min-height: 46px;
-  font-size: 16px;
+  font-weight: 500;
 }
-.started-line {
+.started li.run {
+  font-weight: 700;
+}
+.started li:not(:last-child)::before {
+  content: '';
   position: absolute;
   left: 16px;
   top: 50%;
   width: 2px;
-  height: 46px;
+  height: 100%;
+  background: var(--ink);
+}
+.started.live li::before {
   background: var(--orange);
 }
 .started-i {
@@ -2186,12 +2322,18 @@ svg {
   background: var(--ink);
   color: #fff;
 }
-.started-i.run {
+.started li.run .started-i {
   background: #fff;
   color: var(--ink);
 }
+.started li.bad .started-i {
+  background: #fff;
+  color: var(--alert);
+  box-shadow: inset 0 0 0 2px var(--alert);
+}
 .started-t {
   font-size: 15px;
+  font-weight: 400;
   color: var(--body);
 }
 @media (max-width: 1290px) {
@@ -2215,12 +2357,23 @@ svg {
     height: 190px;
   }
   .now {
-    font-size: 42px;
+    font-size: 32px;
   }
   .bot {
     grid-template-columns: minmax(0, 1fr);
     gap: 40px;
     margin-top: 0;
+  }
+}
+/* the rings of the newest line stand still */
+@media (prefers-reduced-motion: reduce) {
+  .feed li.live .feed-i::before {
+    transform: scale(1.2);
+    opacity: 0.45;
+  }
+  .feed li.live .feed-i::after {
+    transform: scale(1.42);
+    opacity: 0.2;
   }
 }
 
@@ -3733,9 +3886,6 @@ svg {
   }
   .dm2 strong {
     font-size: 24px;
-  }
-  .band-clock {
-    font-size: 28px;
   }
   .opt-t {
     font-size: 22px;

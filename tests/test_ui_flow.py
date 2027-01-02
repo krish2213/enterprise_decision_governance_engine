@@ -644,7 +644,8 @@ def test_researcher_events_carry_structured_fields_and_keep_their_text():
         "at": None, "agent": "researcher", "kind": "step", "text": None, "action": "search",
         "item": "N1", "direction": None, "query": "q", "url": None, "refused": False, "reason": None,
         "answer": "confirmed", "n": 1, "title": None, "site": None, "result_count": None,
-        "started_at": at(60), "duration_ms": None,
+        "started_at": at(60), "duration_ms": None, "item_kind": None, "names_company": None,
+        "failed": False,
     }  # fmt: skip
     assert (out[1]["url"], out[1]["refused"], out[1]["reason"]) == (
         "https://a.example/p", True, "read a search result first",

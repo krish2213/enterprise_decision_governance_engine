@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tests.fakes import set_created
 from tests.pdf_fixture import make_pdf
 from tests.test_api_public import H, _finished_run, client  # noqa: F401
 
@@ -28,6 +29,7 @@ def clock(monkeypatch):
 def _running(repo, timeline, agent="client_synthesizer", status="running"):
     run_id = repo.create_run("Acme", "P")
     repo.update_run(run_id, status=status)
+    set_created(repo, run_id, T0)
     repo.set_state(run_id, {"current_agent": agent, "timeline": timeline})
     return run_id
 
@@ -62,7 +64,7 @@ def test_progress_lists_the_fixed_stages_with_status_and_times(client, repo, clo
     assert by["review"]["status"] == "pending" and by["review"]["started_at"] is None
     assert p["stages_left"] == len(PROGRESS_STAGES) - 2
     assert p["current_agent"] == "client_synthesizer" and p["running"] is True
-    assert p["elapsed_seconds"] == 100.0  # from the first timeline entry to now
+    assert p["elapsed_seconds"] == 100.0  # from when the analysis was created to now
 
 
 def test_progress_after_a_failure_shows_the_failed_stage_and_what_never_ran(client, repo, clock):  # noqa: F811
@@ -89,7 +91,7 @@ def test_progress_marks_skipped_and_explicit_ends(client, repo, clock):  # noqa:
     by = {s["key"]: s for s in p["stages"]}
     assert by["research"]["status"] == "skipped" and by["research"]["duration_seconds"] == 1.0
     assert by["outreach"]["status"] == "skipped" and by["outreach"]["duration_seconds"] is None
-    assert p["running"] is False and p["elapsed_seconds"] == 20.0  # first to last entry
+    assert p["running"] is False and p["elapsed_seconds"] == 30.0  # created to the last entry
 
 
 def test_progress_gives_each_agents_first_start_and_the_current_tool(client, repo, clock):  # noqa: F811

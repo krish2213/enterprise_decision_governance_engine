@@ -7,7 +7,7 @@ import PageFailure from '../components/PageFailure'
 import SidePanel from '../components/SidePanel'
 import { ErrorState, StateBlock } from '../components/States'
 import { clock, plural, sentence, shortDate } from '../lib/format'
-import { plainText } from '../lib/plain'
+import { capital, checkWords, plainText } from '../lib/plain'
 import { useApi } from '../lib/useApi'
 import { useMedia } from '../lib/useMedia'
 import { usePaged } from '../lib/usePaged'
@@ -49,14 +49,14 @@ export function describe(e, run) {
       return [Play, 'Run started', docs, who || 'Not recorded', 'person']
     }
     case 'first_outcome':
-      return [Flag, `First outcome: ${sentence(d.outcome)}`, `Rule ${d.rule} applied.${d.check_status ? ` ${d.check_status}.` : ''}`, <Edge />, '']
+      return [Flag, `First outcome: ${sentence(d.outcome)}`, `Rule ${d.rule} applied.${d.check_status ? ` ${checkWords(d.check_status)}.` : ''}`, <Edge />, '']
     case 'final_outcome':
       return [Flag, `Final outcome: ${sentence(d.outcome)}`, `Rule ${d.rule} applied.`, <Edge />, '']
     case 'research_summary': {
       const before = d.outcome_before?.outcome
       const after = d.outcome_after?.outcome
       if (d.status !== 'completed') {
-        return [Search, `Research ${d.status || 'not recorded'}`, d.reason ? `${sentence(plainText(d.reason, run)).replace(/\.$/, '')}.` : 'No reason was recorded.', 'Researcher', '']
+        return [Search, `Research ${d.status || 'not recorded'}`, d.reason ? `${capital(plainText(d.reason, run)).replace(/\.$/, '')}.` : 'No reason was recorded.', 'Researcher', '']
       }
       const change = before && after && before !== after ? ` ${sentence(before)} became ${after.toLowerCase()}.` : ''
       return [Search, 'Researched the gap', `${n(d.searches, 'search', 'searches')} and ${n(d.page_reads, 'page')} read, ${n(d.findings_added, 'finding')} added.${change}`, 'Researcher', '']
@@ -64,7 +64,7 @@ export function describe(e, run) {
     case 'cross_check_summary': {
       const total = (d.confirmed ?? 0) + (d.rejected ?? 0) + (d.unchecked ?? 0)
       const counts = total ? `${d.confirmed} of ${total} confirmed, ${d.rejected} rejected${d.unchecked ? `, ${d.unchecked} not checked` : ''}.` : 'No claims were sent.'
-      return [CheckCheck, d.check_status === 'Not cross-checked' ? 'Not cross-checked' : 'Claims cross-checked', counts, 'Second model', '']
+      return [CheckCheck, d.check_status === 'Not cross-checked' ? 'Claims not checked' : 'Claims checked', counts, 'Quality Assurance', '']
     }
     case 'stopped':
       return [CircleStop, 'Stopped', 'The analysis was stopped before it finished.', who || 'Not recorded', 'person']

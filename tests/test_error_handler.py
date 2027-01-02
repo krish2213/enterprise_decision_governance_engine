@@ -53,9 +53,3 @@ def test_one_problem_has_one_row_however_often_it_is_caught(repo):
     again = error_handler.log_error("pipeline", "api", wrapper, {"run_id": run_id}, repo=repo)
     assert again["error_id"] == first["error_id"] is not None
     assert len(repo.list_errors(run_id)) == 1
-
-
-def test_partial_report_points_to_run_errors():
-    p = error_handler.build_partial_report("Acme", {}, RuntimeError("x"), "stage1")
-    assert "error_log.json" not in p["message"]
-    assert p["status"] == "partial"

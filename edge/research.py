@@ -1090,6 +1090,9 @@ class Researcher:
         steps = [dict(st) for st in s["steps"]]
         last = steps[-1]
         last["check"] = {k: finding.get(k) for k in ("answer", "reason", "value", "quote")}
+        last["item_kind"] = item["kind"]
+        if "names_company" in finding:
+            last["names_company"] = finding["names_company"]
         last["summary"] = f"checked: {finding['answer']}" + (
             f" ({finding['reason']})" if finding.get("reason") else ""
         )
@@ -1154,9 +1157,17 @@ class Researcher:
                 page_text=text,
             )
             if not ok:
-                return {"answer": NOT_FOUND, "reason": f"company check failed: {how}"}
+                return self._other_company(pending, text, how)
             base["company_check"] = how
         return getattr(self, f"_verify_{item['kind']}")(item, reply, base, pending)
+
+    def _other_company(self, pending: dict, text: str, how: str) -> dict:
+        """A page that failed the company check, and whether it names the company at all."""
+        return {
+            "answer": NOT_FOUND,
+            "reason": f"company check failed: {how}",
+            "names_company": _has_words(f"{pending.get('title') or ''}\n{text}", self.org),
+        }
 
     def _verify_priorities(self, item, reply, pending, sid: str, text: str) -> dict:
         """Up to MAX_NEW_NEEDS needs, each with an exact quote from the fetched page that
@@ -1204,7 +1215,7 @@ class Researcher:
             page_text=text,
         )
         if not ok:
-            return {"answer": NOT_FOUND, "reason": f"company check failed: {how}"}
+            return self._other_company(pending, text, how)
         return {
             "answer": CONFIRMED,
             "item": item["id"],

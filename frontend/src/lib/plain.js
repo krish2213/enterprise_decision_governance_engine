@@ -6,9 +6,21 @@
 
 import { plural, sentence } from './format'
 
+// `checker` names the cross-check in sentences: Quality Assurance on every page; the printed
+// report sets its own word on the run it passes.
 export function namesOf(run) {
-  return { org: run?.org_name || 'the prospect', principal: run?.principal_name || 'your company' }
+  return { org: run?.org_name || 'the prospect', principal: run?.principal_name || 'your company', checker: run?.checker || QA }
 }
+
+const QA = 'Quality Assurance'
+
+// The cross-check's stored status and sentences about it, in the word people read.
+export const checkWords = (text) =>
+  String(text || '')
+    .replace(/\bnot cross-checked\b/gi, (m) => cased(m, `not checked by ${QA}`))
+    .replace(/\bpartly cross-checked\b/gi, (m) => cased(m, `partly checked by ${QA}`))
+    .replace(/\bcross-checked\b/gi, (m) => cased(m, `checked by ${QA}`))
+    .replace(/\b(?:the )?(?:cross-check|second model)\b/gi, QA)
 
 const CHECKS = { size: 'company size', regulation: 'regulations', distress: 'financial distress' }
 const GENERIC = { N: 'a need', R: 'a supplier requirement', S: 'a service' }
@@ -56,13 +68,14 @@ export function itemWords(run, id) {
 }
 
 // Keeps a capital where the replaced words started a sentence.
-const cased = (match, words) => (/^[A-Z]/.test(match) ? words.charAt(0).toUpperCase() + words.slice(1) : words)
+export const capital = (words) => words.charAt(0).toUpperCase() + words.slice(1)
+const cased = (match, words) => (/^[A-Z]/.test(match) ? capital(words) : words)
 
 // Any stored text in plain words. `model` marks text a model wrote: there only ids the run
 // knows are swapped, so a product name such as "S3" is left alone.
 export function plainText(text, run, { model = false } = {}) {
   if (text == null) return ''
-  const { org, principal } = namesOf(run)
+  const { org, principal, checker } = namesOf(run)
   // Inserted statements and names are parked, so later swaps never rewrite them.
   const kept = []
   const keep = (w) => {
@@ -93,13 +106,13 @@ export function plainText(text, run, { model = false } = {}) {
   t = t.replace(/\bthe principal\b/gi, (m) => keep(cased(m, principal)))
   t = t.replace(/\bthe seller\b/gi, (m) => keep(cased(m, principal)))
   t = t.replace(/\bthe client\b/gi, (m) => keep(cased(m, org)))
-  t = t.replace(/\bthe cross-check\b/gi, (m) => cased(m, 'the second model'))
+  t = checker === QA ? checkWords(t) : t.replace(/\bthe cross-check\b/gi, (m) => cased(m, checker))
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[Number(i)])
 }
 
 // The fired rule's stored reason (edge/outcome.py _decide) in plain words.
 export function reasonWords(reason, run) {
-  const { org, principal } = namesOf(run)
+  const { org, principal, checker } = namesOf(run)
   const r = String(reason || '')
   let m
   if ((m = /^Proven: (.*)$/.exec(r))) {
@@ -132,8 +145,8 @@ export function reasonWords(reason, run) {
       : `${n === 1 ? 'A supplier requirement is' : `${n} supplier requirements are`} not settled yet.`
   }
   if (r === 'No stated priority has a Direct match.') return `No stated priority of ${org} has a Direct match with ${principal}.`
-  if (r === 'No Direct stated-priority match is confirmed by the cross-check.') return `The second model has not confirmed a Direct match on a stated priority of ${org}.`
-  if (r === 'No timing signal in the window is confirmed by the cross-check.') return `The second model has not confirmed a current sign that ${org} is buying.`
+  if (r === 'No Direct stated-priority match is confirmed by the cross-check.') return `${capital(checker)} has not confirmed a Direct match on a stated priority of ${org}.`
+  if (r === 'No timing signal in the window is confirmed by the cross-check.') return `${capital(checker)} has not confirmed a current sign that ${org} is buying.`
   if ((m = /^No dated timing signal in the last (\S+) months\.$/.exec(r))) {
     return m[1] === 'None' ? `No dated sign that ${org} is buying now.` : `No dated sign in the last ${m[1]} months that ${org} is buying.`
   }
@@ -142,7 +155,7 @@ export function reasonWords(reason, run) {
 
 // A could_change condition (edge/outcome.py could_change), read after "If ".
 export function conditionWords(cond, run) {
-  const { org, principal } = namesOf(run)
+  const { org, principal, checker } = namesOf(run)
   const c = String(cond || '')
   let m
   if ((m = /^(\S+) is cleared of its dispute$/.exec(c))) return `the dispute about ${itemWords(run, m[1])} is settled`
@@ -156,7 +169,7 @@ export function conditionWords(cond, run) {
   if ((m = /^a quoted headcount is below the minimum of (.+)$/.exec(c))) return `a quoted headcount for ${org} is below the minimum of ${m[1]}`
   if ((m = /^the seller is found to meet (\S+)$/.exec(c))) return `${principal} is found to meet the supplier requirement ${itemWords(run, m[1])}`
   if ((m = /^the seller is found not to meet (\S+), with no plan$/.exec(c))) return `${principal} is found not to meet the supplier requirement ${itemWords(run, m[1])}, with no plan`
-  if ((m = /^the cross-check confirms (\S+)$/.exec(c))) return `the second model confirms ${itemWords(run, m[1])}`
+  if ((m = /^the cross-check confirms (\S+)$/.exec(c))) return `${checker} confirms ${itemWords(run, m[1])}`
   if ((m = /^(timing:\d+) is dated inside the timing window$/.exec(c))) return `${itemWords(run, m[1])} is dated inside the timing window`
   if (c === 'a dated timing signal inside the window is found') return `a dated sign that ${org} is buying now is found`
   return plainText(c, run)
@@ -173,7 +186,7 @@ const stripLead = (t) => String(t || '').replace(/^(Confirmed|Not supported):\s*
 // One reasons.hold_back entry (edge/run_view.py) as a short title, built from its
 // structured fields; its stored text only when the shape is not known.
 export function holdWords(h, run) {
-  const { org, principal } = namesOf(run)
+  const { org, principal, checker } = namesOf(run)
   const text = String(h?.text || '')
   const item = h?.item
   const st = lookup(run, item)
@@ -193,7 +206,7 @@ export function holdWords(h, run) {
     if (h.kind === 'need_match') return `No stated priority of ${org} has a Direct match with ${principal}`
     if (h.kind === 'unconfirmed') {
       const what = st || 'not recorded'
-      return /timing signal/.test(text) ? `Timing signal not confirmed by the second model: ${what}` : `Direct match not confirmed by the second model: ${what}`
+      return /timing signal/.test(text) ? `Timing signal not confirmed by ${checker}: ${what}` : `Direct match not confirmed by ${checker}: ${what}`
     }
     if (h.kind === 'rule') return reasonWords(text, run)
   }
@@ -210,6 +223,3 @@ export function holdWords(h, run) {
 
 // A Researcher check's one-word answer.
 export const answerWords = (a) => sentence(statusWord(a))
-
-// A Researcher refusal or skip reason.
-export const researchReason = (reason, run) => plainText(reason, run)
