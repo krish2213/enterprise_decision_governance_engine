@@ -1,6 +1,6 @@
 # Full pinned environment (all packages, direct and transitive), generated with
 # 'pip freeze' from a fresh venv installed only from requirements-dev.txt.
-# Regenerated 2026-12-21 (Phase B: PyTorch stack removed; psycopg and waitress added); 2026-12-22 (Phase C: langgraph and its checkpointers added); 2026-12-23 (CrewAI 1.15.54, mcp 1.30.0); 2026-12-24 (crewai-tools removed, mcpadapt direct) on Windows 11, Python 3.13.0 (64-bit).
+# Regenerated 2026-12-21 (Phase B: PyTorch stack removed; psycopg and waitress added); 2026-12-22 (Phase C: langgraph and its checkpointers added); 2026-12-23 (CrewAI 1.15.54, mcp 1.30.0); 2026-12-24 (crewai-tools removed, mcpadapt direct); 2027-01-02 (reportlab and pillow added) on Windows 11, Python 3.13.0 (64-bit).
 # Use: pip install -r requirements-dev.txt -c constraints.txt
 # pywin32 is Windows-only; pip ignores constraints for packages nothing requires.
 aiofiles==24.1.0
@@ -99,6 +99,7 @@ opentelemetry-semantic-conventions==0.67b2
 ormsgpack==1.13.1
 packaging==26.4
 pendulum==3.3.0
+pillow==13.1.0
 platformdirs==4.16.0
 pluggy==1.7.0
 portalocker==2.7.0
@@ -125,6 +126,7 @@ pywin32==312
 PyYAML==6.0.5
 qdrant-client==1.14.3
 referencing==0.37.0
+reportlab==5.2.0
 requests==2.34.2
 requests-toolbelt==1.0.0
 rich==15.0.0

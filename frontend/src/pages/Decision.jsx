@@ -423,7 +423,44 @@ export function Send({ run, crmResult, onDone }) {
 }
 
 // ── Finished ──
+const PDF_MS = 60_000
+
+// The final report, straight to a file. A failure changes nothing else on the page.
+function DownloadReport({ id }) {
+  const [state, setState] = useState('ready') // 'ready' | 'busy' | 'failed'
+  const download = async () => {
+    setState('busy')
+    try {
+      const { blob, name } = await api(`/api/runs/${id}/report.pdf`, { pdf: true, timeout: PDF_MS })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), PDF_MS)
+      setState('ready')
+    } catch {
+      setState('failed')
+    }
+  }
+  if (state === 'failed') {
+    return (
+      <div role="alert">
+        <p className="rep-bad">The report couldn&rsquo;t be prepared. The result and your decision are saved.</p>
+        <TryAgain onClick={download} />
+      </div>
+    )
+  }
+  return (
+    <button type="button" className="btn btn-orange btn-lg" onClick={download} disabled={state === 'busy'} aria-live="polite">
+      <Download size={20} />
+      {state === 'busy' ? 'Preparing' : 'Download PDF'}
+    </button>
+  )
+}
+
 export function Finished({ run }) {
+  const { signedIn } = useSession()
   const f = run.final
   const { decision, zoho } = f.words
   const lead = f.crm?.lead || {}
@@ -482,11 +519,14 @@ export function Finished({ run }) {
           <h2 className="h-lg" style={{ fontSize: 28 }}>
             Final report
           </h2>
-          <p>The outcome, every quote, your decision and the Zoho result.</p>
-          <Link to={`/runs/${id}/report`} className="btn btn-orange btn-lg">
-            <Download size={20} />
-            Download PDF
-          </Link>
+          <p>The outcome, the evidence, your decision and the Zoho result.</p>
+          {signedIn ? (
+            <DownloadReport id={id} />
+          ) : (
+            <p>
+              <Link to="/signin">Sign in</Link> to download it.
+            </p>
+          )}
         </div>
       </section>
     </div>

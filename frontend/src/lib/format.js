@@ -9,14 +9,6 @@ export function sentence(text) {
   return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : ''
 }
 
-const WORDS = ['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten']
-
-// 4 -> "Four" at the start of a sentence, numerals above ten.
-export function countWord(n, capital = true) {
-  const w = n >= 0 && n <= 10 ? WORDS[n] : String(n)
-  return capital ? w : w.toLowerCase()
-}
-
 export function plural(n, one, many = `${one}s`) {
   return n === 1 ? one : many
 }

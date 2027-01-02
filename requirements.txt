@@ -26,6 +26,10 @@ langchain-community==0.4.1
 langchain-text-splitters==1.1.2
 pypdf==7.4.2  # BSD-3-Clause; PDF parsing for uploads and PyPDFLoader
 
+# Final report PDF (edge/report_pdf.py; owner-approved 2027-01-02)
+reportlab==5.2.0  # BSD-3-Clause
+pillow==13.1.0  # MIT-CMU; reportlab brings it
+
 # Storage (pre-approved; MIT; recorded 2026-12-10)
 SQLAlchemy==2.0.48
 alembic==1.20.1

@@ -7,7 +7,8 @@ The design approved on 1 January 2027 (`edge-design/`, not in git) replaces the 
 ## Choice
 - **Icons** come from `lucide-react` 1.98.0 (ISC), by name, 16 px or larger, stroke 2. One
   component draws every status mark and one draws the edge mark. The only other drawn
-  graphics are the evidence gauge, the agent map's lines and the charts on the result page;
+  graphics are the agent map's lines and the agent chart on the result page (the evidence
+  gauge went with the print report, decision 0022);
   `tests/test_css_names.py` fails if another file draws its own.
 - **The name edge** in text is set in Outfit 700 (`@fontsource/outfit` 6.0.1, OFL).
 - **Waiting.** A sleeping server keeps its own screen. Every other wait uses one screen,

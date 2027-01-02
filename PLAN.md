@@ -39,7 +39,7 @@ Read `CLAUDE.md` first. Hosting: `DEPLOYMENT.md`. Why things are as they are: `d
 Built on branch `new-ui` (2026-12-27) from the approved design. Still to do:
 - [ ] Compare every screen with the design pictures in a browser at 1440, 768 and 390 px (no browser was available while building).
 - [ ] A keyboard-only run-through and a screen-reader pass on a real browser.
-- [ ] Print the final report, audit log and error log from Chrome and check the A4 pages (no cut rows, page numbers).
+- [ ] Print the audit log and error log from Chrome and check the A4 pages (no cut rows, page numbers).
 
 **Accept:** `npm run build` is clean, a keyboard-only run-through works, no unused dependencies.
 

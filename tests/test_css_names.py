@@ -65,9 +65,9 @@ def test_the_check_catches_a_second_definition():
     assert list(_twice(frames)) == ["bh"]
 
 
-# The mark's two halves, the live map's lines, and the gauge and charts. Every other icon
+# The mark's two halves, the live map's lines and the Result's charts. Every other icon
 # comes from lucide-react.
-DRAWN = {"components/EdgeMark.jsx", "pages/Running.jsx", "pages/Result.jsx", "pages/Report.jsx"}
+DRAWN = {"components/EdgeMark.jsx", "pages/Running.jsx", "pages/Result.jsx"}
 
 
 def test_no_icon_is_drawn_by_hand():

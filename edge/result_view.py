@@ -379,8 +379,9 @@ def claim_rows(c: dict, cc: dict | None) -> list[dict]:
                 text = f"{possessive(org)} supplier rule: {st}"
         verdict = c["yes"].get(x.get("id"))
         status = {True: "confirmed", False: "rejected"}.get(verdict, "not_checked")
+        text = text or _qa(plain(x.get("claim"), org, seller, m, o))
         out.append({"id": x.get("id"), "kind": kind, "status": status,
-                    "text": _cut(text or _qa(plain(x.get("claim"), org, seller, m, o)), 220)})  # fmt: skip
+                    "text": _cut(text, 220), "full": " ".join(text.split())})  # fmt: skip
     return out
 
 
@@ -808,7 +809,7 @@ def public(view: dict) -> dict:
 
     def clean(x):
         if isinstance(x, dict):
-            return {k: clean(v) for k, v in x.items() if k != "facts"}
+            return {k: clean(v) for k, v in x.items() if k not in ("facts", "full")}
         return [clean(v) for v in x] if isinstance(x, list) else x
 
     return clean({k: v for k, v in view.items() if k not in PRIVATE})

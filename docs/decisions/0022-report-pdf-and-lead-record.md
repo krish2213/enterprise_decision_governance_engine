@@ -18,3 +18,20 @@
 - **The real Zoho status wins.** An approved Monitor, Insufficient Evidence or Do Not Pursue
   can still be sent today, so it reads "Pending" while it waits for the sign-in and "Not
   proceeded" once nothing was sent.
+
+## The PDF
+- **Made on the server with `reportlab` 5.2.0** (BSD; it brings `pillow`, MIT-CMU). Rejected:
+  a headless browser (too large for 512 MB) and the browser's print dialog (the look and the
+  page breaks depended on the reader's browser, and Zoho could not be sent the file).
+- **Saved data only**, through `edge/result_view.py`. In memory, one at a time, never stored.
+- **A client may read it.** A saved text that says how edge works is left out. Quotes and a
+  person's own words are never changed.
+- **Fonts** are static TTF files in `edge/assets/fonts`, made once by `scripts/make_fonts.py`
+  from the `@fontsource` packages (OFL). Noto Sans fills in signs such as ₱. A letter neither
+  has prints as "?", and an emoji is left out, so no empty box appears.
+- **Logos** are drawn as shapes from the site's own SVG files; a test keeps the copies equal.
+- **Older analyses** show fixed words where no written line, contact details or sent fields
+  were saved.
+- **Measured** on Windows with the API loaded (2027-01-02): a report with 45 findings took
+  0.4 to 0.8 seconds and added about 13 MB the first time; 90 in a row levelled off about
+  22 MB above the start. Render (Linux) was not measured.

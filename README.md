@@ -54,7 +54,7 @@ $env:EDGE_ACCESS_CODE = "local-ui-check-code"
 ```
 In a second terminal: `cd frontend; npm ci; npm run dev`, open http://localhost:5173 and sign in with any name and the code `local-ui-check-code`. Settings in the shell win over `.env`. Decisions made here change only the copy; delete `edge-ui-check.db` when done.
 
-The UI is moving, part by part, to the design approved on 2027-01-01 (decision 0018); the shared pieces (header, icons, loading, failure pages) are done. Plain CSS in `frontend/src/index.css`; Schibsted Grotesk, Newsreader and Outfit through `@fontsource`; icons from `lucide-react`; light theme only. It is laid out for tablets and wider; a phone sees one screen that asks for a bigger one. The final report, the audit log and the error log are A4 pages printed from the browser ("Save as PDF").
+The UI is moving, part by part, to the design approved on 2027-01-01 (decision 0018); the shared pieces (header, icons, loading, failure pages) are done. Plain CSS in `frontend/src/index.css`; Schibsted Grotesk, Newsreader and Outfit through `@fontsource`; icons from `lucide-react`; light theme only. It is laid out for tablets and wider; a phone sees one screen that asks for a bigger one. The final report is an A4 PDF made on the server from saved data (`reportlab`, decision 0022), for signed-in people; the audit log and the error log are printed from the browser ("Save as PDF").
 
 ## Measured facts
 There is no labelled evaluation, so there are no accuracy claims. From live runs on the free hosts (details and run ids in [docs/live-runs.md](docs/live-runs.md)):
