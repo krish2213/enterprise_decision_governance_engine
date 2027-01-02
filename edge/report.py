@@ -2,7 +2,7 @@
 only: the Result page's view (edge/result_view.py), the decision and Zoho words
 (edge/decision_words.py), the saved report, contact details and Zoho result. No AI, search
 or Zoho call. The report may be shown to clients, so text edge wrote that says how edge
-works is left out (edge/client_words.py); quotes and the person's own words stay as they are.
+works is left out, sentence by sentence (edge/client_words.py); quotes and the person's own words stay as they are.
 edge/report_pdf.py draws it. "{edge}" stands for the name edge, which has its own font."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 from edge import decision_words, result_view
-from edge.client_words import client_safe
+from edge.client_words import client_safe, client_text
 from edge.decision_words import SYNCED, sentence
 from edge.local_time import day, day_time
 from edge.outcome import MEANINGS
@@ -45,38 +45,47 @@ def data(repo, run: dict) -> dict:
     words = decision_words.load(repo, run, decision, a)
     org, seller = run["org_name"], run.get("principal_name") or ""
     known = view["known"]
-    safe = lambda text: client_safe(text, known)  # noqa: E731
+
+    def safe(text) -> bool:
+        return client_safe(text, known)
+
+    def cleaned(text) -> str:
+        return client_text(text, known)
+
     found = findings(view)
+    rejected = (decision or {}).get("decision") == "reject"
     final = (a["override"] or {}).get("outcome") or view["outcome"]
     return {
         "title": f"{org} as a client" + (f" for {seller}" if seller else ""),
         "names": org + (f" for {seller}" if seller else ""),
         "analysed": day_time(run["created_at"]),
-        "headline": _headline(view, org, safe),
+        "headline": _headline(view, org, cleaned),
         "boxes": _boxes(view, words, found),
-        "summary": _texts([((a["report"] or {}).get("approver_note") or {}).get("note")], safe),
+        "summary": _texts([((a["report"] or {}).get("approver_note") or {}).get("note")], cleaned),
         "decision": _decision(view, words, decision, a["override"]),
-        "analysis": _analysis(a["report"] or {}, org, seller, safe),
+        "analysis": _analysis(a["report"] or {}, org, seller, cleaned),
         "questions": [
             {
                 "question": q["question"],
-                "meaning": (q["meaning"] or "") if safe(q["meaning"]) else "",
+                "meaning": cleaned(q["meaning"]),
             }
             for q in view["questions"]
             if safe(q["question"])
         ],
         "reach": {"title": f"How to reach {org}", **_reach(a["contacts"])}
-        if final in SYNCED and a["contacts"]
+        if final in SYNCED and a["contacts"] and not rejected
         else None,
-        "answers": _answers(view, a["outcome"] or {}, seller, safe) if view["outcome"] else [],
+        "answers": _answers(view, a["outcome"] or {}, seller, safe, cleaned)
+        if view["outcome"]
+        else [],
         "findings": found,
         "lead": _lead(repo, run, a["zoho"]),
     }
 
 
-def _headline(view: dict, org: str, safe) -> str:
-    if view["headline"] != org and safe(view["headline"]):
-        return view["headline"]
+def _headline(view: dict, org: str, cleaned) -> str:
+    if view["headline"] != org and (line := cleaned(view["headline"])):
+        return line
     return MEANINGS.get(view["outcome"]) or ""
 
 
@@ -94,15 +103,9 @@ def _boxes(view: dict, words: dict, found: list[dict]) -> list[tuple]:
     ]  # fmt: skip
 
 
-def _texts(texts: list, safe) -> list[str]:
-    """The paragraphs of saved texts that a client may read."""
-    return [
-        " ".join(p.split())
-        for t in texts
-        if t and safe(t)
-        for p in re.split(r"\n\s*\n", str(t))
-        if p.strip()
-    ]
+def _texts(texts: list, cleaned) -> list[str]:
+    """The paragraphs of saved texts, with what a client may read."""
+    return [p for t in texts for p in cleaned(t).split("\n\n") if p]
 
 
 def _decision(view: dict, words: dict, decision: dict | None, override: dict | None) -> list[tuple]:
@@ -118,7 +121,7 @@ def _decision(view: dict, words: dict, decision: dict | None, override: dict | N
     return [(k, str(v)) for k, v in rows if v]
 
 
-def _analysis(report: dict, org: str, seller: str, safe) -> list[dict]:
+def _analysis(report: dict, org: str, seller: str, cleaned) -> list[dict]:
     rows = (
         (f"{seller}, the selling company" if seller else "The selling company",
          "principal_company_summary"),
@@ -126,7 +129,7 @@ def _analysis(report: dict, org: str, seller: str, safe) -> list[dict]:
         ("Suitability", "suitability_statement"),
         ("How to position the offer", "positioning_note"),
     )  # fmt: skip
-    parts = [{"title": title, "texts": _texts([report.get(key)], safe)} for title, key in rows]
+    parts = [{"title": title, "texts": _texts([report.get(key)], cleaned)} for title, key in rows]
     return [p for p in parts if p["texts"]]
 
 
@@ -141,7 +144,7 @@ def _reach(contacts: dict | None) -> dict:
     return {"rows": [], "line": "No public contact details found."}
 
 
-def _answers(view: dict, outcome: dict, seller: str, safe) -> list[dict]:
+def _answers(view: dict, outcome: dict, seller: str, safe, cleaned) -> list[dict]:
     left = [
         r.get("statement")
         for r in outcome.get("requirements") or []
@@ -155,7 +158,7 @@ def _answers(view: dict, outcome: dict, seller: str, safe) -> list[dict]:
         # Where the page names who checked it, the report only says that it is open.
         plain = all(safe(t) for t in told)
         answer = a["answer"] if a["state"] != "open" or plain else TO_CONFIRM
-        note = " ".join(s for s in re.split(r"(?<=[.!?])\s+", a["note"] or "") if safe(s))
+        note = cleaned(a["note"])
         rules = left if a["key"] == "rules" and len(left) > 1 else []
         out.append(
             {

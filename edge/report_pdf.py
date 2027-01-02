@@ -39,7 +39,7 @@ INK, BODY, SOFT = "#14121F", "#3D394D", "#565268"
 LINE, LINE_DARK, PANEL, ON_INK = "#DCDFE8", "#C9CDDA", "#F4F6FA", "#D6D3E2"
 MARK, DASHED = "#FFEE9E", "#6E6A80"
 REGULAR, BOLD, ITALIC = "SchibstedGrotesk-Regular", "SchibstedGrotesk-SemiBold", "SchibstedGrotesk-Italic"  # fmt: skip
-QUOTE, NAME = "Newsreader-Italic", "Outfit-Bold"
+QUOTE, NAME = "Newsreader-Regular", "Outfit-Bold"
 SPARE, SPARE_BOLD = "NotoSans-Regular", "NotoSans-SemiBold"
 LOGO, ZOHO = "edge-logo-light.svg", "zoho-crm.svg"
 # The page's top edge of the text, by kind of page; the bottom is the same on all.

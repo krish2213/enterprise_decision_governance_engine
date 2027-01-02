@@ -7,7 +7,7 @@ import re
 import pytest
 
 from edge import crm, graph, result_view
-from edge.client_words import client_safe
+from edge.client_words import client_text
 from edge.lead_text import cut_at_word, description_text, lead_parts
 from tests.test_crm import FakeHttp, oauth
 from tests.test_ui_flow import E749_CC, E749_MATRIX, E749_OUTCOME
@@ -114,24 +114,77 @@ def test_no_employee_number_goes_in_the_description():
     assert "12,355" not in text and "Faster drive-thru service" in text
 
 
+STAY = (
+    "No documents confirm a budget yet.",
+    "No sources state a date.",
+    "IKEA plans AI tools in its warehouses.",
+    "New business models are emerging.",
+    "Step 1 is to confirm the supplier rule.",
+    "A clear need and good timing.",
+    "It hires estate agents and sells AI models.",
+    "Its AI agents answer 2,000 calls a day.",
+    "The company reviewed its store model and opened 3 sites.",
+    "The auditor signs off the ISO 22000 certificate.",
+    "Price is a deal-breaker for the buyer.",
+    "Supplier rule 2 covers packaging.",
+    "SEC Rule 5 applies to its filings.",
+    "The model finds defects, and claims are reviewed by AI.",
+    "Three pages of its plan cover delivery.",
+    "It offers edge computing and a large language model for stores.",
+)
+GO = (
+    "Quality Assurance rejected it.",
+    "A second model disagreed.",
+    "The cross-check passed.",
+    "Two claims were cross-checked.",
+    "The Researcher read the annual report.",
+    "Our AI found a fit.",
+    "Eight AI agents reviewed this lead.",
+    "The need was confirmed by the model.",
+    "The model could not confirm the date.",
+    "This report was written by software.",
+    "Rule 4 fired.",
+    "The outcome follows rule 4.",
+    "See N1.",
+    "It rests on timing:0.",
+    "The run ID is in the log.",
+    "Searched 5 web topics.",
+    "It took 4 searches.",
+    "7 pages were read.",
+    "We read two news articles.",
+)
+
+
+@pytest.mark.parametrize("text", STAY)
+def test_an_ordinary_business_sentence_stays(text):
+    assert client_text(f"First. {text} Last.") == f"First. {text} Last."
+
+
+@pytest.mark.parametrize("text", GO)
+def test_only_the_sentence_about_how_edge_works_goes(text):
+    assert client_text(f"First. {text} Last.") == "First. Last."
+    assert client_text(text) == ""
+
+
 @pytest.mark.parametrize(
-    "text, known, ok",
+    "text, known, left",
     [
-        ("A clear need and good timing.", "", True),
-        ("The challenge is reaching new stores.", "", True),
-        ("Quality Assurance rejected it.", "", False),
-        ("A second model disagreed.", "", False),
-        ("The cross-check passed.", "", False),
-        ("Found by the Researcher.", "", False),
-        ("Searched 5 web topics.", "", False),
-        ("Our AI found a fit.", "", False),
-        ("It sells AI models.", "Retail AI models for stores", True),
-        ("It hires estate agents.", "", False),
-        ("See N1.", "", False),
+        ("It uses S3 storage.", "S3 storage for stores", "It uses S3 storage."),
+        ("It grows in the U.S. Midwest. Rule 4 fired.", "", "It grows in the U.S. Midwest."),
+        ("It grows in the U.S. The cross-check passed.", "", "It grows in the U.S."),
+        ("Acme Inc. Europe was cross-checked. Call now.", "", "Call now."),
+        ("One.\n\nRule 4 fired.\n\nTwo.", "", "One.\n\nTwo."),
+        (None, "", ""),
     ],
 )
-def test_client_words(text, known, ok):
-    assert client_safe(text, known) is ok
+def test_client_text(text, known, left):
+    assert client_text(text, known) == left
+
+
+def test_a_lead_line_loses_only_the_sentence_about_edge():
+    a = _written("It is ready.", {"N1": "Faster drive-thru service. The cross-check passed."})
+    text = description_text(_parts(a))
+    assert "\u2022 Faster drive-thru service\n" in text and "cross-check" not in text
 
 
 def _run(repo, **more):

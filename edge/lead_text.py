@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from edge.client_words import client_safe
+from edge.client_words import client_text
 from edge.local_time import day
 
 LINE = 80  # characters in one line of the Description
@@ -337,8 +337,8 @@ def lead_parts(
         out = []
         for r in view["lead_rows"][side]:
             for text in (r.get("crm_line"), r["plain_line"]):  # the written one, then code's
-                line = crm_text(text, org, principal)
-                if line and client_safe(line, known) and not _HEADCOUNT.search(line):
+                line = crm_text(client_text(text, known), org, principal)
+                if line and not _HEADCOUNT.search(line):
                     out.append({"group": r["group"], "crm": cut_at_word(line, LINE - len(BULLET))})
                     break
         return out

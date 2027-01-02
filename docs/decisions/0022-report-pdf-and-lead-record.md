@@ -8,9 +8,9 @@
   the preview, Zoho and the PDF cannot differ. A sent lead saves the exact fields, these
   parts and the time.
 - **A person's reason stays whole** when they changed the outcome.
-- **Written lines are checked again** (`edge/client_words.py`): one that names how edge works is
-  replaced by a plain line. "AI", "model" and "agent" pass only when the saved facts use them,
-  because they can be either company's own business.
+- **Written lines are checked again** (`edge/client_words.py`): a sentence that says how edge
+  works is left out, and a line with nothing left gets a plain one. "AI", "model" and "agent"
+  are refused only when they do edge's work, because they can be a company's own business.
 
 ## One place for the words
 - `edge/decision_words.py` gives the final decision and the Zoho status for every case. The
@@ -24,7 +24,8 @@
   a headless browser (too large for 512 MB) and the browser's print dialog (the look and the
   page breaks depended on the reader's browser, and Zoho could not be sent the file).
 - **Saved data only**, through `edge/result_view.py`. In memory, one at a time, never stored.
-- **A client may read it.** A saved text that says how edge works is left out. Quotes and a
+- **A client may read it.** Only the sentence that says how edge works is left out; a
+  section goes when no sentence is left. Quotes and a
   person's own words are never changed.
 - **Fonts** are static TTF files in `edge/assets/fonts`, made once by `scripts/make_fonts.py`
   from the `@fontsource` packages (OFL). Noto Sans fills in signs such as ₱. A letter neither

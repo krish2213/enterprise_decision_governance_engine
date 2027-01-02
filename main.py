@@ -932,15 +932,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             auditor_agent = Agent(
                 role="Senior Compatibility Auditor",
                 goal=(
-                    "Write the note a human approver reads before deciding: what the outcome "
-                    "rests on, where it is weak, and what to confirm first."
+                    "Write the note a human approver reads before deciding: a clear verdict, the "
+                    "strongest evidence for it, and the one open point that matters most."
                 ),
                 llm=llm(budget),
                 backstory=(
                     "You are a senior B2B deal governance officer. The outcome is given to you "
-                    "and you never change it. Your note tells the approver, in plain language, "
-                    "which findings carry the outcome, what is not settled yet, and which facts "
-                    "to confirm before approving. You use no tools." + "\n\n" + UNTRUSTED_NOTICE
+                    "and you never change it. Your note takes a clear position in direct business "
+                    "language, states proven facts plainly, and is careful only about what is "
+                    "really unproven. You use no tools." + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 tools=[],
                 verbose=verbose,
@@ -1532,8 +1532,16 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "note too: write only about the two companies, never about how the "
                     "analysis was made or checked.\n\n"
                     f"FINDINGS:\n{findings}\n\n"
-                    "note: 3 to 5 sentences in plain business language: what the outcome rests "
-                    "on, what is not settled yet, and what that means for the decision.\n"
+                    "note: 3 to 5 sentences that take a clear position, in this order:\n"
+                    "- The first sentence takes the position: what the sales team should do and the "
+                    "main reason, in direct business language. It agrees with the outcome.\n"
+                    "- Then the strongest evidence for it, with its real facts and figures from "
+                    "the findings.\n"
+                    "- Then the one thing that matters most and is still open, and what to do "
+                    "about it. If nothing is open, leave this out.\n"
+                    "State proven facts plainly, without hedging words such as 'may', 'appears "
+                    "to' or 'it seems'. Be careful only about what is really unproven, and say "
+                    "it once. Claim nothing that the findings do not show.\n"
                     "verify_first: up to 3 short facts the approver should confirm before "
                     "approving, taken from still_open and speaks_against_it, in that order.\n"
                     + CONTEXT_NOTE_RULE

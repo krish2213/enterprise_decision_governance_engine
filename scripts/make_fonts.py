@@ -20,7 +20,7 @@ FONTS = (  # file, package, weight and style, subsets
     ("SchibstedGrotesk-Regular", "schibsted-grotesk", "400-normal", LATIN),
     ("SchibstedGrotesk-SemiBold", "schibsted-grotesk", "600-normal", LATIN),
     ("SchibstedGrotesk-Italic", "schibsted-grotesk", "400-italic", LATIN),
-    ("Newsreader-Italic", "newsreader", "400-italic", LATIN),
+    ("Newsreader-Regular", "newsreader", "400-normal", LATIN),
     ("Outfit-Bold", "outfit", "700-normal", LATIN),
     ("NotoSans-Regular", "noto-sans", "400-normal", LATIN + MORE),
     ("NotoSans-SemiBold", "noto-sans", "600-normal", LATIN + MORE),

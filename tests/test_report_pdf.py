@@ -71,8 +71,9 @@ def test_the_decision_and_the_zoho_status_without_a_lead(repo, crm, to, decision
     boxes = found[0].replace(" Evidence strength", "|")
     assert box in " ".join(boxes.split()) and status in found[0]
     assert len(found) == 3 and "lead record" not in "".join(found)
-    # Contact details only when the final outcome is Pursue or Qualify further.
-    assert ("How to reach" in "".join(found)) is (to != "Monitor")
+    # Contact details only when the final outcome is Pursue or Qualify further, never when
+    # the prospect was rejected.
+    assert ("How to reach" in "".join(found)) is (to != "Monitor" and decision != "reject")
 
 
 @pytest.mark.parametrize("action, title, did", [("created", "Lead created", "Created"),
@@ -142,10 +143,12 @@ def test_an_analysis_from_before_the_written_lines(repo):
     old["report"] = {
         "principal_company_summary": "FlameX Foods sells kitchens.",
         "suitability_statement": "The cross-check confirmed 4 claims and rule 4 fired.",
+        "positioning_note": "Open with growth. The cross-check passed.\n\nNo budget is stated.",
     }
     found = pages(repo, save(repo, old))
     everything = " ".join(found)
     assert "FlameX Foods sells kitchens." in everything
+    assert "Open with growth. No budget is stated." in everything  # only that sentence goes
     for gone in ("Suitability", "Executive summary", "How to reach"):
         assert gone not in everything
     assert "Promising lead with points to confirm" in found[0]
@@ -234,7 +237,7 @@ def test_the_file_itself(repo):
             fonts[f["/BaseFont"].split("+")[-1]] = "/FontFile2" in (f.get("/FontDescriptor") or {})
         assert not [x for x in page["/Resources"].get("/XObject", {}).values()]  # no picture
     used = {name for name, inside in fonts.items() if inside}
-    assert {"SchibstedGrotesk-Regular", "Newsreader-Italic", "Outfit-Bold"} <= {
+    assert {"SchibstedGrotesk-Regular", "Newsreader-Regular", "Outfit-Bold"} <= {
         n.replace("Newsreader16pt", "Newsreader") for n in used
     }
 

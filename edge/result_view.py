@@ -9,7 +9,7 @@ import re
 from datetime import datetime
 from urllib.parse import urlparse
 
-from edge.client_words import client_safe
+from edge.client_words import client_text
 from edge.crosscheck import NOT_CHECKED
 from edge.first_call import add_meanings, question
 from edge.lead_text import _open, _proven, plain, possessive, reason_words, short_line
@@ -766,8 +766,8 @@ def with_lines(view: dict, saved: dict | None) -> dict:
     out = {**view, "written": bool(parts)}
     if head := parts.get("headline"):
         out |= {"headline": head["headline"], "why": head["why"]}
-        if client_safe(head["why"], view["known"]):
-            out["basis"] = head["why"]
+        if why := client_text(head["why"], view["known"]):
+            out["basis"] = why
 
     def merge(rows, lines, key, fields):
         by = {x[key]: x for x in lines or []}
