@@ -1,185 +1,266 @@
-import { ArrowRight, FileText, Upload, X } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { ArrowRight, Files, FileText, Plus, Upload, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
 import Dialog from '../components/Dialog'
+import Edge from '../components/Edge'
 import Loading from '../components/Loading'
-import { StateBlock } from '../components/States'
+import { ErrorState, StateBlock } from '../components/States'
 import Status from '../components/Status'
 import { api, personName } from '../lib/api'
 import { useSession } from '../lib/backend'
 import { errorWords } from '../lib/errorWords'
 import { plural } from '../lib/format'
+import { useApi } from '../lib/useApi'
 
 // Refusals whose own title says more than "The analysis did not start".
 const TITLED = ['active_run', 'run_cap', 'quota', 'files_gone']
 const ACCEPT = '.pdf,.txt,application/pdf,text/plain'
+const READING = 'Reading uploaded documents'
 
-function readLine(read) {
-  if (!read) return 'Text read'
-  const parts = []
-  if (read.pages) parts.push(`${read.pages} ${plural(read.pages, 'page')}`)
-  if (read.characters != null) parts.push(`${Number(read.characters).toLocaleString('en-GB')} characters of text`)
-  return parts.join(', ') || 'Text read'
+// The same file has the same content, whatever its name.
+async function fileKey(file) {
+  if (!window.crypto?.subtle) return `${file.name}/${file.size}/${file.lastModified}`
+  const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-// A drop area: a button to choose files, or drop them; busy while reading.
-function DropArea({ id, describedBy, busy, busyName, multiple, onFiles, empty, children }) {
+// Why a file can't be added, known before it is sent; '' when it can.
+function refusal(file, maxMb) {
+  if (!/\.(pdf|txt)$/i.test(file.name)) return 'It isn\u2019t a PDF or text file.'
+  if (!file.size) return 'It is empty.'
+  if (maxMb && file.size > maxMb * 1024 * 1024) return `It\u2019s larger than ${maxMb} MB.`
+  return ''
+}
+
+// Why the server didn't take it.
+function serverRefusal(error) {
+  if (error.kind === 'error') return error.message.replace(/^Invalid file: /, '')
+  const { title, text } = errorWords(error)
+  return error.kind === 'no_text' ? text : `${title.replace('{edge}', 'edge')}. ${text}`
+}
+
+// One side's documents: add one or many at a time, by button or drop, and remove any. A
+// file that can't be added never stops the others: each is named with the reason.
+function Docs({ side, files, setFiles, busy, setBusy, maxMb, labelId, note }) {
   const input = useRef(null)
+  const queue = useRef(Promise.resolve())
+  const waiting = useRef(0)
   const [over, setOver] = useState(false)
-  return (
-    <div
-      className={`drop${empty ? ' empty' : ''}${over ? ' over' : ''}`}
-      onDragOver={(e) => {
-        e.preventDefault()
-        setOver(true)
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault()
-        setOver(false)
-        if (!busy && e.dataTransfer.files?.length) onFiles([...e.dataTransfer.files])
-      }}
-    >
-      <input
-        ref={input}
-        id={id}
-        type="file"
-        accept={ACCEPT}
-        multiple={multiple}
-        hidden
-        onChange={(e) => {
-          if (e.target.files?.length) onFiles([...e.target.files])
-          e.target.value = ''
-        }}
-      />
-      {busy ? (
-        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 16, width: '100%' }} role="status">
-          <span className="scan" style={{ position: 'relative', overflow: 'hidden', display: 'block' }}>
-            <FileText size={40} />
-          </span>
-          <div style={{ flex: 1 }}>
-            <p style={{ fontWeight: 600 }}>Reading {busyName}</p>
-            <span aria-hidden="true" style={{ display: 'block', height: 4, marginTop: 10, background: '#DCE0EA' }}>
-              <span className="load" style={{ display: 'block', height: 4, background: 'var(--orange)' }} />
-            </span>
-          </div>
-        </div>
-      ) : (
-        children(() => input.current?.click(), describedBy)
-      )}
-    </div>
-  )
-}
+  const [refused, setRefused] = useState([])
+  const noteId = `${side}-note`
+  const now = useRef(files)
+  now.current = files
 
-function Chooser({ pick, describedBy, text = 'Choose a file' }) {
-  return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px 18px' }}>
-      <button type="button" className="btn btn-sm" onClick={pick} aria-describedby={describedBy}>
-        <Upload size={20} />
-        {text}
-      </button>
-      <p className="muted">or drop it here. PDF or text.</p>
-    </div>
-  )
-}
-
-// One side’s documents for this analysis: add several, add more, remove one.
-function Docs({ side, id, describedBy, files, setFiles }) {
-  const [busy, setBusy] = useState(null)
-  const [fail, setFail] = useState(null)
-  async function upload(list) {
-    setFail(null)
-    for (const f of list) {
-      setBusy(f.name)
+  async function addOne(file) {
+    const why = refusal(file, maxMb)
+    if (why) return why
+    try {
+      const key = await fileKey(file)
+      if (now.current.some((f) => f.key === key)) return ''
       const form = new FormData()
       form.append('side', side)
-      form.append('file', f)
-      try {
-        const r = await api('/api/upload', { method: 'POST', form })
-        setFiles((prev) => [...prev, { id: r.upload_id, name: r.filename, read: r.read }])
-      } catch (e) {
-        setFail({ name: f.name, error: e })
-        break
-      }
+      form.append('file', file)
+      const r = await api('/api/upload', { method: 'POST', form })
+      const added = { key, id: r.upload_id, name: file.name, pages: r.read?.pages }
+      setFiles((prev) => (prev.some((f) => f.key === key) ? prev : [...prev, added]))
+      now.current = [...now.current, added] // the next file may come before a new render
+      return ''
+    } catch (e) {
+      return e.kind ? serverRefusal(e) : 'It couldn\u2019t be opened.'
     }
-    setBusy(null)
   }
+
+  // Files dropped while others are read wait for their turn.
+  function add(list) {
+    if (!waiting.current) setRefused([])
+    waiting.current += 1
+    setBusy(true)
+    queue.current = queue.current.then(async () => {
+      for (const file of list) {
+        const why = await addOne(file)
+        if (why) setRefused((prev) => [...prev, { name: file.name, why }])
+      }
+      waiting.current -= 1
+      if (!waiting.current) setBusy(false)
+    })
+  }
+
+  const choose = (Icon, words) => (
+    <button type="button" className="btn btn-sm" onClick={() => input.current?.click()} aria-describedby={`${labelId} ${noteId}`}>
+      <Icon size={20} />
+      {words}
+    </button>
+  )
   return (
-    <>
-      <DropArea id={id} describedBy={describedBy} multiple busy={Boolean(busy)} busyName={busy} empty={!files.length} onFiles={upload}>
-        {(pick) =>
-          files.length ? (
-            <div className="pop doc-list">
-              <ul>
-                {files.map((f) => (
-                  <li key={f.id}>
-                    <Status is="confirmed" size={28} />
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <p className="wrap-any" style={{ fontWeight: 600 }}>
-                        {f.name}
-                      </p>
-                      <p className="muted" style={{ fontSize: 15 }}>
-                        {readLine(f.read)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      aria-label={`Remove ${f.name}`}
-                      onClick={() => setFiles((prev) => prev.filter((x) => x.id !== f.id))}
-                    >
-                      <X size={20} />
-                      Remove
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <button type="button" className="btn btn-sm" onClick={pick} aria-describedby={describedBy}>
-                <Upload size={20} />
-                Add another
-              </button>
+    <div>
+      <div
+        className={`drop${over ? ' over' : ''}`}
+        onDragOver={(e) => {
+          e.preventDefault()
+          setOver(true)
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setOver(false)
+          if (e.dataTransfer.files?.length) add([...e.dataTransfer.files])
+        }}
+      >
+        <input
+          ref={input}
+          id={`${side}-files`}
+          type="file"
+          accept={ACCEPT}
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files?.length) add([...e.target.files])
+            e.target.value = ''
+          }}
+        />
+        {busy ? (
+          <div className="reading" role="status">
+            <span className="scan">
+              <FileText size={44} />
+            </span>
+            <div>
+              <p>{READING}</p>
+              <span className="load-at" aria-hidden="true">
+                <span className="load" />
+              </span>
             </div>
-          ) : (
-            <Chooser pick={pick} describedBy={describedBy} />
-          )
-        }
-      </DropArea>
-      {fail && (
-        <div style={{ marginTop: 12 }}>
-          <StateBlock {...errorWords(fail.error)} {...(fail.error.kind === 'no_text' ? null : { title: `${fail.name} was not added` })} />
-        </div>
-      )}
-    </>
+          </div>
+        ) : files.length ? (
+          <div className="doc-list">
+            <ul tabIndex={files.length > 6 ? 0 : undefined} aria-labelledby={labelId}>
+              {files.map((f) => (
+                <li key={f.key} className="pop">
+                  <FileText size={20} />
+                  <span className="doc-n wrap-any">{f.name}</span>
+                  {f.pages > 0 && (
+                    <span className="doc-pages">
+                      {f.pages} {plural(f.pages, 'page')}
+                    </span>
+                  )}
+                  <button type="button" className="rm" aria-label={`Remove ${f.name}`} title="Remove" onClick={() => setFiles((prev) => prev.filter((x) => x.key !== f.key))}>
+                    <X size={18} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {choose(Plus, 'Add more files')}
+          </div>
+        ) : (
+          <div className="doc-none">
+            <span className="doc-i">
+              <Files size={22} />
+            </span>
+            <p>
+              <strong>Drop files here</strong>
+              <span>PDF or text, one or many</span>
+            </p>
+            {choose(Upload, 'Choose files')}
+          </div>
+        )}
+      </div>
+      <div role="alert">
+        {refused.length > 0 && (
+          <ul className="refused">
+            {refused.map((r, i) => (
+              <li key={i}>
+                <Status is="failed" size={20} />
+                <span className="wrap-any">
+                  <strong>{r.name} wasn&rsquo;t added.</strong> {r.why}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <p id={noteId} className="doc-tip">
+        {note}
+      </p>
+    </div>
   )
 }
 
-export function Handling() {
+const listWords = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0])
+
+function Handling({ settings, onClose }) {
+  const { data, error, reload } = settings
   return (
-    <div className="dlg-body">
-      <h2 id="hd-t" style={{ fontSize: 24, fontWeight: 600 }}>
-        How documents are handled
-      </h2>
-      <ul className="handling">
-        <li>PDF with selectable text, or a plain text file. The server sets a size limit (5 MB unless the owner changed it). A scanned image has no text and is refused.</li>
-        <li>Your company documents and the prospect documents are used by this analysis only. They are kept with the run and deleted under the server&rsquo;s retention period (7 days unless the owner changed it).</li>
-        <li>Passages from your documents are sent to the language model (Gemini) to find needs and services, and quoted passages may be checked by a second model (Groq). The Researcher never sees prospect documents.</li>
-        <li>Runs are private unless the owner marks one as a public sample. Keys and the access code are never sent to a model.</li>
-      </ul>
-    </div>
+    <>
+      <div className="docs-h">
+        <h2 id="hd-t">How documents are handled</h2>
+        <button type="button" className="rm" aria-label="Close" onClick={onClose}>
+          <X size={20} />
+        </button>
+      </div>
+      {error ? (
+        <ErrorState error={error} onRetry={reload} />
+      ) : !data ? (
+        <div aria-busy="true" aria-label="Loading">
+          <div className="skel" style={{ height: 300, marginBottom: 14 }} />
+        </div>
+      ) : (
+        <dl className="docs-l">
+          <div>
+            <dt>Your files</dt>
+            <dd>
+              Used only for the analysis you add them to, and deleted after {data.retention_days} {plural(data.retention_days, 'day')}. Each new analysis needs its own files.
+            </dd>
+          </div>
+          <div>
+            <dt>Evidence</dt>
+            <dd>
+              The text <Edge /> read stays with the analysis, so every result can be traced to its source.
+            </dd>
+          </div>
+          <div>
+            <dt>AI models used</dt>
+            <dd>{listWords(data.models)}.</dd>
+          </div>
+          <div>
+            <dt>Confidential files</dt>
+            <dd>
+              Please leave these out. <Edge /> is an early version (MVP), and for now the documents you add may be used to train AI models.
+            </dd>
+          </div>
+          <div>
+            <dt>Files you can add</dt>
+            <dd>PDF or text, up to {data.upload_mb} MB each. Scanned pages can&rsquo;t be read.</dd>
+          </div>
+        </dl>
+      )}
+    </>
   )
 }
 
 export default function New() {
   const { signedIn } = useSession()
   const navigate = useNavigate()
+  const settings = useApi('/api/settings', { skip: !signedIn })
   const [company, setCompany] = useState('')
   const [companyFiles, setCompanyFiles] = useState([])
+  const [companyBusy, setCompanyBusy] = useState(false)
   const [prospect, setProspect] = useState('')
   const [files, setFiles] = useState([])
+  const [busy, setBusy] = useState(false)
   const [starting, setStarting] = useState(false)
   const [fail, setFail] = useState(null)
   const [help, setHelp] = useState(false)
+
+  // A file dropped beside a box must not replace the page, and what was typed, with it.
+  useEffect(() => {
+    const keep = (e) => e.preventDefault()
+    window.addEventListener('dragover', keep)
+    window.addEventListener('drop', keep)
+    return () => {
+      window.removeEventListener('dragover', keep)
+      window.removeEventListener('drop', keep)
+    }
+  }, [])
 
   if (!signedIn) {
     return (
@@ -199,15 +280,14 @@ export default function New() {
   }
   if (starting) return <Loading process="start" sub={`Handing ${prospect.trim()} to the agents.`} />
 
-  const hasDocs = companyFiles.length > 0
   const a = company.trim()
   const b = prospect.trim()
-  const ready = a && hasDocs && b
-  const status = ready
-    ? `${a} to ${b}`
-    : !a || !hasDocs
-      ? 'Add your company name and at least one document'
-      : 'Add the prospect\u2019s name'
+  const reading = companyBusy || busy
+  const ready = a && companyFiles.length > 0 && b && !reading
+  let status = `${a} to ${b}`
+  if (!a || !companyFiles.length) status = 'Add your company name and at least one document'
+  else if (!b) status = 'Add the prospect\u2019s name'
+  else if (reading) status = READING
 
   async function start() {
     if (!ready || starting) return
@@ -229,6 +309,7 @@ export default function New() {
     }
   }
 
+  const maxMb = settings.data?.upload_mb
   return (
     <main id="main" className="new-main">
       <div className="ncut" aria-hidden="true" />
@@ -237,53 +318,60 @@ export default function New() {
         <section className="new-col">
           <div>
             <h2 className="col-h">Your company</h2>
-            <p className="body" style={{ marginTop: 8, fontSize: 17 }}>
-              What you sell, for this analysis
-            </p>
+            <p className="col-s">The business that wants to sell</p>
           </div>
           <div>
             <label className="label" htmlFor="an">
               Company name
             </label>
-            <input
-              id="an"
-              className="field"
-              type="text"
-              maxLength={200}
-              value={company}
-              onChange={(e) => setCompany(e.target.value)}
-            />
+            <input id="an" className="field" type="text" autoComplete="off" maxLength={200} placeholder={'Enter your company\u2019s name'} value={company} onChange={(e) => setCompany(e.target.value)} />
           </div>
           <div>
             <p id="al" className="label">
               Company documents
             </p>
-            <Docs side="company" id="a-file" describedBy="al" files={companyFiles} setFiles={setCompanyFiles} />
+            <Docs
+              side="company"
+              files={companyFiles}
+              setFiles={setCompanyFiles}
+              busy={companyBusy}
+              setBusy={setCompanyBusy}
+              maxMb={maxMb}
+              labelId="al"
+              note="The more you share, the stronger the compatibility audit. Include your company profile, product catalogue, certifications and case studies."
+            />
           </div>
         </section>
         <section className="new-col">
           <div>
             <h2 className="col-h">Prospect</h2>
-            <p className="body" style={{ marginTop: 8, fontSize: 17 }}>
-              Who you want to win as a client
-            </p>
+            <p className="col-s">Who you want to win as a client</p>
           </div>
           <div>
             <label className="label" htmlFor="bn">
               Company name
             </label>
-            <input id="bn" className="field" type="text" maxLength={200} value={prospect} onChange={(e) => setProspect(e.target.value)} />
+            <input id="bn" className="field" type="text" autoComplete="off" maxLength={200} placeholder="Enter the company you want to win" value={prospect} onChange={(e) => setProspect(e.target.value)} />
           </div>
           <div>
             <p id="bl" className="label">
-              Prospect documents <span style={{ fontWeight: 400, color: 'var(--muted)' }}>(optional)</span>
+              Prospect documents <span className="opt-l">(optional)</span>
             </p>
-            <Docs side="prospect" id="b-file" describedBy="bl" files={files} setFiles={setFiles} />
+            <Docs
+              side="prospect"
+              files={files}
+              setFiles={setFiles}
+              busy={busy}
+              setBusy={setBusy}
+              maxMb={maxMb}
+              labelId="bl"
+              note={'Add anything they\u2019ve shared with you, such as a tender, supplier policy or requirements brief, to check your fit against their own terms.'}
+            />
           </div>
         </section>
       </div>
       {fail && (
-        <div className="pad" style={{ position: 'relative', paddingBottom: 24 }}>
+        <div className="pad new-fail" role="alert">
           <StateBlock
             {...errorWords(fail)}
             {...(TITLED.includes(fail.kind) ? null : { title: 'The analysis did not start' })}
@@ -298,11 +386,11 @@ export default function New() {
         </div>
       )}
       <div className="pad startbar">
-        <p aria-live="polite" style={{ fontSize: 19, fontWeight: 500 }} className="wrap-any">
+        <p aria-live="polite" className="wrap-any">
           {status}
         </p>
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '14px 28px' }}>
-          <button type="button" className="linkbtn" style={{ color: '#fff', fontSize: 15 }} onClick={() => setHelp(true)}>
+        <div>
+          <button type="button" className="linkbtn" aria-haspopup="dialog" onClick={() => setHelp(true)}>
             How documents are handled
           </button>
           <button type="button" className="btn btn-start" disabled={!ready} onClick={start}>
@@ -311,13 +399,8 @@ export default function New() {
           </button>
         </div>
       </div>
-      <Dialog open={help} onClose={() => setHelp(false)} labelledBy="hd-t">
-        <Handling />
-        <div className="dlg-body" style={{ paddingTop: 0 }}>
-          <button type="button" className="btn btn-dark" onClick={() => setHelp(false)}>
-            Close
-          </button>
-        </div>
+      <Dialog open={help} onClose={() => setHelp(false)} labelledBy="hd-t" className="docs-dlg">
+        <Handling settings={settings} onClose={() => setHelp(false)} />
       </Dialog>
     </main>
   )

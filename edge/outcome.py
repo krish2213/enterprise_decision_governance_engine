@@ -31,6 +31,14 @@ MONITOR = "Monitor"
 DO_NOT_PURSUE = "Do Not Pursue"
 INSUFFICIENT = "Insufficient Evidence"
 OUTCOMES = (PURSUE, QUALIFY, MONITOR, DO_NOT_PURSUE, INSUFFICIENT)
+# What each outcome means, in the words the pages show (owner, 2027-01-02).
+MEANINGS = {
+    PURSUE: "Strong fit, ready for your sales team",
+    QUALIFY: "Promising lead with points to confirm",
+    MONITOR: "Good fit, better timing to come",
+    INSUFFICIENT: "More information needed to decide",
+    DO_NOT_PURSUE: "Not the right fit at this time",
+}
 
 RULES = {
     1: (

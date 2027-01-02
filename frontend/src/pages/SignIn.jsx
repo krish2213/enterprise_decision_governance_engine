@@ -9,8 +9,8 @@ import { signIn, verifyCode } from '../lib/api'
 import { useBackend } from '../lib/backend'
 import { friendlyMessage } from '../lib/errorWords'
 
-// Whether any run was made public: the link to sample runs shows only then.
-function usePublicRuns(ready) {
+// Whether any analysis was made public: the link to them shows only then.
+function useSamples(ready) {
   const [has, setHas] = useState(false)
   useEffect(() => {
     if (!ready) return undefined
@@ -33,7 +33,7 @@ export default function SignIn() {
   const [show, setShow] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
-  const samples = usePublicRuns(ready)
+  const samples = useSamples(ready)
   const next = location.state?.from || '/runs'
 
   async function submit(e) {
@@ -41,7 +41,7 @@ export default function SignIn() {
     if (busy) return
     setShow(false) // the code is hidden again whatever happens next
     const n = name.trim()
-    if (!n) return setError({ field: 'name', text: 'Enter your name. It appears beside your decisions.' })
+    if (!n) return setError({ field: 'name', text: 'Enter your name.' })
     if (!code) return setError({ field: 'code', text: 'Enter the access code.' })
     setBusy(true)
     setError(null)
@@ -84,12 +84,9 @@ export default function SignIn() {
             value={name}
             onChange={(e) => setName(e.target.value)}
             aria-invalid={error?.field === 'name' || undefined}
-            aria-describedby="un-hint"
+            aria-describedby={error?.field === 'name' ? 'sign-err' : undefined}
           />
-          <p id="un-hint" className="hint" style={{ marginBottom: 20 }}>
-            Appears beside your decisions in the audit log
-          </p>
-          <label className="label" htmlFor="uc">
+          <label className="label" htmlFor="uc" style={{ marginTop: 20 }}>
             Access code
           </label>
           <div className="pw">
@@ -104,7 +101,7 @@ export default function SignIn() {
               value={code}
               onChange={(e) => setCode(e.target.value)}
               aria-invalid={error?.field === 'code' || undefined}
-              aria-describedby={error ? 'sign-err' : undefined}
+              aria-describedby={error && error.field !== 'name' ? 'sign-err' : undefined}
             />
             <button
               type="button"
@@ -127,7 +124,7 @@ export default function SignIn() {
             <button type="submit" className="btn btn-dark" style={{ minHeight: 52 }}>
               Sign in
             </button>
-            {samples && <Link to="/runs">View sample runs</Link>}
+            {samples && <Link to="/runs">View sample analyses</Link>}
           </div>
           {!ready && state !== 'unreachable' && (
             <p className="hint" style={{ marginTop: 18 }}>

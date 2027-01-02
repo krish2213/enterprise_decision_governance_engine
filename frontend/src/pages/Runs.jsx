@@ -1,15 +1,15 @@
-import { ArrowRight, Plus } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { ArrowRight, Plus, RotateCcwClock } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
+import Edge from '../components/Edge'
 import PageFailure from '../components/PageFailure'
-import RunHistory, { runMark } from '../components/RunHistory'
+import PastAnalyses, { pastLinkId } from '../components/PastAnalyses'
 import { StateBlock } from '../components/States'
 import Status from '../components/Status'
 import { useSession } from '../lib/backend'
-import { countWord, OUTCOMES, percent, plural, sentence, shortDate } from '../lib/format'
-import { reasonWords } from '../lib/plain'
-import { ACTIVE } from '../lib/runWords'
+import { percent, sentence, shortDate } from '../lib/format'
+import { ACTIVE, NOT_RECORDED, decisionWords, whyWords } from '../lib/runWords'
 import { usePaged } from '../lib/usePaged'
 
 const PAGE = 10
@@ -20,210 +20,114 @@ const FILTERS = [
   ['all', 'All'],
 ]
 
-// One line about the latest run, built only from stored fields: what is left open, then
-// what research did. Never says research changed the outcome unless it did.
-export function summaryLine(run) {
-  if (ACTIVE.includes(run.status)) return 'The analysis is running.'
-  if (run.status === 'failed') return 'The run stopped before an outcome was recorded.'
-  if (run.status === 'stopped') return 'Stopped before it finished.'
-  if (!run.outcome) {
-    return run.rubric_label ? `An older run: ${run.rubric_label}.` : 'No outcome was recorded.'
-  }
-  const parts = []
-  if (run.open_items === 0) parts.push('Nothing is left open.')
-  else if (run.open_items > 0) parts.push(`${countWord(run.open_items)} open ${plural(run.open_items, 'item')} to settle.`)
-  else if (run.outcome_reason) parts.push(reasonWords(run.outcome_reason, run))
-  const before = run.outcome_before_research?.outcome
-  const research = {
-    changed_outcome: before ? `Research changed it from ${sentence(before).toLowerCase()}.` : 'Research changed the outcome.',
-    found_new: 'Research found new evidence; the outcome stayed.',
-    found_nothing_new: 'Research found nothing new.',
-    skipped: 'Research was skipped.',
-    failed: 'Research failed; the first outcome stands.',
-  }[run.research]
-  if (research) parts.push(research)
-  return parts.join(' ')
-}
-
-// What happened after the decision, in words.
-export function afterDecision(run) {
-  switch (run.status) {
-    case 'approved':
-      return 'Approved. Waiting for the Zoho sign-in.'
-    case 'rejected':
-      return 'Rejected. Nothing was sent.'
-    case 'completed':
-      return (
-        {
-          success: 'Approved and sent to Zoho CRM.',
-          skipped: 'Approved and finished without sending.',
-          off: 'Approved. Zoho sending is off, so no lead was created.',
-          failed: 'Approved. Sending to Zoho failed.',
-        }[run.crm_status] || 'Approved.'
-      )
-    default:
-      return ''
-  }
-}
-
-function Board({ run }) {
-  const current = run.outcome
-  const before = run.research === 'changed_outcome' ? run.outcome_before_research?.outcome : null
+// A newer analysis that has no result: running, or it couldn't be completed.
+function NewerLine({ run }) {
+  const running = ACTIVE.includes(run.status)
   return (
-    <div className="board" role="list" aria-label="Outcome">
-      {OUTCOMES.map((o) => {
-        if (o === current) {
-          return (
-            <div key={o} role="listitem" className="cell cur" aria-current="true">
-              <span style={{ fontWeight: 600 }}>{sentence(o)}</span>
-              {run.evidence_strength?.percent != null && (
-                <span className="big num" aria-label={`Evidence strength ${percent(run.evidence_strength)}`}>
-                  {percent(run.evidence_strength)}
-                </span>
-              )}
-            </div>
-          )
-        }
-        if (o === before) {
-          return (
-            <div key={o} role="listitem" className="cell was">
-              <span>{sentence(o)}</span>
-              <span className="was-note">
-                <span style={{ fontSize: 15 }}>Before research</span>
-                <span className="mv" aria-hidden="true">
-                  <ArrowRight size={20} color="#FF4D2E" />
-                </span>
-              </span>
-            </div>
-          )
-        }
-        return (
-          <div key={o} role="listitem" className="cell">
-            <span>{sentence(o)}</span>
-          </div>
-        )
-      })}
+    <p className="newer">
+      <Status is={running ? 'running' : 'failed'} size={20} />
+      <span>{running ? 'Analysis in progress' : 'The analysis couldn\u2019t be completed'}</span>
+      <Link to={`/runs/${encodeURIComponent(run.run_id)}`}>{running ? 'Watch it' : 'See what happened'}</Link>
+    </p>
+  )
+}
+
+function Strength({ strength }) {
+  const scored = strength?.percent != null
+  return (
+    <div>
+      <p className="k">Evidence strength</p>
+      <p className="big">{scored ? percent(strength) : 'Not scored'}</p>
+      <p className="s">
+        {scored
+          ? `${strength.confirmed} of ${strength.total} claims confirmed`
+          : // The saved reason; on this page an analysis is never called a run.
+            (strength?.reason || NOT_RECORDED).replace(/^The run was/, 'The analysis was')}
+      </p>
     </div>
   )
 }
 
-function Prospect({ prospect, runs, signedIn, onShowAll }) {
-  const [latest, ...earlier] = runs
-  const id = encodeURIComponent(latest.run_id)
-  const running = ACTIVE.includes(latest.status)
-  const waiting = latest.status === 'awaiting_approval'
-  const decided = ['approved', 'completed', 'rejected'].includes(latest.status)
-  const after = afterDecision(latest)
+function Prospect({ prospect, latest, newer, signedIn, onPast }) {
+  const headingId = `p-${encodeURIComponent((latest || newer).run_id)}`
+  const to = latest && `/runs/${encodeURIComponent(latest.run_id)}`
+  const waiting = latest?.status === 'awaiting_approval'
+  const unsynced = latest?.status === 'approved' && signedIn
+  const after = latest ? decisionWords(latest) : []
   return (
-    <section className="pros" aria-labelledby={`p-${id}`}>
+    <section className="pros" aria-labelledby={headingId}>
       <div className="ph">
-        <div style={{ minWidth: 0 }}>
-          <h2 id={`p-${id}`} className="nm wrap-any">
-            {latest.org_name}
-          </h2>
-          <p className="body" style={{ margin: '12px 0 0', fontSize: 18 }}>
-            {summaryLine(latest)}
-          </p>
-          {after && (
-            <p style={{ margin: '6px 0 0', fontWeight: 600 }}>{after}</p>
-          )}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          {running ? (
-            <Link to={`/runs/${id}`} className="btn btn-dark">
-              Watch it
-              <ArrowRight size={20} />
-            </Link>
-          ) : (
-            <Link to={`/runs/${id}`} className="btn">
+        <h2 id={headingId} className="wrap-any">
+          {prospect.name} {prospect.for && <span className="ph-for">for {prospect.for}</span>}
+        </h2>
+        {latest && (
+          <div className="ph-btns">
+            <Link to={to} className="btn btn-sm">
               See the proof
             </Link>
-          )}
-          {waiting && signedIn && (
-            <Link to={`/runs/${id}/decision`} className="btn btn-dark">
-              Decide
-              <ArrowRight size={20} />
-            </Link>
-          )}
-          {decided && (
-            <Link to={`/runs/${id}/decision`} className={`btn${latest.status === 'approved' && signedIn ? ' btn-dark' : ''}`}>
-              {latest.status === 'approved' && signedIn ? 'Send to Zoho' : 'See the decision'}
-            </Link>
-          )}
-        </div>
-      </div>
-      {running ? (
-        <div style={{ marginTop: 28 }}>
-          <StateBlock mark="running" title="Analysis in progress" text="The agents are working on it now." />
-        </div>
-      ) : latest.status === 'failed' ? (
-        <div style={{ marginTop: 28 }}>
-          <StateBlock
-            mark="failed"
-            title="The run stopped"
-            text="No outcome was recorded. Open it to see what happened."
-            action={
-              <Link to={`/runs/${id}`} className="btn btn-sm">
-                See what happened
+            {waiting && signedIn && (
+              <Link to={`${to}/decision`} className="btn btn-sm btn-dark">
+                Decide
+                <ArrowRight size={18} />
               </Link>
-            }
-          />
-        </div>
-      ) : latest.status === 'stopped' ? (
-        <div style={{ marginTop: 28 }}>
-          <StateBlock mark="skipped" title="Stopped" text="A person stopped this analysis, so it has no outcome." />
-        </div>
-      ) : latest.outcome ? (
-        <div style={{ marginTop: 28 }}>
-          <Board run={latest} />
-        </div>
-      ) : null}
-      <ul className="earlier">
-        <li>Latest run {shortDate(latest.created_at)}</li>
-        {earlier.map((r) => (
-          <li key={r.run_id}>
-            <Status is={runMark(r)} size={20} />
-            <Link to={`/runs/${encodeURIComponent(r.run_id)}`} className="earlier-link">
-              <span>{shortDate(r.created_at)}</span>
-              <strong>
-                {r.outcome
-                  ? sentence(r.outcome)
-                  : r.status === 'failed'
-                    ? 'Failed'
-                    : r.status === 'stopped'
-                      ? 'Stopped'
-                    : ACTIVE.includes(r.status)
-                      ? 'Running'
-                      : r.rubric_label || 'No outcome'}
-              </strong>
-              {r.evidence_strength?.percent != null && <span className="num">{percent(r.evidence_strength)}</span>}
-            </Link>
-          </li>
-        ))}
-        {prospect.run_count > runs.length && (
-          <li>
-            <button type="button" id={`all-${encodeURIComponent(prospect.key)}`} className="linkbtn earlier-all" onClick={() => onShowAll(prospect)}>
-              Show all {prospect.run_count} runs
-            </button>
-          </li>
+            )}
+            {!waiting && (
+              <Link to={`${to}/decision`} className={`btn btn-sm${unsynced ? ' btn-dark' : ''}`}>
+                {unsynced ? 'Sync to Zoho CRM' : 'See the decision'}
+                {unsynced && <ArrowRight size={18} />}
+              </Link>
+            )}
+          </div>
         )}
-      </ul>
+      </div>
+      {latest && (
+        <div className="trio">
+          <div className="trio-o">
+            <p className="k">
+              <Edge /> recommends
+            </p>
+            <p className="big">{latest.outcome ? sentence(latest.outcome) : NOT_RECORDED}</p>
+            {(latest.outcome_meaning || latest.rubric_label) && <p className="s">{latest.outcome_meaning || sentence(latest.rubric_label)}</p>}
+          </div>
+          <div>
+            <p className="k">Why</p>
+            <p className="why-t wrap-any">{whyWords(latest) || NOT_RECORDED}</p>
+          </div>
+          <Strength strength={latest.evidence_strength} />
+        </div>
+      )}
+      {newer && <NewerLine run={newer} />}
+      {(latest || prospect.run_count > 1) && (
+        <div className="pros-foot">
+          {prospect.run_count > 1 && (
+            <button type="button" id={pastLinkId(prospect.name, prospect.for)} className="linkbtn past-link" onClick={() => onPast(prospect)}>
+              <RotateCcwClock size={18} />
+              <span>See past analyses</span>
+            </button>
+          )}
+          {latest && (
+            <ul className="pros-when">
+              {after.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+              <li>Last analysed {shortDate(latest.created_at) || 'on a date not recorded'}</li>
+            </ul>
+          )}
+        </div>
+      )}
     </section>
   )
 }
 
-// The prospects of every loaded page, in order, each with its shown runs (latest first).
-export function prospectsOf(bodies) {
-  const byId = new Map()
-  for (const b of bodies) for (const r of b.runs || []) byId.set(r.run_id, r)
-  const out = []
-  for (const b of bodies) {
-    for (const p of b.prospects || []) {
-      const runs = (p.run_ids || []).map((id) => byId.get(id)).filter(Boolean)
-      if (runs.length) out.push({ prospect: p, runs })
-    }
-  }
-  return out
+// The prospects of every loaded page, in order, each with its latest finished analysis and
+// a newer one without a result (either can be missing, never both).
+function prospectsOf(bodies) {
+  return bodies.flatMap((b) => {
+    const byId = new Map(b.runs.map((r) => [r.run_id, r]))
+    return b.prospects
+      .map((p) => ({ prospect: p, latest: byId.get(p.latest_run_id), newer: byId.get(p.newer_run_id) }))
+      .filter((p) => p.latest || p.newer)
+  })
 }
 
 function Controls({ text, onText, filter, counts, onFilter }) {
@@ -254,22 +158,30 @@ export default function Runs() {
   const q = params.get('q') || ''
   const chosen = params.get('show') || ''
   const panel = params.get('panel')
+  const panelFor = params.get('for') || ''
   const shown = Math.max(PAGE, Math.min(100, Number(params.get('n')) || PAGE))
-  const list = usePaged(`/api/runs?filter=${chosen || 'default'}${q ? `&q=${encodeURIComponent(q)}` : ''}`, { first: shown, step: PAGE })
+  // keep: the search box and the filters stay put (and focused) while the next list loads.
+  const list = usePaged(`/api/runs?filter=${chosen || 'default'}${q ? `&q=${encodeURIComponent(q)}` : ''}`, { first: shown, step: PAGE, keep: true })
   const head = list.head
   const items = prospectsOf(list.bodies)
-  const readOnly = head?.read_only
+  const readOnly = head ? head.read_only : !signedIn
   const badZohoLink = params.get('crm') === 'invalid_state'
   const controls = (head?.overall?.all ?? 0) >= CONTROLS_MIN
-  const waiting = head?.overall?.waiting ?? 0
 
   // The search box follows the address (Back), and the address follows the box after a
   // short pause, without adding a history entry per key.
   const [text, setText] = useState(q)
-  useEffect(() => setText(q), [q])
+  const sent = useRef(q) // what the box itself put in the address: never typed over
+  useEffect(() => {
+    if (q !== sent.current) setText(q)
+    sent.current = q
+  }, [q])
   useEffect(() => {
     if (text.trim() === q) return undefined
-    const t = setTimeout(() => update({ q: text.trim() || null, n: null }), 300)
+    const t = setTimeout(() => {
+      sent.current = text.trim()
+      update({ q: text.trim() || null, n: null })
+    }, 300)
     return () => clearTimeout(t)
   }, [text])
 
@@ -283,28 +195,16 @@ export default function Runs() {
   }
 
   const loaded = items.filter((i) => !i.prospect.pinned).length
-  async function showMore() {
-    await list.more()
-  }
   useEffect(() => {
     if (loaded > PAGE && loaded !== shown) update({ n: loaded })
   }, [loaded])
 
-  const openPanel = (p) => update({ panel: p.name }, { push: true, state: { panel: true } })
+  const openPanel = (p) => update({ panel: p.name, for: p.for }, { push: true, state: { panel: true } })
   const closePanel = () => {
     if (location.state?.panel) navigate(-1)
-    else update({ panel: null })
+    else update({ panel: null, for: null })
   }
-  const panelKey = panel ? panel.trim().toLowerCase() : ''
 
-  let heading = 'Prospects'
-  if (head && !readOnly) {
-    heading =
-      waiting > 0
-        ? `${countWord(waiting)} ${plural(waiting, 'prospect is', 'prospects are')} waiting for your decision`
-        : 'No prospect is waiting for your decision'
-  }
-  if (head && readOnly) heading = 'Sample runs'
   const filter = head?.filter || chosen || 'all'
   const empty = head && !items.length
 
@@ -317,9 +217,9 @@ export default function Runs() {
   }
 
   return (
-    <main id="main" className="pad page">
+    <main id="main" className="pad pros-page">
       <div className="runs-head">
-        <h1 style={{ fontSize: 26, letterSpacing: '-0.02em', fontWeight: 600 }}>{heading}</h1>
+        <h1>{readOnly ? 'Sample analyses' : 'Prospects'}</h1>
         {signedIn && (
           <Link to="/new" className="btn btn-orange">
             <Plus size={20} />
@@ -328,32 +228,28 @@ export default function Runs() {
         )}
       </div>
       {badZohoLink && (
-        <p className="notice" role="status" style={{ marginBottom: 24 }}>
+        <p className="notice" role="status">
           <Status is="info" size={24} />
-          <span>That Zoho sign-in link was not valid or was already used. Nothing was sent. Open the run to connect again.</span>
+          <span>That Zoho sign-in link was not valid or was already used. Nothing was sent. Open the analysis to connect again.</span>
         </p>
       )}
-      {readOnly && (
-        <p className="notice" style={{ marginBottom: 24 }}>
+      {head && readOnly && (
+        <p className="notice">
           <Status is="info" size={24} />
           <span>
-            You are viewing runs the owner made public, read-only. <Link to="/signin">Sign in</Link> to start
-            analyses and make decisions.
+            You are viewing analyses the owner made public, read-only. <Link to="/signin">Sign in</Link> to start analyses and make decisions.
           </span>
         </p>
       )}
-      {controls && (
-        <Controls text={text} onText={setText} filter={filter} counts={head?.counts} onFilter={(k) => update({ show: k, n: null })} />
-      )}
+      {controls && <Controls text={text} onText={setText} filter={filter} counts={head?.counts} onFilter={(k) => update({ show: k, n: null })} />}
       {list.loading && !head && (
-        <div aria-busy="true" aria-label="Loading runs">
+        <div aria-busy="true" aria-label="Loading analyses">
           {[0, 1].map((i) => (
             <section key={i} className="pros">
-              <div className="skel" style={{ width: '40%', height: 56 }} />
-              <div className="skel" style={{ width: '60%', height: 20, marginTop: 14 }} />
-              <div className="board" style={{ marginTop: 28 }}>
-                {OUTCOMES.map((o) => (
-                  <div key={o} className="cell skel-cell" />
+              <div className="skel" style={{ width: '30%', height: 32 }} />
+              <div className="trio">
+                {[0, 1, 2].map((c) => (
+                  <div key={c} style={{ height: 110 }} />
                 ))}
               </div>
             </section>
@@ -363,11 +259,11 @@ export default function Runs() {
       {empty && (head.overall?.all ?? 0) === 0 && (
         <StateBlock
           mark="waiting"
-          title={readOnly ? 'No sample runs yet' : 'No runs yet'}
-          text={readOnly ? 'The owner has not made any run public.' : 'Start an analysis to see a prospect here.'}
+          title={readOnly ? 'No sample analyses yet' : 'No analyses yet'}
+          text={readOnly ? 'The owner has not made any analysis public.' : 'Start an analysis to see a prospect here.'}
           action={
             signedIn ? (
-              <Link to="/new" className="btn btn-sm btn-orange">
+              <Link to="/new" className="btn btn-sm">
                 <Plus size={20} />
                 New analysis
               </Link>
@@ -387,28 +283,22 @@ export default function Runs() {
           }
         />
       )}
-      {items.map(({ prospect, runs }) => (
-        <Prospect key={prospect.key} prospect={prospect} runs={runs} signedIn={signedIn} onShowAll={openPanel} />
-      ))}
+      <div aria-busy={Boolean(head) && list.loading}>
+        {items.map((i) => (
+          <Prospect key={i.prospect.key} {...i} signedIn={signedIn} onPast={openPanel} />
+        ))}
+      </div>
       {list.moreError && (
         <p className="error-text" role="alert">
           The next prospects did not load. Try again.
         </p>
       )}
       {list.hasMore && (
-        <button type="button" className="btn" style={{ marginTop: 8 }} onClick={showMore} disabled={list.loadingMore}>
+        <button type="button" className="btn" style={{ marginTop: 8 }} onClick={list.more} disabled={list.loadingMore || list.loading}>
           {list.loadingMore ? 'Loading' : 'Show more prospects'}
         </button>
       )}
-      {items.length > 0 && (
-        <p className="muted" style={{ marginTop: 24, fontSize: 15 }}>
-          Percentages are evidence strength: the share of claims a second model confirmed. They are not a chance of
-          winning.
-        </p>
-      )}
-      {panel && (
-        <RunHistory key={panelKey} name={panel} signedIn={signedIn} onClose={closePanel} returnFocusId={`all-${encodeURIComponent(panelKey)}`} />
-      )}
+      {panel && <PastAnalyses key={pastLinkId(panel, panelFor)} name={panel} seller={panelFor} signedIn={signedIn} onClose={closePanel} />}
     </main>
   )
 }

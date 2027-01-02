@@ -6,7 +6,8 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
 // A panel from the right, over the page, on the native modal <dialog>: the page behind is
 // inert (focus stays inside), Escape and a click on the dimmed page close it, the page
 // does not scroll behind it, and focus returns to `returnFocusId` (or the opener).
-export default function SidePanel({ open, onClose, title, subtitle, returnFocusId, bodyRef, children }) {
+// `action` is a button beside Close.
+export default function SidePanel({ open, onClose, title, subtitle, action, className = '', returnFocusId, bodyRef, children }) {
   const ref = useRef(null)
   const opener = useRef(null)
 
@@ -35,7 +36,7 @@ export default function SidePanel({ open, onClose, title, subtitle, returnFocusI
   return (
     <dialog
       ref={ref}
-      className="side"
+      className={`side ${className}`}
       aria-labelledby="side-title"
       onCancel={(e) => {
         e.preventDefault()
@@ -64,12 +65,13 @@ export default function SidePanel({ open, onClose, title, subtitle, returnFocusI
       {open && (
         <div className="side-in">
           <div className="side-head">
-            <div style={{ minWidth: 0 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <h2 id="side-title" className="side-t wrap-any">
                 {title}
               </h2>
-              {subtitle && <p className="side-sub">{subtitle}</p>}
+              {subtitle && <div className="side-sub">{subtitle}</div>}
             </div>
+            {action}
             <button type="button" className="side-x" aria-label="Close" onClick={onClose}>
               <X size={22} />
             </button>

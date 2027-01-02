@@ -26,7 +26,7 @@ function useWaiting() {
       const d = await api('/api/runs?filter=waiting&limit=100', { signal: ctrl.signal })
       if (d.read_only) throw new Error('the code is not accepted any more')
       const runs = new Map(d.runs.map((r) => [r.run_id, r]))
-      const rows = d.prospects.filter((p) => !p.pinned).map((p) => runs.get(p.run_ids[0]))
+      const rows = d.prospects.filter((p) => !p.pinned).map((p) => runs.get(p.latest_run_id))
       if (!ctrl.signal.aborted) setState({ rows: rows.filter(Boolean), count: d.counts.waiting })
     } catch {
       if (!ctrl.signal.aborted) setState({ rows: [], count: null }) // the bell shows no number
@@ -48,6 +48,13 @@ function useWaiting() {
   }, [ready, load])
   useEffect(() => () => current.current?.abort(), [])
   return { ...state, load }
+}
+
+// Two waiting prospects with one name are told apart by the company selling to them.
+const nameKey = (r) => r.org_name.trim().replace(/\s+/g, ' ').toLowerCase()
+function bellName(row, rows) {
+  const twin = rows.some((r) => r !== row && nameKey(r) === nameKey(row))
+  return twin && row.principal_name ? `${row.org_name} for ${row.principal_name}` : row.org_name
 }
 
 export default function Bell() {
@@ -82,7 +89,7 @@ export default function Bell() {
                 <li key={r.run_id}>
                   <Link className="bi" to={`/runs/${encodeURIComponent(r.run_id)}/decision`} onClick={close}>
                     <span className="bi-t">
-                      <strong className="wrap-any">Decide on {r.org_name}</strong>
+                      <strong className="wrap-any">Decide on {bellName(r, rows)}</strong>
                       <span>{[r.outcome ? sentence(r.outcome) : 'No outcome recorded', shortDate(r.created_at)].filter(Boolean).join(', ')}</span>
                     </span>
                     <ChevronRight size={18} />

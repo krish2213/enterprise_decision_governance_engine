@@ -40,8 +40,12 @@ def sanitize_filename(name: str, max_stem: int = 100) -> str:
     return f"{stem}.{ext}"
 
 
+def max_upload_mb() -> float:
+    return float(os.getenv("EDGE_MAX_UPLOAD_MB", "5"))
+
+
 def max_upload_bytes() -> int:
-    return int(float(os.getenv("EDGE_MAX_UPLOAD_MB", "5")) * 1024 * 1024)
+    return int(max_upload_mb() * 1024 * 1024)
 
 
 def uploads_enabled() -> bool:
