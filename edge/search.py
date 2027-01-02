@@ -64,6 +64,11 @@ def cache_key(provider: str, payload: dict) -> str:
 
 
 RESEARCHER = "researcher"  # the node name of the Researcher's searches and page reads
+# node -> ((stage of a failed search, stage of a failed page read), agent)
+OWN_STAGES = {
+    RESEARCHER: (("research_search", "research_page"), RESEARCHER),
+    "contacts": (("contact_search", "contact_page"), "outreach_strategist"),
+}
 
 
 def search_detail(query: str, data: dict | None = None) -> dict:
@@ -100,11 +105,23 @@ class _Serper:
             repo = get_repository()
         self.http, self.repo = http, repo
         self.run_id = run_id if run_id is not None else os.getenv("EDGE_RUN_ID")
+        self.now = lambda: datetime.fromisoformat(_now_iso())
 
     def _record_cached(self, node: str, kind: str, detail: dict) -> None:
         self.repo.record_usage(
             self.run_id, "serper", node, kind, 0, True, status="cached", detail=detail
         )
+
+    def _stale(self, fetched: str | None, hours: float) -> bool:
+        """Whether something fetched then is older than `hours`. A stored time without a
+        zone is UTC (SQLite drops the zone); an unreadable one counts as stale."""
+        try:
+            when = datetime.fromisoformat(str(fetched))
+        except ValueError:
+            return True
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return (self.now() - when).total_seconds() > hours * 3600
 
     def _post(self, url: str, body: dict, timeout: int, node: str, kind: str, detail: dict):
         """One request. Returns (its JSON, a function that records it as ok). A failed one
@@ -141,11 +158,10 @@ class _Serper:
             data = resp.json()
         except Exception as e:
             took = elapsed_ms(t0)
-            # The Researcher's own stages: a failed search of its own is not a failed
-            # collection step, which the outcome rules read.
-            own = node == RESEARCHER
-            stage = ("research_page" if kind == "scrape" else "research_search") if own else kind
-            agent = RESEARCHER if own else "client_collector"
+            # A later step's own stages: its failed search is not a failed collection
+            # step, which the outcome rules read.
+            stages, agent = OWN_STAGES.get(node, ((kind, kind), "client_collector"))
+            stage = stages[kind == "scrape"]
             error_id = Problem(self.repo, self.run_id, stage, agent).failed(e)
             record(0, "failed", error_id=error_id, detail=detail)
             raise
@@ -163,18 +179,8 @@ class SerperClient(_Serper):
         now=None,
     ):
         super().__init__(api_key, http, repo, run_id)
-        self.now = now or (lambda: datetime.fromisoformat(_now_iso()))
-
-    def _stale(self, fetched: str | None) -> bool:
-        """Whether a cached search is older than SEARCH_CACHE_HOURS. A stored time without
-        a zone is UTC (SQLite drops the zone); an unreadable one counts as stale."""
-        try:
-            when = datetime.fromisoformat(str(fetched))
-        except ValueError:
-            return True
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
-        return (self.now() - when).total_seconds() > SEARCH_CACHE_HOURS * 3600
+        if now:
+            self.now = now
 
     def search(self, query: str, kind: str = "search", num: int = 5, node: str = "search") -> dict:
         if kind not in SERPER_ENDPOINTS:
@@ -187,7 +193,7 @@ class SerperClient(_Serper):
             # stored before fetch times were recorded
             stored = self.repo.cache_created_at(key)
             cached = {**cached, FETCHED_AT: stored.isoformat() if stored else _now_iso()}
-        if cached is not None and not self._stale(cached[FETCHED_AT]):
+        if cached is not None and not self._stale(cached[FETCHED_AT], SEARCH_CACHE_HOURS):
             self._record_cached(node, kind, search_detail(query, cached))
             return cached
         body = {"q": query, "num": num}
@@ -357,14 +363,17 @@ class PageReader(Protocol):
 
 class SerperPageReader(_Serper):
     """Reads one page through Serper's scraper: its text (cut to MAX_PAGE_CHARS) and its
-    publish date. Cached by URL; credits logged per run like searches."""
+    publish date. Cached by URL, for good unless `max_hours` is given; credits logged per
+    run like searches."""
 
-    def read(self, url: str, node: str = "researcher") -> dict:
+    def read(self, url: str, node: str = "researcher", max_hours: float | None = None) -> dict:
         stop.check(self.repo, self.run_id)
         payload = {"kind": "scrape", "url": url}
         key = cache_key("serper", payload)
         cached = self.repo.cache_get(key)
-        if cached is not None:
+        if cached is not None and not (
+            max_hours and self._stale(cached.get(FETCHED_AT), max_hours)
+        ):
             self._record_cached(node, "scrape", {"link": url, "title": cached.get("title")})
             return cached
         # The request as checked live (B18); only `text` is used.
@@ -383,6 +392,6 @@ class SerperPageReader(_Serper):
             "title": page_title(body),
             FETCHED_AT: _now_iso(),
         }
-        self.repo.cache_put(key, "serper", payload, data)
+        self.repo.cache_put(key, "serper", payload, data, replace=cached is not None)
         record_ok(credits, {"link": url, "title": data["title"]})
         return data

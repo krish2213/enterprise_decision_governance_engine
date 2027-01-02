@@ -91,7 +91,7 @@ def test_partly_cross_checked_is_said_plainly():
     "reason, words",
     [
         ("Proven: size", "Proven: a company size deal-breaker."),
-        ("All 3 need(s) are labelled None.", "None of Jollibee's needs matches what Middleby offers."),
+        ("All 3 need(s) are labelled None.", "None of Jollibee’s needs matches what Middleby offers."),
         ("Deal-breaker check(s) open: size, distress.",
          "Deal-breaker checks not settled yet: company size, financial distress."),
         ("No stated priority has a Direct match.",

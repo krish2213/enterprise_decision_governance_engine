@@ -20,7 +20,7 @@ A verified quote proves the text exists, not that it supports the claim. The cro
 | Scorer | Labels each need against the services: Direct, Partial, None or Unknown. |
 | Auditor | Writes the approver note. |
 | Reporter | Writes a short executive report. |
-| Outreach Strategist | Drafts outreach and first-call questions, for Pursue and Qualify Further only. |
+| Outreach Strategist | Drafts emails for Pursue and Qualify Further only; code then looks for a public contact address. edge never sends an email. |
 | Researcher | A bounded loop that reads a few whole pages to settle open items, then the checks and rules run again ([decision 0014](docs/decisions/0014-researcher-agent.md)). |
 
 The first seven are CrewAI agents sharing one MCP tool server; the Researcher is a LangGraph loop. All run inside a LangGraph workflow with a checkpointed approval step.
@@ -58,6 +58,7 @@ The UI is moving, part by part, to the design approved on 2027-01-01 (decision 0
 
 ## Measured facts
 There is no labelled evaluation, so there are no accuracy claims. From live runs on the free hosts (details and run ids in [docs/live-runs.md](docs/live-runs.md)):
+- Five small Groq calls per run word the Result page (decision 0021). Code sets every outcome, tick, number and quote, and checks each line; if a call fails the page shows a plain line made by code. Not yet measured in a live run.
 - Gemini calls per complete run since the outcome rules (decision 0012): 9 to 13 in the runs with recorded figures.
 - The Researcher has read pages live: in runs 9e8f54a9 and f36ea40d it read 2 pages each and confirmed a finding. In f36ea40d the outcome moved from Insufficient Evidence to Qualify Further (using cached answers). Its calls and credits in those runs are not recorded in the docs yet.
 - Cited items that passed verification: every one since numbered-sentence citations (2026-12-24), for example 23 of 23 and 17 of 17; before that 12 of 13 and 11 of 12.

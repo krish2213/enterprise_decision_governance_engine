@@ -665,13 +665,13 @@ def test_an_old_researcher_line_without_the_step_shape_stays_a_plain_line():
 # ── first-call questions with their stored outcome change (owner, 2026-12-27) ──
 
 
-def test_outreach_questions_carry_their_item_and_only_the_stored_change(client, repo):  # noqa: F811
+def test_an_older_analysis_keeps_its_questions_with_only_the_stored_change(client, repo):  # noqa: F811
     from edge.outreach import client_rejected_requirements, open_items
 
     change = {"kind": "check", "item": "R1", "if": "R1 is found met", "outcome": "Monitor",
               "rule": 5, "subject": "lawful", "text": "If R1 is found met: Monitor (rule 5)."}  # fmt: skip
     outcome = E749_OUTCOME | {"could_change": [change]}
-    run_id = repo.create_run("Jollibee")
+    run_id = repo.create_run("Jollibee", "Middleby")
     repo.save_artifact(run_id, "outcome", outcome)
     repo.save_artifact(run_id, "need_matrix", E749_MATRIX)
     repo.save_artifact(run_id, "cross_check", E749_CC)
@@ -679,14 +679,9 @@ def test_outreach_questions_carry_their_item_and_only_the_stored_change(client, 
     asked = [{"about": items[0]["id"], "open_item": items[0]["text"], "question": "Do you?"},
              {"about": "Q9", "open_item": "Something not listed", "question": "Other?"}]  # fmt: skip
     repo.save_artifact(run_id, "outreach", {"first_call_questions": asked})
-    got = client.get(f"/api/runs/{run_id}/outreach", headers=H).get_json()
-    first, other = got["first_call_questions"]
-    assert first["item"] == "R1"
-    assert first["changes"] == [{"if": "R1 is found met", "outcome": "Monitor", "rule": 5}]
-    assert "Pursue" not in str(first["changes"])
-    assert (other["item"], other["changes"]) == (None, [])
-    # A run without a stored outcome keeps its questions unchanged.
-    old = repo.create_run("Acme")
-    repo.save_artifact(old, "outreach", {"first_call_questions": asked})
-    got = client.get(f"/api/runs/{old}/outreach", headers=H).get_json()
-    assert got["first_call_questions"] == asked
+    repo.update_run(run_id, status="awaiting_approval")
+    got = client.get(f"/api/runs/{run_id}", headers=H).get_json()["result"]["questions"]
+    assert [(q["question"], q["outcome"]) for q in got] == [
+        ("Do you?", "Monitor"),
+        ("Other?", None),
+    ]

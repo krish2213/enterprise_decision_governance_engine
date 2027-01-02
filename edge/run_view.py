@@ -266,8 +266,17 @@ def reasons(
     by_item = {h["item"]: h for h in hold if h["item"]}
     go, left = [], []
 
+    def same_reason(c) -> dict | None:
+        """A rule entry that already says what this rejected claim says: no stated priority
+        is matched (a rejected match), or no current timing (a rejected signal)."""
+        about = {"match": "need_match", "timing": "rule"}.get(c.get("kind"))
+        return next(
+            (h for h in hold if h["kind"] == about and h["item"] is None and h["rule"] in (4, 5)),
+            None,
+        )
+
     def to_hold(c, text, why=None):
-        h = by_item.get(c.get("item"))
+        h = by_item.get(c.get("item")) or same_reason(c)
         if h is None:
             h = {"claim_id": c["id"], "claim_ids": [], "item": c.get("item"),
                  "kind": c.get("kind"), "text": _cut(text), "why": None, "status": None,
@@ -311,17 +320,14 @@ def reasons(
         elif kind == "need":
             sid, url = _link(need, links)
             label = ((need or {}).get("match") or {}).get("label")
-            match = verdicts.get(f"{item}:match")
             kind_text = (
                 "stated priority" if (need or {}).get("kind") == "stated_priority" else "need"
             )
             by = ", found by the Researcher" if (need or {}).get("found_by") == "researcher" else ""
             text = _cut(f"Confirmed client {kind_text}{by}: {(need or {}).get('statement')}")
             extra = {"source_id": sid, "url": url}
-            if match is not None and not match.get("supported"):
-                left.append(base | extra | {"text": text, "why": "The need is real, but the "
-                            "match to the seller's service was rejected (see hold back)."})  # fmt: skip
-            elif label in ("Direct", "Partial"):
+            # A real need stays a reason to go ahead when only its match was rejected.
+            if label in ("Direct", "Partial"):
                 go.append(base | extra | {"text": text})
             else:
                 left.append(base | extra | {"text": text, "why": f"The need is real, but the "
@@ -348,7 +354,29 @@ def reasons(
         else:
             left.append(base | {"text": _cut(f"Confirmed: {c.get('claim')}"),
                                 "why": f"Claim kind {kind!r} is not a reason either way."})  # fmt: skip
-    return {"go_ahead": go, "hold_back": hold, "left_out": left, "reason": None}
+    size = checks.get("size") or {}
+    told = {x["claim_id"] for x in go} | {i for h in hold for i in h["claim_ids"]}
+    if size.get("status") == "clear" and size.get("figure") and "size" not in told | dropped.keys():
+        go.append(_size_reason(size))  # code compared a quoted headcount; no verdict needed
+    return {"go_ahead": go, "hold_back": _once(hold), "left_out": left, "reason": None}
+
+
+def _size_reason(size: dict) -> dict:
+    return {"claim_id": "size", "item": "size", "kind": "deal_breaker",
+            "text": f"Quoted headcount: about {size['figure']:,} employees, above the minimum "
+            f"of {size.get('minimum') or 0:,}."}  # fmt: skip
+
+
+def _once(hold: list[dict]) -> list[dict]:
+    """Reasons to hold back with the same words, as one."""
+    out: dict[str, dict] = {}
+    for h in hold:
+        key = h["text"].casefold()
+        first = out.setdefault(key, h)
+        if first is not h:
+            first["claim_ids"] += [i for i in h["claim_ids"] if i not in first["claim_ids"]]
+            first["why"] = first["why"] or h["why"]
+    return list(out.values())
 
 
 # ── the final result: decision, changed outcome and Zoho together ──
@@ -430,13 +458,19 @@ def research_row(research: dict | None) -> dict:
 # ── the outcome in the runs list (owner, 2026-12-27) ──
 
 
-def outcome_row(outcome: dict | None, matrix: dict | None, cc: dict | None) -> dict:
-    """The stored outcome's short reason (written by code when the rules ran) and how many
-    open items it leaves, counted as on the run page. Both null for a run without a
+def outcome_row(
+    outcome: dict | None, matrix: dict | None, cc: dict | None, lines: dict | None = None
+) -> dict:
+    """The stored outcome's short reason (written by code when the rules ran), the written
+    "why" of newer analyses (`lines`, edge/writers.py), and how many open items it leaves,
+    counted as on the run page. All null for a run without a
     stored outcome (failed early, or made before decision 0012)."""
     from edge.outreach import client_rejected_requirements, open_items
 
     if not outcome or not outcome.get("outcome"):
-        return {"outcome_reason": None, "open_items": None}
+        return {"outcome_reason": None, "why": None, "open_items": None}
     items = open_items(outcome, matrix, client_rejected_requirements(matrix, cc))
-    return {"outcome_reason": outcome.get("reason"), "open_items": len(items)}
+    lines = lines or {}
+    written = (lines.get("parts") or {}).get("headline") or {}
+    why = written.get("why") if lines.get("outcome") == outcome["outcome"] else None
+    return {"outcome_reason": outcome.get("reason"), "why": why, "open_items": len(items)}

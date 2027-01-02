@@ -1,8 +1,10 @@
-"""Groq client for the cross-check (decision 0012): one chat call through Groq's
-OpenAI-compatible endpoint, kept inside the free-plan limits in GroqSettings.
+"""Groq client for the cross-check (decision 0012) and the writers (decision 0021): one
+chat call through Groq's OpenAI-compatible endpoint, kept inside the free-plan limits in
+GroqSettings.
 
-Every request is counted per run under provider "groq" (node "cross_check"), its tokens
-under "groq_tokens"; the daily caps read those counts (quota day as for Gemini). Each
+Every request is counted per run under its lane: provider "groq" with node "cross_check",
+or "groq_writer" with one node per part; tokens under "groq_tokens" and
+"groq_writer_tokens". The daily caps read those counts (quota day as for Gemini). Each
 request is sized to stay under GROQ_MAX_REQUEST_TOKENS including the reply and the
 reasoning, and requests are spaced so a minute never exceeds GROQ_RPM_LIMIT requests or
 GROQ_TPM_LIMIT tokens. No package beyond `requests` (already a dependency)."""
@@ -12,6 +14,7 @@ from __future__ import annotations
 import collections
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from edge import stop
@@ -24,8 +27,40 @@ NODE = "cross_check"
 URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
+@dataclass(frozen=True)
+class Lane:
+    """Who is calling: its requests, tokens and waits are counted apart from the others'."""
+
+    provider: str
+    tokens: str
+    who: str  # in messages: "<who>'s time limit was reached"
+    schema_name: str
+    # Request fields only some models take. gpt-oss sends its reasoning back unless told not to.
+    extra: tuple = ()
+    # Whether one request's timeout may not run past the deadline.
+    strict_deadline: bool = False
+    # The longest wait for the per-minute limit; a longer one counts as out of room.
+    max_wait: float | None = None
+
+
+CHECK_LANE = Lane(PROVIDER, TOKENS, "the cross-check", "verdicts", (("include_reasoning", False),))
+WRITER_LANE = Lane(
+    "groq_writer",
+    "groq_writer_tokens",
+    "the writers",
+    "lines",
+    strict_deadline=True,
+    max_wait=20,
+)
+
+
 class GroqUnavailable(RuntimeError):
-    """Groq could not answer within its limits; the claims stay unchecked."""
+    """Groq could not answer within its limits. `status` is its HTTP status, if it gave one;
+    `out_of_room` says that asking again now is useless (a limit, or no time left)."""
+
+    def __init__(self, message: str, status: int | None = None, out_of_room: bool = False):
+        super().__init__(message)
+        self.status, self.out_of_room = status, out_of_room or status == 429
 
 
 class VerdictCache:
@@ -57,8 +92,11 @@ class GroqAsk:
         monotonic=time.monotonic,
         clock=None,
         deadline: float | None = None,
+        lane: Lane = CHECK_LANE,
+        node: str = NODE,
     ):
         self.s, self.repo, self.run_id = settings, repo, run_id
+        self.lane, self.node = lane, node
         self._http = http
         # A wait ends at once when the run is asked to stop.
         self._sleep = sleep or (lambda seconds: stop.wait(repo, run_id, seconds))
@@ -69,8 +107,7 @@ class GroqAsk:
         # (live run f10b479e reserved 5,000 a request, used about 2,200, and so waited a
         # minute before each of its 8 requests).
         self._recent: collections.deque[list] = collections.deque()
-        # monotonic time after which no request starts and no wait begins (the
-        # cross-check's time limit)
+        # monotonic time after which no request starts and no wait begins
         self.deadline = deadline
         self._lock = threading.Lock()
 
@@ -81,7 +118,11 @@ class GroqAsk:
             return {
                 "response_format": {
                     "type": "json_schema",
-                    "json_schema": {"name": "verdicts", "strict": True, "schema": schema},
+                    "json_schema": {
+                        "name": self.lane.schema_name,
+                        "strict": True,
+                        "schema": schema,
+                    },
                 }
             }
         return {"response_format": {"type": "json_object"}}
@@ -93,12 +134,16 @@ class GroqAsk:
 
     def _daily_check(self, tokens: int) -> None:
         since = quota_day_start(self._clock())
-        used = self.repo.usage_units_since(PROVIDER, since)
+        used = self.repo.usage_units_since(self.lane.provider, since)
         if used >= self.s.rpd:
-            raise GroqUnavailable(f"daily Groq request limit reached ({used} of {self.s.rpd})")
-        spent = self.repo.usage_units_since(TOKENS, since)
+            raise GroqUnavailable(
+                f"daily Groq request limit reached ({used} of {self.s.rpd})", out_of_room=True
+            )
+        spent = self.repo.usage_units_since(self.lane.tokens, since)
         if spent + tokens > self.s.tpd:
-            raise GroqUnavailable(f"daily Groq token limit reached ({spent} of {self.s.tpd})")
+            raise GroqUnavailable(
+                f"daily Groq token limit reached ({spent} of {self.s.tpd})", out_of_room=True
+            )
 
     def _space(self, tokens: int) -> list:
         """Wait until this request fits the per-minute request and token limits; never
@@ -108,7 +153,9 @@ class GroqAsk:
             while True:
                 now = self._monotonic()
                 if self.deadline is not None and now >= self.deadline:
-                    raise GroqUnavailable("the cross-check's time limit was reached")
+                    raise GroqUnavailable(
+                        f"{self.lane.who}'s time limit was reached", out_of_room=True
+                    )
                 while self._recent and now - self._recent[0][0] >= 60:
                     self._recent.popleft()
                 used = sum(t for _, t in self._recent)
@@ -117,10 +164,15 @@ class GroqAsk:
                     self._recent.append(entry)
                     return entry
                 wait = 60 - (now - self._recent[0][0]) + 0.5
+                if self.lane.max_wait is not None and wait > self.lane.max_wait:
+                    raise GroqUnavailable(
+                        f"Groq's per-minute limit needs a {wait:.0f} s wait", out_of_room=True
+                    )
                 if self.deadline is not None and now + wait >= self.deadline:
                     raise GroqUnavailable(
-                        "the cross-check's time limit was reached (Groq's per-minute limit "
-                        f"needs a {wait:.0f} s wait)"
+                        f"{self.lane.who}'s time limit was reached (Groq's per-minute limit "
+                        f"needs a {wait:.0f} s wait)",
+                        out_of_room=True,
                     )
                 self._sleep(wait)
 
@@ -153,18 +205,18 @@ class GroqAsk:
                         ],
                         "max_completion_tokens": self.s.max_output_tokens,
                         "reasoning_effort": self.s.reasoning_effort,
-                        "include_reasoning": False,  # only the answer comes back
                         "temperature": 0,
+                        **dict(self.lane.extra),
                         **self._format(schema),
                     },
-                    timeout=self.s.timeout_seconds,
+                    timeout=self._timeout(),
                 )
             except Exception as e:
                 raise GroqUnavailable(f"Groq request failed: {type(e).__name__}") from e
             status = r.status_code
             if status != 200:
                 # The status only: Groq's error body may echo the request.
-                raise GroqUnavailable(f"Groq answered HTTP {status}")
+                raise GroqUnavailable(f"Groq answered HTTP {status}", status)
             content = self._content(r, entry, budget)
         except Exception as e:
             self._record(started, t0, "failed", status, self._problem(e))
@@ -172,11 +224,16 @@ class GroqAsk:
         self._record(started, t0, "ok", status, None)
         return content
 
+    def _timeout(self) -> float:
+        if self.deadline is None or not self.lane.strict_deadline:
+            return self.s.timeout_seconds
+        return max(1.0, min(self.s.timeout_seconds, self.deadline - self._monotonic()))
+
     def _record(self, started, t0: float, state: str, status: int | None, error_id) -> None:
         self.repo.record_usage(
             self.run_id,
-            PROVIDER,
-            NODE,
+            self.lane.provider,
+            self.node,
             "llm",
             1,
             False,
@@ -189,10 +246,15 @@ class GroqAsk:
             error_id=error_id,
         )
 
+    def recovered(self) -> None:
+        """What failed was made good elsewhere: its error rows are marked recovered."""
+        for problem in self._problems.values():
+            problem.recovered()
+
     def _problem(self, exc: Exception) -> int | None:
         cause = f"{type(exc).__name__}: {exc}"
         if cause not in self._problems:
-            self._problems[cause] = Problem(self.repo, self.run_id, NODE, NODE)
+            self._problems[cause] = Problem(self.repo, self.run_id, self.node, self.node)
         return self._problems[cause].failed(exc)
 
     def _content(self, r, entry: list, budget: int) -> str:
@@ -201,7 +263,9 @@ class GroqAsk:
         used = int(((data.get("usage") or {}).get("total_tokens")) or budget)
         with self._lock:
             entry[1] = used
-        self.repo.record_usage(self.run_id, TOKENS, NODE, "tokens", used, cached=False)
+        self.repo.record_usage(
+            self.run_id, self.lane.tokens, self.node, "tokens", used, cached=False
+        )
         choice = (data.get("choices") or [{}])[0]
         content = ((choice.get("message") or {}).get("content")) or ""
         finish = choice.get("finish_reason")

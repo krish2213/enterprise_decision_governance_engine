@@ -38,6 +38,10 @@ services:
         value: openai/gpt-oss-120b
       - key: GROQ_API_KEY # without it every run reads "Not cross-checked"
         sync: false
+      - key: GROQ_WRITER_MODEL # words the Result page (decision 0021)
+        value: qwen/qwen3.8-27b
+      - key: GROQ_API_KEY_2 # the writers' key; empty: GROQ_API_KEY is used
+        sync: false
       - key: EDGE_DAILY_RUN_CAP
         value: "5"
       - key: EDGE_TRUSTED_PROXIES # 1 for direct calls to Render (E1, checked with

@@ -73,7 +73,18 @@ def failure_view(run: dict, owner: bool) -> dict | None:
 
 # ── a stopped run has no result ──
 _RESULT_ARTIFACTS = frozenset(
-    ("pipeline", "outcome", "report", "outreach", "override", "partial_report", "review", "scoring")
+    (
+        "pipeline",
+        "outcome",
+        "report",
+        "outreach",
+        "override",
+        "partial_report",
+        "review",
+        "scoring",
+        "result_lines",
+        "contacts",
+    )  # fmt: skip
 )
 _RESULT_STEPS = frozenset(("outcome", "review", "approver_note", "outreach_generation"))
 _OUTCOME_EVENTS = frozenset(("first_outcome", "final_outcome"))

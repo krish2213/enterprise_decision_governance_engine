@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, BeforeValidator, Field
 
 from edge.needs import (
     ClientFact,
@@ -11,6 +13,10 @@ from edge.needs import (
     SupplierRequirement,
     TimingSignal,
 )
+
+# What the agent found and why it matters, for the lines on the Result page (decision 0021).
+# Background only: a missing or odd one is empty, never an unreadable reply.
+ContextNote = Annotated[str, BeforeValidator(lambda v: v if isinstance(v, str) else "")]
 
 
 class CompanyContext(BaseModel):
@@ -26,6 +32,7 @@ class CompanyContext(BaseModel):
     services: list[Service] = Field(default_factory=list)
     credentials: list[Credential] = Field(default_factory=list)
     limits: list[PrincipalLimit] = Field(default_factory=list)
+    context_note: ContextNote = ""
 
 
 class ClientContext(BaseModel):
@@ -40,6 +47,7 @@ class ClientContext(BaseModel):
     requirements: list[SupplierRequirement] = Field(default_factory=list)
     facts: list[ClientFact] = Field(default_factory=list)
     timing_signals: list[TimingSignal] = Field(default_factory=list)
+    context_note: ContextNote = ""
 
 
 class NeedMatchResult(BaseModel):
@@ -48,6 +56,7 @@ class NeedMatchResult(BaseModel):
 
     need_matches: list[NeedMatch] = Field(default_factory=list)
     requirement_checks: list[RequirementCheck] = Field(default_factory=list)
+    context_note: ContextNote = ""
 
 
 class ApproverNote(BaseModel):
@@ -58,6 +67,7 @@ class ApproverNote(BaseModel):
     verify_first: list[str] = Field(
         default_factory=list, description="Up to 3 facts the approver should confirm first"
     )
+    context_note: ContextNote = ""
 
 
 class ExecutiveReport(BaseModel):
@@ -67,6 +77,7 @@ class ExecutiveReport(BaseModel):
     target_client_summary: str
     suitability_statement: str
     positioning_note: str
+    context_note: ContextNote = ""
 
 
 class OutreachEmail(BaseModel):
@@ -85,15 +96,10 @@ class DecisionMakerOutreach(BaseModel):
     emails: list[OutreachEmail]
 
 
-class FirstCallQuestion(BaseModel):
-    about: str  # the open item's id (Q1..Qn), checked by code
-    question: str
-
-
 class OutreachReport(BaseModel):
     org_name: str
     principal_company_name: str
     generated_at: str
     decision_makers: list[DecisionMakerOutreach]
     outreach_strategy: str  # 1-2 sentence framing note for the sales team
-    first_call_questions: list[FirstCallQuestion] = []
+    context_note: ContextNote = ""

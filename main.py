@@ -3,6 +3,7 @@ import logging
 import os
 import sys
 import time
+from dataclasses import replace
 from datetime import datetime
 
 from crewai import LLM, Agent, Crew, Process, Task
@@ -18,10 +19,13 @@ from config import (
     groq_settings,
     research_enabled,
     review_debate_enabled,
+    writer_seconds,
+    writer_settings,
 )
-from edge import stop
+from edge import result_view, stop
 from edge.activity import disputed_kinds, found_by_tool
 from edge.calls import Problem
+from edge.contacts import contacts_for_run
 from edge.crosscheck import CHECKED, CROSS_CHECK_SECONDS, NOT_CHECKED, cross_check
 from edge.db import database_url
 from edge.endings import end_failed
@@ -49,19 +53,15 @@ from edge.needs import (
 from edge.outcome import PURSUE, QUALIFY, decide
 from edge.outreach import (
     DRAFT_NOTE,
-    MAX_QUESTIONS,
     NOT_GENERATED,
-    client_rejected_requirements,
-    keep_questions,
-    open_items,
     outreach_evidence,
     outreach_problems,
 )
 from edge.progress import research_step_fields, research_step_text
-from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
+from edge.prompts import CONTEXT_NOTE_RULE, NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
 from edge.public_view import cross_check_counts
 from edge.repository import get_repository
-from edge.research import Tools, added_items, research_step, unconfirmed_needs
+from edge.research import RESERVE_AFTER, Tools, added_items, research_step, unconfirmed_needs
 from edge.review import review
 from edge.run_context import RunContext, lookup, now_utc, register, unregister_run
 from edge.search import SerperClient, SerperPageReader, collected_links
@@ -69,6 +69,7 @@ from edge.sources import document_block, register_sources
 from edge.tool_env import tool_server_env
 from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
+from edge.writers import Writers, write_all
 from error_handler import (
     StageCriticalError,
     current_run_id,
@@ -456,10 +457,56 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             _state.setdefault("unreadable", agent or stage)
             return {}
 
+    _notes: dict[str, str] = {}  # what each agent found, for the writers
+
+    def _note(agent: str, data: dict) -> None:
+        text = " ".join(str(data.pop("context_note", None) or "").split())
+        if text:
+            _notes[agent] = text[:400]
+
+    def _writer_gemini(outcome_name: str, left: float):
+        """The writers' fallback: one try, no wait past their time limit, and never one of
+        the calls the outreach step needs."""
+        reserve = RESERVE_AFTER if outcome_name in OUTREACH_OUTCOMES else 0
+        if budget.remaining() - budget.config.safety_margin <= reserve:
+            return None
+        if budget.google_limit_hit():
+            return None
+        end = time.monotonic() + left
+
+        def pause(seconds: float) -> None:
+            if time.monotonic() + seconds > end:
+                raise TimeoutError("The writers have no time left to wait for Gemini.")
+            stop.wait(repo, run_id, seconds)
+
+        quick = LlmBudget(repo, run_id, config=replace(budget.config, waits=()), sleep=pause)
+        return budgeted_ask(_gemini_llm(), quick, valid=is_json_object)
+
+    def _write_lines(outcome_name: str) -> None:
+        """The Result page's lines (decision 0021). Without them, or for a part that could
+        not be written, the page shows plain lines made by code."""
+        try:
+            settings = writer_settings()
+            if settings is None:
+                return
+            view = result_view.load(repo, repo.get_run(run_id))
+            writers = Writers(
+                settings,
+                repo,
+                run_id,
+                gemini=lambda left: _writer_gemini(outcome_name, left),
+                seconds=writer_seconds(),
+            )
+            lines = write_all(writers, view, org_name, principal_company_name, _notes)
+            repo.save_artifact(run_id, result_view.LINES, lines)
+        except Exception as ex:  # recorded; the analysis goes on
+            log_error("writers", "writers", ex, _err_ctx, repo=repo)
+
     def _on_company_done(output):
         _contexts["company"] = _output_dict(
             output, "company_context_parse", "Principal Company Analyst"
         )
+        _note("company_analyst", _contexts["company"])
         # The scoring tool reads this stored copy; it never takes contexts from an agent.
         repo.save_artifact(run_id, "company_context", _contexts["company"])
         _emit(
@@ -493,6 +540,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         _contexts["client"] = _output_dict(
             output, "client_context_parse", "Client Context Synthesizer"
         )
+        _note("client_synthesizer", _contexts["client"])
         repo.save_artifact(run_id, "client_context", _contexts["client"])
         _emit(
             "client_synthesizer",
@@ -657,6 +705,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 requirement_checks=scored.get("requirement_checks") or [],
                 org=org_name,
             )
+            _note("scorer", scored)
             repo.save_artifact(run_id, "need_matrix", matrix)
             _state["need_matrix"] = matrix
             _state["evidence"] = evidence_summary(matrix)
@@ -847,7 +896,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "'target_long_term_potential' should reflect strategic growth trajectory, "
                     "not just current size.\n\n"
                     "Output exactly ONE valid JSON object with the 6 text keys plus 'needs', "
-                    "'facts' and 'timing_signals'. No duplicate structures, no extra keys, no "
+                    "'facts', 'timing_signals' and 'context_note'. No duplicate structures, no extra keys, no "
                     "backticks, no prose." + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 llm=llm(budget),
@@ -888,13 +937,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 ),
                 llm=llm(budget),
                 backstory=(
-                    "You are a senior B2B deal governance officer. The outcome was decided by "
-                    "fixed rules over verified evidence and reviewed by an Advocate and a "
-                    "Skeptic; you never change it. Your note tells the approver, in plain "
-                    "language, which findings carry the outcome, which are disputed or missing, "
-                    "and which facts to confirm before approving. You use no tools."
-                    + "\n\n"
-                    + UNTRUSTED_NOTICE
+                    "You are a senior B2B deal governance officer. The outcome is given to you "
+                    "and you never change it. Your note tells the approver, in plain language, "
+                    "which findings carry the outcome, what is not settled yet, and which facts "
+                    "to confirm before approving. You use no tools." + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 tools=[],
                 verbose=verbose,
@@ -917,10 +963,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "good as its usefulness to the sales team reading it — and sales teams need "
                     "clarity, including clear statements of what is not known.\n\n"
                     "The outcome (Pursue, Qualify Further, Monitor, Do Not Pursue or "
-                    "Insufficient Evidence) is decided by code from verified evidence and "
-                    "attached to your report by code. You never restate it as a different "
+                    "Insufficient Evidence) is given to you. You never restate it as a different "
                     "outcome and never invent a score or rating.\n\n"
-                    "ABSOLUTE RULE: no scores, percentages of fit, ratings or arrow marks (→). "
+                    "Never write scores, percentages of fit, ratings or arrow marks (→). "
                     "Revenue figures, company size, headcount, and factual business metrics are "
                     "fine.\n\n"
                     "Write the four narrative fields as follows:\n"
@@ -938,7 +983,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "make the lead worth revisiting.\n\n"
                     "Write as a senior analyst — precise, no filler, no internal scoring language. "
                     "Where evidence is missing, say what is not known. "
-                    "Output ONE valid JSON object with exactly the 4 narrative keys. "
+                    "Output ONE valid JSON object with the 4 narrative keys and context_note. "
                     "No backticks. START WITH { END WITH }" + "\n\n" + UNTRUSTED_NOTICE
                 ),
                 verbose=verbose,
@@ -1042,9 +1087,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "  long_term_positioning        : The company's strategic direction — what "
                     "market position is it building toward over the next 3-5 years?\n\n"
                     + SERVICE_RULES
+                    + CONTEXT_NOTE_RULE
                     + "RULES: Set missing text fields to 'not_available'. Never invent. "
                     "Output ONLY a valid JSON object with the 8 text keys plus 'services', "
-                    "'credentials' and 'limits'. No backticks."
+                    "'credentials', 'limits' and 'context_note'. No backticks."
                 ),
                 expected_output=(
                     "Valid JSON matching CompanyContext: 8 text fields (precise phrase or "
@@ -1116,8 +1162,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "  target_long_term_potential   : What does growth trajectory and strategic "
                     "direction suggest about long-term partnership value?\n\n"
                     + NEED_RULES
+                    + CONTEXT_NOTE_RULE
                     + "Output EXACTLY ONE valid JSON object with these 6 keys plus 'needs', "
-                    "'requirements', 'facts' and 'timing_signals'. "
+                    "'requirements', 'facts', 'timing_signals' and 'context_note'. "
                     "No duplicate structures. No extra keys. No backticks. No prose."
                 ),
                 expected_output=(
@@ -1148,8 +1195,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "'services' and 'credentials' lists of the CompanyContext in your task "
                     "context. Call no tool.\n\n"
                     + NEED_MATCH_RULES
-                    + "Output ONLY a JSON object with the keys 'need_matches' and "
-                    "'requirement_checks'. No backticks. No prose."
+                    + CONTEXT_NOTE_RULE
+                    + "Output ONLY a JSON object with the keys 'need_matches', "
+                    "'requirement_checks' and 'context_note'. No backticks. No prose."
                 ),
                 expected_output=(
                     "A JSON object matching NeedMatchResult: 'need_matches', one object per need "
@@ -1467,31 +1515,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             # Both explain the code-decided outcome; neither can change it.
             _current_stage = "stage2_running"
             outcome = _state["outcome"]
+            run_row = repo.get_run(run_id)
             findings = wrap(
                 json.dumps(
-                    {
-                        "outcome": outcome["outcome"],
-                        "rule": outcome["rule_text"],
-                        "why": outcome["reason"],
-                        "need_counts": outcome["counts"],
-                        "deal_breaker_checks": {
-                            k: v.get("status") for k, v in outcome["deal_breakers"].items()
-                        },
-                        "supplier_requirements": [
-                            f"{r['id']} ({r['level']}, {r['status']}"
-                            + (f", {r['basis']}" if r.get("basis") else "")
-                            + f"): {r['statement']}"
-                            for r in outcome.get("requirements") or []
-                        ],
-                        "gaps": [g["text"] for g in outcome["gaps"]],
-                        "could_change": [c["text"] for c in outcome.get("could_change") or []],
-                        "disputed": [
-                            f"{c['item']} ({c['role']}): {c['reason']}"
-                            for c in result_review.get("accepted") or []
-                        ],
-                        "cross_check": _state["check_status"],
-                        "rejected_by_cross_check": result_cc["rejected_items"],
-                    },
+                    result_view.findings(result_view.load(repo, run_row)),
                     ensure_ascii=False,
                     indent=1,
                 ),
@@ -1500,19 +1527,20 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             stage2_out: dict = {}
             task_audit = Task(
                 description=(
-                    f"Write the approver note for {org_name}. The outcome below was decided "
-                    "by fixed rules over verified evidence; do not change, restate or "
-                    "second-guess it as a different outcome.\n\n"
+                    f"Write the approver note for {org_name}. The outcome below is final; do "
+                    "not change it or restate it as a different outcome. Clients read this "
+                    "note too: write only about the two companies, never about how the "
+                    "analysis was made or checked.\n\n"
                     f"FINDINGS:\n{findings}\n\n"
                     "note: 3 to 5 sentences in plain business language: what the outcome rests "
-                    "on, which findings are disputed or missing, and what that means for the "
-                    "decision.\n"
+                    "on, what is not settled yet, and what that means for the decision.\n"
                     "verify_first: up to 3 short facts the approver should confirm before "
-                    "approving, taken from the gaps, disputes and could_change (the items "
-                    "that would change the outcome come first).\n"
-                    "Output ONLY a JSON object with keys 'note' and 'verify_first'. No backticks."
+                    "approving, taken from still_open and speaks_against_it, in that order.\n"
+                    + CONTEXT_NOTE_RULE
+                    + "Output ONLY a JSON object with keys 'note', 'verify_first' and "
+                    "'context_note'. No backticks."
                 ),
-                expected_output="A JSON object matching ApproverNote: note, verify_first.",
+                expected_output="A JSON object matching ApproverNote: note, verify_first, context_note.",
                 output_pydantic=ApproverNote,
                 agent=auditor_agent,
                 callback=lambda out: stage2_out.__setitem__("note", out),
@@ -1522,24 +1550,26 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             task_report = Task(
                 description=(
                     f"Write the short executive report for {org_name}.\n\n"
-                    f"FINDINGS (decided by code; the outcome is attached by code):\n{findings}\n\n"
+                    f"FINDINGS (the outcome is final):\n{findings}\n\n"
                     "Write four narrative fields from the CompanyContext and ClientContext in "
                     "your task context, for a sales lead. Senior analyst tone: precise, direct, "
                     "no filler; state plainly what the evidence does not show. No scores, "
-                    "ratings or arrow marks.\n"
+                    "ratings or arrow marks. Clients read this report too: write only about the two "
+                    "companies, never about how the analysis was made or checked.\n"
                     "principal_company_summary (2-3 sentences): the principal as a commercial "
                     "actor — the pain it solves, its ideal client, its differentiation, its scale.\n"
                     "target_client_summary (2-3 sentences): the client as a buyer — its current "
                     "pressure, procurement and compliance environment, financial posture, scale.\n"
                     "suitability_statement (3-4 sentences): where fit exists and where the gaps "
-                    "are, consistent with the outcome and the need counts above.\n"
+                    "are, consistent with the outcome and the findings above.\n"
                     "positioning_note (2-3 sentences): for Pursue or Qualify Further, how to "
                     "position the offer and pre-empt objections; otherwise, what would make the "
                     "lead worth revisiting.\n"
-                    "Output ONE JSON object with exactly these 4 keys. No backticks. "
+                    + CONTEXT_NOTE_RULE
+                    + "Output ONE JSON object with exactly these 5 keys. No backticks. "
                     "START WITH { END WITH }"
                 ),
-                expected_output="A JSON object matching ExecutiveReport: the 4 narrative fields.",
+                expected_output="A JSON object matching ExecutiveReport: the 4 narrative fields and context_note.",
                 output_pydantic=ExecutiveReport,
                 agent=reporting_agent,
                 context=[task_company, task_client_synthesize],
@@ -1560,8 +1590,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             stage2.kickoff()
             note = _output_dict(stage2_out.get("note"), "approver_note_parse")
             report_fields = _output_dict(stage2_out.get("report"), "report_parse")
+            _note("auditor", note)
+            _note("reporter", report_fields)
             if not note.get("note") or not all(
-                report_fields.get(k) for k in ExecutiveReport.model_fields
+                report_fields.get(k) for k in ExecutiveReport.model_fields if k != "context_note"
             ):
                 raise _stop_with.get("unreadable") or UnreadableReply(
                     "The approver note or the report could not be read."
@@ -1580,6 +1612,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             }
             repo.save_artifact(run_id, "report", report)
             _emit("reporter", "reasoning", "Executive report complete", "milestone", {})
+            _write_lines(outcome["outcome"])
             _log_stage("Approver Note and Report — Complete")
             _current_stage = "stage2_complete"
 
@@ -1596,7 +1629,6 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "tool_start",
                 )
 
-                items = open_items(outcome, matrix, client_rejected_requirements(matrix, result_cc))
                 # The verified items the emails may rest on, by id (owner, 2026-12-26).
                 evidence = outreach_evidence(matrix, set(outcome.get("disputed") or []))
 
@@ -1633,17 +1665,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                             "STEP 3 — Write outreach_strategy: 1-2 sentences for the sales team "
                             "explaining the overall approach — which role to contact first and why, "
                             "and what the key commercial angle is for this specific account.\n\n"
-                            "STEP 4 — Write first_call_questions from the OPEN ITEMS below (facts "
-                            "the evidence does not settle, in order: first what blocks the outcome, then what "
-                            "could change it, then other gaps). "
-                            f"One question for each of the first {MAX_QUESTIONS} items, earlier items "
-                            'first. Each is {"about": "<item id, e.g. Q1>", "question": '
-                            '"<one plain question to ask the client on a first call that would '
-                            "settle it>\"}. The question must be about that item's own subject (the "
-                            "need, signal or check it names), not a neighbouring item. Ask about "
-                            "the client's situation, never about EDGE, "
-                            "rules or the cross-check. No open items: an empty list.\n"
-                            f"OPEN ITEMS:\n{wrap(json.dumps(items, ensure_ascii=False), 'derived_findings')}\n\n"
+                            + CONTEXT_NOTE_RULE
+                            + "\n"
                             "EVIDENCE (verified items with ids; seller = the principal's services "
                             "and held credentials, prospect = the client's needs, facts, "
                             "requirements and timing signals):\n"
@@ -1678,7 +1701,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         expected_output=(
                             "A single valid JSON object matching OutreachReport schema: "
                             "org_name, principal_company_name, generated_at, outreach_strategy, "
-                            "first_call_questions (list of {about, question}), "
+                            "context_note, "
                             "and decision_makers (list of 2 DecisionMakerOutreach objects, each with "
                             "role_title, role_rationale, and emails list of 3 OutreachEmail objects "
                             "with subject, body, email_type, email_number and based_on)."
@@ -1726,7 +1749,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     except Exception as ex:
                         draft_error, outreach_result_json = ex, None
                     problems = (
-                        outreach_problems(outreach_result_json, items, evidence)
+                        outreach_problems(outreach_result_json, evidence)
                         if outreach_result_json
                         else ["the reply could not be read as an outreach draft"]
                     )
@@ -1758,20 +1781,25 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         "status": "not_generated",
                         "message": f"{NOT_GENERATED}: {'; '.join(problems)}",
                         "decision_makers": [],
-                        "first_call_questions": [],
                     }
                     _state["outreach_error"] = outreach_payload["message"]
                     _log_stage("Outreach Drafting — Failed")
                 else:
                     outreach_payload = outreach_result_json
-                    # Only questions about a listed open item are kept (code check).
-                    kept, dropped = keep_questions(
-                        outreach_payload.get("first_call_questions") or [], items
-                    )
-                    outreach_payload["first_call_questions"] = kept
-                    outreach_payload["first_call_questions_dropped"] = dropped
+                    outreach_payload.pop("context_note", None)
                     outreach_payload["_note"] = DRAFT_NOTE
                 repo.save_artifact(run_id, "outreach", outreach_payload)
+                # Code, not AI. Whatever it finds or fails to find changes nothing else.
+                contacts = contacts_for_run(
+                    repo,
+                    run_id,
+                    org_name,
+                    SerperClient(repo=repo, run_id=run_id),
+                    SerperPageReader(repo=repo, run_id=run_id),
+                    matrix,
+                    result_research,
+                )
+                repo.save_artifact(run_id, result_view.CONTACTS, contacts)
 
                 _emit(
                     "outreach_strategist",
@@ -1780,9 +1808,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     if problems
                     else f"Outreach sequence saved — available at /api/runs/{run_id}/outreach",
                     "error" if problems else "milestone",
-                    {"status": "failed"}
-                    if problems
-                    else {"questions": len(outreach_payload["first_call_questions"])},
+                    {"status": "failed" if problems else "drafted"},
                 )
                 _current_stage = "stage3_complete"
 

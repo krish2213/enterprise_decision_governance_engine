@@ -609,7 +609,8 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
 
     ids = [r["run_id"] for r in runs]
     arts = repo.artifacts_for(
-        ids, ("pipeline", "need_matrix", "cross_check", "research", "outcome", "zoho")
+        ids,
+        ("pipeline", "need_matrix", "cross_check", "research", "outcome", "zoho", "result_lines"),
     )
     states = repo.states_for(ids)
     rows = []
@@ -632,7 +633,7 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
                 "evidence_strength": evidence_strength(cc, matrix),
             }
             | research_row(a.get("research"))
-            | outcome_row(a.get("outcome"), matrix, cc)
+            | outcome_row(a.get("outcome"), matrix, cc, a.get("result_lines"))
         )
         rows.append(row)
     return rows
@@ -831,8 +832,29 @@ def _run_extras(repo, run_id: str, payload: dict) -> dict:
         "crm_lead": crm_lead(zoho),
         "reasons": reasons(cc, matrix, outcome, links),
         "final": _final(repo, run),
-        "agent_results": _agent_results(repo, run, repo.get_state(run_id)),
+        "agent_results": (times := _agent_results(repo, run, repo.get_state(run_id))),
+        "result": _result(repo, run, times, links),
     }
+
+
+def _result(repo, run: dict, times: list[dict], links: list[dict]) -> dict | None:
+    """What the Result page shows (edge/result_view.py), and the latest finished analysis of
+    the same prospect and selling company when this is not it. None until there is a result."""
+    from edge import result_view, run_list
+
+    if run_list.kind(run["status"]) not in ("waiting", "decided"):
+        return None
+    key = run_list.prospect_key(run["org_name"], run["principal_name"])
+    heads, _ = _visible_heads(_repo())
+    latest = run_list.latest_finished(
+        [h for h in heads if run_list.prospect_key(h["org_name"], h["principal_name"]) == key]
+    )
+    other = None
+    if latest and latest["run_id"] != run["run_id"]:
+        outcome = repo.get_artifact(latest["run_id"], "outcome") or {}
+        other = {"run_id": latest["run_id"], "created_at": latest["created_at"],
+                 "outcome": outcome.get("outcome")}  # fmt: skip
+    return result_view.public(result_view.load(repo, run, times, links)) | {"latest": other}
 
 
 def _final(repo, run: dict) -> dict:
@@ -1235,34 +1257,19 @@ def get_outreach(org_name):
 
 
 @app.route("/api/runs/<run_id>/outreach", methods=["GET"])
+@require_access
 def get_run_outreach(run_id):
-    """Outreach JSON of this run, if it was drafted. Approval and the UI use this, never
-    the company's latest run (owner, 2026-12-26). With the code, any run; without it, a
-    public sample only, and a private run answers like a missing one."""
+    """This run's email drafts and the contact details found for it. Signed-in people only,
+    also for a public sample (owner, 2027-01-02). The first-call questions are in the run's
+    `result`, for every analysis."""
     run = _repo().get_run(run_id)
-    if not _visible(run):
+    if not run:
         return _run_not_found()
     repo = view_of(_repo(), run)
     data = repo.get_artifact(run_id, "outreach")
     if data is None:
         return jsonify({"error": "No outreach found for this run."}), 404
-    return jsonify(_with_question_changes(repo, run_id, data))
-
-
-def _with_question_changes(repo, run_id: str, data: dict) -> dict:
-    """Each first-call question with its item and the outcome change stored for it
-    (owner, 2026-12-27). Built from stored data; nothing is recomputed by the rules."""
-    from edge.outreach import client_rejected_requirements, question_changes
-
-    outcome = repo.get_artifact(run_id, "outcome")
-    if not outcome or not data.get("first_call_questions"):
-        return data
-    matrix = repo.get_artifact(run_id, "need_matrix")
-    cc = repo.get_artifact(run_id, "cross_check")
-    questions = question_changes(
-        data["first_call_questions"], outcome, matrix, client_rejected_requirements(matrix, cc)
-    )
-    return data | {"first_call_questions": questions}
+    return jsonify(data | {"contacts": repo.get_artifact(run_id, "contacts")})
 
 
 @app.route("/healthz", methods=["GET"])

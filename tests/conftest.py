@@ -79,7 +79,8 @@ def _no_network(monkeypatch):
 def _no_live_groq(monkeypatch):
     """main.py and api.py load .env on import; a developer's Groq key must never make a
     unit test call Groq. Tests that need the cross-check set fake settings themselves."""
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    for name in ("GROQ_API_KEY", "GROQ_API_KEY_2"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

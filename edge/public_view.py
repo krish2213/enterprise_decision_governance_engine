@@ -192,6 +192,8 @@ def redact_status(payload: dict) -> dict:
         ]
     if out.get("stopped_by"):
         out["stopped_by"] = None
+    if (out.get("pipeline_output") or {}).get("outreach"):  # drafts are for signed-in people
+        out["pipeline_output"] = {**out["pipeline_output"], "outreach": None}
     out["audit"] = redact_audit(out.get("audit") or [])
     return out
 

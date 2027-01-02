@@ -148,7 +148,7 @@ def _whole(name: str, default: int, minimum: int = 0) -> int:
 
 @dataclass(frozen=True)
 class GroqSettings:
-    """The Groq cross-check (decision 0012). Limits come from the owner's Groq console
+    """One model on Groq: the cross-check's, or the writers'. Limits come from the owner's Groq console
     (free plan, checked 2026-12-25 for openai/gpt-oss-120b) and live here, not in code."""
 
     api_key: str
@@ -188,9 +188,44 @@ def groq_settings() -> GroqSettings | None:
     return s
 
 
+# One writer call (edge/writers.py): a short JSON reply, and no long wait for it.
+WRITER_REPLY_TOKENS = 1600
+WRITER_CALL_SECONDS = 20
+
+
+def writer_settings() -> GroqSettings | None:
+    """The model that words the Result page (decision 0021), on Groq. None when
+    GROQ_WRITER_MODEL or a key is not set: the lines are then plain ones made by code. Its
+    key is GROQ_API_KEY_2, or GROQ_API_KEY when that is empty. It has the same GROQ_ limits
+    as the cross-check, counted apart: Groq limits each model on its own."""
+    model = os.getenv("GROQ_WRITER_MODEL", "").strip()
+    key = os.getenv("GROQ_API_KEY_2", "").strip() or os.getenv("GROQ_API_KEY", "").strip()
+    if not key or not model:
+        return None
+    tpm = _whole("GROQ_TPM_LIMIT", 8000, 1)
+    return GroqSettings(
+        api_key=key,
+        model=model,
+        rpm=_whole("GROQ_RPM_LIMIT", 10, 1),
+        rpd=_whole("GROQ_DAILY_REQUEST_LIMIT", 100, 1),
+        tpm=tpm,
+        tpd=_whole("GROQ_DAILY_TOKEN_LIMIT", 200000, 1),
+        max_request_tokens=min(_whole("GROQ_MAX_REQUEST_TOKENS", 5000, 1000), tpm),
+        max_output_tokens=WRITER_REPLY_TOKENS,
+        reasoning_effort="none",
+        timeout_seconds=WRITER_CALL_SECONDS,
+    )
+
+
+def writer_seconds() -> int:
+    """EDGE_WRITER_SECONDS: the time all five writer calls share, retries and the Gemini
+    fallback included. What is not written by then gets a plain line made by code."""
+    return _whole("EDGE_WRITER_SECONDS", 90, 1)
+
+
 def models_in_use() -> list[str]:
     """The AI models an analysis uses now, by name only: Gemini always, the cross-check's
-    when it is on. A model without a name here is shown by its id."""
+    and the writers' when they are on. A model without a name here is shown by its id."""
     names = ["Google Gemini"]
     try:
         groq = groq_settings()
@@ -198,4 +233,10 @@ def models_in_use() -> list[str]:
         groq = None
     if groq:
         names.append("OpenAI GPT-OSS" if "gpt-oss" in groq.model else groq.model)
+    try:
+        writer = writer_settings()
+    except ConfigError:  # the writers cannot run with these settings
+        writer = None
+    if writer:
+        names.append("Qwen" if "qwen" in writer.model.lower() else writer.model)
     return names

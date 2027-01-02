@@ -136,3 +136,9 @@ REVIEW_TASK = (
     "agree with a finding, do not challenge it; an empty challenge list is a good answer "
     "when nothing is wrong. Output JSON only."
 )
+
+# Every agent with a typed reply adds one (decision 0021): background for the writers.
+CONTEXT_NOTE_RULE = (
+    "context_note: 1 to 2 clean sentences on what you found and why it matters for this "
+    "prospect. Plain words, no ids.\n"
+)

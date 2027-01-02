@@ -4,15 +4,183 @@ import { Link } from 'react-router-dom'
 import Loading from '../components/Loading'
 import PageFailure from '../components/PageFailure'
 import Status from '../components/Status'
-import { longDate, sentence } from '../lib/format'
-import { conditionWords, holdWords, plainText, reasonWords } from '../lib/plain'
-import { sourceOf } from '../lib/sources'
+import { countWord, longDate, plural, sentence, shortDate } from '../lib/format'
+import { conditionWords, holdWords, matchTitle, plainText, reasonWords } from '../lib/plain'
+import { itemOf, sourceOf } from '../lib/sources'
 import { useApi } from '../lib/useApi'
-import { ErrorRows, Gauge, claimRows, headline } from './Result'
 
 // The PDFs: the final report (design: Report1 and Report2), and the error log. Each is a
 // page laid out for A4 print; "Download PDF" opens the browser's print dialog, where
 // "Save as PDF" makes the file. Only stored data, no code, keys or whole documents.
+
+// One honest headline per outcome, true for every rule that can lead to it.
+function headline(outcome, org, principal) {
+  const o = org || 'The prospect'
+  const p = principal || 'your company'
+  const rule = outcome?.rule
+  switch (outcome?.outcome) {
+    case 'Pursue':
+      return ['Worth pursuing now.', `${o} has a stated priority that ${p} meets in full, a current sign that it is buying, and no deal-breaker was found.`]
+    case 'Qualify Further':
+      return ['Worth a conversation. Not proven yet.', `Nothing rules ${o} out, but something the outcome needs is still open. The items below say what.`]
+    case 'Monitor':
+      return ['A fit, but not the right time yet.', `${p} meets a stated priority of ${o}, but nothing confirms that ${o} is buying now.`]
+    case 'Do Not Pursue':
+      if (rule === 1) return ['Not a fit.', 'A deal-breaker was proven.']
+      if (rule === 3) return ['Not a fit.', `None of ${o}\u2019s needs match what ${p} offers.`]
+      return ['Not a fit.', 'A deal-breaker was proven, or none of the needs match.']
+    case 'Insufficient Evidence':
+      return ['Not enough evidence to judge.', `No need of ${o} could be verified from the sources collected.`]
+    default:
+      return null
+  }
+}
+
+// ── evidence strength gauge (centre 200,200, radius 140) ──
+function pt(p) {
+  const a = Math.PI * (1 - p / 100)
+  return [200 + 140 * Math.cos(a), 200 - 140 * Math.sin(a)]
+}
+function arc(p0, p1) {
+  const [x0, y0] = pt(p0)
+  const [x1, y1] = pt(p1)
+  return `M${x0.toFixed(1)} ${y0.toFixed(1)} A140 140 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`
+}
+const BANDS = [
+  ['Low', 0, 49.4, [84, 84, 'end']],
+  ['Medium', 50.6, 79.2, [274, 54, 'start']],
+  ['High', 80.8, 100, [356, 149, 'start']],
+]
+
+function Gauge({ strength, rejectedMatches, run }) {
+  if (!strength || strength.percent == null) {
+    return (
+      <div className="gauge">
+        <h2 className="h-sm">Evidence strength</h2>
+        <p className="gauge-none">Not measured</p>
+        <p className="gauge-note">{strength?.reason ? plainText(strength.reason, run) : 'This run has no record of it.'}</p>
+      </div>
+    )
+  }
+  const p = Math.max(0, Math.min(100, strength.percent))
+  return (
+    <div className="gauge">
+      <h2 className="h-sm">Evidence strength</h2>
+      <svg viewBox="0 0 400 216" role="img" aria-label={`Evidence strength ${p} percent, ${strength.band}`} className="gauge-svg">
+        {BANDS.map(([n, a, b]) => (
+          <path key={`bg${n}`} d={arc(a, b)} fill="none" stroke="#DCE0EA" strokeWidth="24" />
+        ))}
+        {BANDS.map(([n, a, b], i) =>
+          p > a ? <path key={`f${n}`} d={arc(a, Math.min(p, b))} fill="none" stroke="#14121F" strokeWidth="24" pathLength="100" strokeDasharray="100 100" className={`g${Math.min(i, 2)}`} /> : null,
+        )}
+        {BANDS.map(([n, , , [x, y, anchor]]) => (
+          <text key={`t${n}`} x={x} y={y} textAnchor={anchor} fontSize="17" fontWeight={n === strength.band ? 700 : 400} fill={n === strength.band ? '#14121F' : '#565268'}>
+            {n}
+          </text>
+        ))}
+        <g className="needle" style={{ transform: `rotate(${(p * 1.8).toFixed(1)}deg)`, transformOrigin: '200px 200px' }}>
+          <path d="M200 194 L88 200 L200 206 Z" fill="#FF4D2E" />
+        </g>
+        <circle cx="200" cy="200" r="11" fill="#14121F" />
+      </svg>
+      <p className="gauge-pc num">{p}%</p>
+      <p className="gauge-note">
+        {run?.checker ? 'The second model' : 'Quality Assurance'} confirmed {strength.confirmed} of {strength.total} claims.
+        {rejectedMatches > 0 && ` It rejected ${countWord(rejectedMatches, false)} ${plural(rejectedMatches, 'match', 'matches')}.`} This measures proof, not the chance of winning {run?.org_name || 'the prospect'}.
+      </p>
+    </div>
+  )
+}
+
+const strip = (t) => String(t || '').replace(/^(Confirmed|Not supported):\s*/, '')
+
+// One row per item: what is proven first, then what is not, the deciding blocker first.
+function claimRows(run) {
+  const m = run.need_matrix
+  const r = run.reasons || {}
+  const services = Object.fromEntries((m?.services || []).map((s) => [s.id, s]))
+  const rows = []
+  const used = new Set()
+  for (const g of r.go_ahead || []) {
+    const it = itemOf(m, g.item)
+    let title = it?.statement || plainText(strip(g.text), run)
+    let sub = ''
+    let quote = it?.quote
+    let extra = ''
+    if (g.kind === 'need') {
+      sub = it?.found_by === 'researcher' ? 'Found by the Researcher' : it?.kind === 'stated_priority' ? 'A stated priority' : 'Mentioned in passing'
+    } else if (g.kind === 'match') {
+      const s = services[it?.match?.service_id]
+      title = s ? matchTitle(s.statement, it?.statement) : plainText(strip(g.text), run)
+      sub = `${it?.match?.label || 'A'} match, confirmed`
+      quote = s?.quote || quote
+    } else if (g.kind === 'timing') {
+      title = g.statement || title
+      sub = g.month ? 'Dated within the timing window' : 'No date stated'
+      extra = g.month || ''
+    } else if (g.kind === 'requirement' && String(g.claim_id || '').endsWith(':seller')) {
+      sub = `${run.principal_name || 'Your company'} meets it, confirmed`
+    }
+    let sourceId = it?.source_id || g.source_id
+    if (g.kind === 'deal_breaker' && g.item === 'size') {
+      const size = run.outcome?.deal_breakers?.size
+      sub = 'Company size, confirmed'
+      quote = size?.quote || quote
+      sourceId = size?.source_id || sourceId
+    }
+    const key = `${g.kind}|${g.item}`
+    if (used.has(key)) continue
+    used.add(key)
+    const src = g.kind === 'match' ? null : sourceOf(run, sourceId)
+    rows.push({ key, proven: true, title, sub, quote, src, extra })
+  }
+  for (const l of r.left_out || []) {
+    if (l.kind !== 'need') continue
+    const it = itemOf(m, l.item)
+    const priority = it?.kind === 'stated_priority'
+    rows.push({
+      key: `left|${l.item}`,
+      proven: true,
+      title: it?.statement || plainText(strip(l.text), run),
+      sub: priority ? 'Real priority, no match yet' : 'Real need, no match yet',
+      quote: it?.quote,
+      src: sourceOf(run, it?.source_id || l.source_id),
+    })
+  }
+  for (const h of r.hold_back || []) {
+    rows.push({
+      key: `hold|${h.item}|${h.text}`,
+      proven: false,
+      title: holdWords(h, run),
+      sub: h.deciding ? 'This holds the outcome back' : h.basis === 'cross_check' ? 'Not proven yet' : 'Still open',
+      why: h.why ? plainText(h.why, run, { model: true }) : null,
+      whyBy: h.why && h.basis === 'cross_check' ? 'Finding of Quality Assurance' : '',
+    })
+  }
+  return rows
+}
+
+// ── the error log (safe rows only: time, stage, agent, type, message) ──
+function ErrorRows({ rows }) {
+  if (!rows.length) return <p className="muted">No errors were recorded.</p>
+  return (
+    <ol className="errlog">
+      {rows.map((r, i) => (
+        <li key={i}>
+          <p className="num muted">
+            {shortDate(r.timestamp)}
+            {r.stage ? ` \u00b7 ${r.stage}` : ''}
+            {r.agent ? ` \u00b7 ${r.agent}` : ''}
+          </p>
+          <p className="wrap-any">
+            {r.error_type ? `${r.error_type}: ` : ''}
+            {r.message}
+          </p>
+        </li>
+      ))}
+    </ol>
+  )
+}
 
 // A string for a CSS `content` value: quotes, backslashes and line breaks escaped.
 const cssString = (t) => `"${String(t || '').replace(/[<>]/g, '').replace(/[\\"]/g, '\\$&').replace(/[\r\n]+/g, ' ')}"`
@@ -116,7 +284,6 @@ function decisionWords(run) {
 export function ReportPage({ runId }) {
   const id = encodeURIComponent(runId)
   const run = useApi(`/api/runs/${id}`)
-  const outreach = useApi(`/api/runs/${id}/outreach`)
   if (run.error) return <PageFailure error={run.error} onRetry={run.reload} />
   if (!run.data) return <Loading process="report" />
   const r = { ...run.data, checker: 'the second model' }
@@ -131,7 +298,7 @@ export function ReportPage({ runId }) {
   const notProven = (r.reasons?.hold_back || []).map((h) => holdWords(h, r))
   const rejectedMatches = (r.reasons?.hold_back || []).filter((h) => h.kind === 'match' && h.basis === 'cross_check').length
   const could = (o?.could_change || []).filter((c) => c.if && c.outcome)
-  const questions = outreach.data?.first_call_questions || []
+  const questions = r.result?.questions || []
   const dec = decisionWords(r)
   const status = { awaiting_approval: 'Waiting for a decision', approved: 'Approved', completed: 'Approved', rejected: 'Rejected', failed: 'Stopped with an error', stopped: 'Stopped' }[r.status] || sentence(r.status)
   const footer = `${r.org_name}${r.principal_name ? ` for ${r.principal_name}` : ''}, run ${String(r.run_id).slice(0, 8)}`
@@ -284,7 +451,7 @@ export function ReportPage({ runId }) {
             <ol className="doc-ol">
               {questions.map((q) => (
                 <li key={q.about} className="wrap-any">
-                  {plainText(q.question, r, { model: true })}
+                  {q.question}
                 </li>
               ))}
             </ol>

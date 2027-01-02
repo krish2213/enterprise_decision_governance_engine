@@ -1,6 +1,6 @@
-"""First-call questions: open items in, only questions about listed items out."""
+"""The open items of an outcome, and what the first call should settle."""
 
-from edge.outreach import MAX_QUESTIONS, keep_questions, open_items
+from edge.outreach import MAX_QUESTIONS, open_items, question_items
 
 OUTCOME = {
     "could_change": [{"text": "If N1 is cleared of its dispute: Pursue (rule 6)."}],
@@ -25,28 +25,32 @@ def test_no_open_items():
     assert open_items({}) == []
 
 
-def test_only_questions_about_listed_items_are_kept():
-    items = open_items(OUTCOME)
-    kept, dropped = keep_questions(
-        [
-            {"about": "q2", "question": "Is  a cloud move planned?"},
-            {"about": "Q2", "question": "Second on the same item"},
-            {"about": "Q9", "question": "Made-up item"},
-            {"about": "Q1", "question": ""},
+def kinds(outcome, matrix=None, rejected=frozenset()):
+    return [(i["id"], i["kind"], i["outcome"]) for i in question_items(outcome, matrix, rejected)]
+
+
+NEEDS = {"needs": [{"id": "N1", "statement": "Cut waste", "match": {"label": "Partial"}}]}
+
+
+def test_question_items_say_what_to_settle_and_the_best_outcome_the_rules_stored():
+    outcome = {
+        "outcome": "Qualify Further",
+        "could_change": [
+            {"item": "N1", "text": "a", "kind": "need", "outcome": o}
+            for o in ("Do Not Pursue", "Monitor", "Pursue")
         ],
-        items,
-    )
-    assert kept == [
-        {
-            "about": "Q2",
-            "open_item": "N2 is Unknown: cloud migration",
-            "question": "Is a cloud move planned?",
-        }
-    ]
-    assert dropped == 3
+        "gaps": [{"kind": "size", "text": "No quoted headcount; not checked."}],
+    }
+    assert kinds(outcome, NEEDS) == [("Q1", "need", "Pursue"), ("Q2", "size", None)]
+    worse = outcome | {"could_change": [{"item": "N1", "text": "a", "outcome": "Do Not Pursue"}]}
+    assert kinds(worse, NEEDS)[0][2] is None  # a worse result is never held out as a prospect
 
 
-def test_at_most_five_questions():
-    items = [{"id": f"Q{i}", "text": f"gap {i}"} for i in range(1, 9)]
-    kept, dropped = keep_questions([{"about": i["id"], "question": "q"} for i in items], items)
-    assert len(kept) == MAX_QUESTIONS and dropped == 3
+def test_there_is_always_something_to_ask():
+    assert kinds({"outcome": "Insufficient Evidence"}, {})[0] == ("Q1", "no_need", None)
+    assert kinds({"outcome": "Pursue"}, NEEDS) == [("Q1", "next", None)]
+
+
+def test_at_most_five_question_items():
+    gaps = [{"kind": "need", "id": f"N{i}", "text": f"gap {i}"} for i in range(1, 9)]
+    assert len(question_items({"gaps": gaps}, NEEDS)) == MAX_QUESTIONS

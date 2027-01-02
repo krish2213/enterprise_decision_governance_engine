@@ -81,7 +81,7 @@ def test_visitors_list_only_public_samples(client, repo):  # noqa: F811
 
 def test_a_private_run_is_the_same_404_as_a_missing_one(client, repo):  # noqa: F811
     run_id = _finished_run(repo)
-    for path in (f"/api/runs/{run_id}", f"/api/runs/{run_id}/outreach"):
+    for path in (f"/api/runs/{run_id}", f"/api/runs/{run_id}/progress"):
         private, missing = client.get(path), client.get(path.replace(run_id, "nope"))
         assert (private.status_code, private.get_json()) == (404, NOT_FOUND)
         assert (missing.status_code, missing.get_json()) == (404, NOT_FOUND)
@@ -112,7 +112,7 @@ def test_health_names_the_company_only_with_the_code(client, repo):  # noqa: F81
 # ── 3. a public sample shows the full result, never personal or internal data ──
 
 
-def test_a_public_sample_shows_quotes_and_outreach(client, repo):  # noqa: F811
+def test_a_public_sample_shows_quotes_but_never_the_email_drafts(client, repo):  # noqa: F811
     run_id = _sample(client, repo)
     _public(client, run_id)
     body = client.get(f"/api/runs/{run_id}").get_json()
@@ -120,6 +120,8 @@ def test_a_public_sample_shows_quotes_and_outreach(client, repo):  # noqa: F811
     assert body["need_matrix"]["needs"][0]["quote"] == "rising commodity costs"
     assert body["evidence"]["verified"][0]["excerpt"]
     r = client.get(f"/api/runs/{run_id}/outreach")
+    assert r.status_code == 401 and "Lead with costs." not in r.get_data(as_text=True)
+    r = client.get(f"/api/runs/{run_id}/outreach", headers=H)
     assert r.status_code == 200 and r.get_json()["outreach_strategy"] == "Lead with costs."
 
 

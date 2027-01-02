@@ -33,12 +33,12 @@ export default function Run({ runId }) {
   if (!run) return <Loading process="open" />
   if (LIVE.includes(run.status) && !showResult) {
     if (progress.error) return <PageFailure error={progress.error} onRetry={progress.reload} />
-    if (!progress.data) return <Loading process="open" />
+    if (!progress.data) return <Loading process="open" run={run} />
     return <Running runId={runId} run={run} first={progress.data} onFinished={openResult} />
   }
   return (
     <div className={wanted ? 'page-in' : undefined}>
-      <Result run={run} stages={progress.data?.stages} />
+      <Result run={run} />
     </div>
   )
 }
