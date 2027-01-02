@@ -68,6 +68,11 @@ def _lookup(matrix: dict, outcome: dict, item_id: str | None) -> str | None:
     return next((r.get("statement") for r in rows if r.get("id") == base), None)
 
 
+def possessive(name: str) -> str:
+    """ "Jollibee\u2019s", "FlameX Foods\u2019"."""
+    return f"{name}\u2019" + ("" if name.rstrip()[-1:].casefold() == "s" else "s")
+
+
 def plain(text: str, org: str, principal: str, matrix=None, outcome=None, model=False) -> str:
     """Stored text with ids swapped for their statements and roles for the names. In
     text a model wrote (`model`), only ids the run knows are swapped."""
@@ -111,7 +116,7 @@ def reason_words(outcome: dict, org: str, principal: str, matrix=None) -> str:
     if m:
         return f"Too little proof: {m[1]} proven need(s) of {org}, {m[2]} proven service(s) of {principal}."
     if re.fullmatch(r"All \d+ need\(s\) are labelled None\.", r):
-        return f"None of {org}'s needs matches what {principal} offers."
+        return f"None of {possessive(org)} needs matches what {principal} offers."
     m = re.fullmatch(r"Deal-breaker check\(s\) open: (.*)\.", r)
     if m:
         names = [CHECKS.get(c, c) for c in m[1].split(", ")]

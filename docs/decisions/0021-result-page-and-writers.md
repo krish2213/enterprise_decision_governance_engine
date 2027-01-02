@@ -28,6 +28,9 @@ Date: 2027-01-02. Owner's decision (part 5 of 9 of the new pages).
   files are not read for this.
 - **Drafts and contact details are for signed-in people only**, also on public samples. edge
   never sends an email.
+- **Plain questions** (`edge/first_call.py`) put the subject inside the sentence, or quote it there
+  when its grammar fits no form. Each kind has its own line on what the answer shows.
+- **One count of research:** only searches and page reads that worked are counted on the page.
 
 ## Rejected
 - One call for the whole page: one bad line would lose all of them, and the input does not

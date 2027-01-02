@@ -2,6 +2,7 @@
 from stored data, for new and old analyses, and who may see what."""
 
 import copy
+import re
 
 import pytest
 
@@ -182,7 +183,84 @@ def test_a_reason_never_shows_a_bracketed_plural():
     o = {"reason": "0 proven client need(s), 1 proven service(s)."}
     v = make("Insufficient Evidence", 2, matrix=EMPTY, cc=None, o=UNPROVEN | o)
     [line] = [r["line"] for r in v["reasons"]["against"] if r["deciding"]]
-    assert "0 proven needs of Jollibee, 1 proven service of Middleby" in line
+    assert "no proven needs of Jollibee, 1 proven service of Middleby" in line
+
+
+def test_one_count_of_searches_and_only_those_that_worked():
+    failed = {"action": "search", "status": "error"}
+    unread = {"action": "read_page", "status": "done", "summary": "the page had no readable text"}
+    steps = [RESEARCH["steps"][0], RESEARCH["steps"][1], failed, unread]
+    r = RESEARCH | {"steps": steps, "added": [], "usage": {"searches": 2, "page_reads": 2}}
+    own = E749_MATRIX | {"needs": E749_MATRIX["needs"][:2]}  # none found by the Researcher
+    v = make(matrix=own, a={"research": r})
+    [line] = [x["line"] for x in v["agents"]["rows"] if x["key"] == "researcher"]
+    [step] = [s for s in v["steps"] if s["key"] == "looked"]
+    assert line == "Ran 1 search and read 1 page."
+    assert step["lines"][0] == "1 search and 1 page read."
+    v = make(a={"research": r | {"steps": [failed]}})
+    [line] = [x["line"] for x in v["agents"]["rows"] if x["key"] == "researcher"]
+    assert line == "Ran no searches and read no pages."
+
+
+def test_no_sentence_counts_zero():
+    """Everything that can be counted, at zero."""
+    none = {"needs": [], "services": [], "timing": {"signals": []}}
+    a = {"research": RESEARCH | {"steps": [], "added": []}, "outreach": {"decision_makers": []},
+         "review": {"review_status": "completed", "accepted": [], "rejected": []}}  # fmt: skip
+    cc = {"claims": E749_CC["claims"], "verdicts": [
+        {"id": c["id"], "supported": False} for c in E749_CC["claims"]]}  # fmt: skip
+    zero = {"reason": "0 proven client need(s), 0 proven service(s)."}
+    o = E749_OUTCOME | {"outcome": "Insufficient Evidence", "rule": 2} | UNPROVEN | zero
+    views = [
+        build(x | a, "Jollibee", "Middleby", counts={})
+        for x in (
+            {"need_matrix": none, "outcome": o, "cross_check": None},
+            {"need_matrix": E749_MATRIX, "outcome": E749_OUTCOME, "cross_check": cc},
+            {"need_matrix": E749_MATRIX, "outcome": E749_OUTCOME, "cross_check": {"claims": []}},
+            {"need_matrix": E749_MATRIX | {"services": []}, "outcome": E749_OUTCOME},
+        )
+    ]
+    texts = [t for v in views for t in _texts(v)]
+    assert [t for t in texts if re.search(r"(?<![\d,.:])0(?![\d,.]*\d)", t)] == []
+    assert any("No needs found in them." in t for t in texts)
+
+
+def _texts(x):
+    if isinstance(x, dict):
+        return [t for v in x.values() for t in _texts(v)]
+    if isinstance(x, list):
+        return [t for v in x for t in _texts(v)]
+    return [x] if isinstance(x, str) else []
+
+
+def test_a_name_ending_in_s():
+    v = build({"need_matrix": E749_MATRIX, "outcome": E749_OUTCOME, "cross_check": E749_CC},
+              "Acme", "FlameX Foods")  # fmt: skip
+    assert v["steps"][0]["lines"][0] == (
+        "Read FlameX Foods\u2019 documents and Acme\u2019s public record."
+    )
+
+
+def test_plain_questions_and_old_ones_never_repeat_a_meaning():
+    reqs = [
+        {"id": f"R{n}", "statement": s, "level": "mandatory", "status": "unknown", "gating": "open"}
+        for n, s in enumerate(["Suppliers must do business lawfully", "Halal certification", ""], 1)
+    ]
+    matrix = E749_MATRIX | {"requirements": [
+        {**r, "standard": "ISO 22000" if r["id"] == "R2" else None} for r in reqs]}  # fmt: skip
+    v = make(matrix=matrix, o={"requirements": reqs, "gaps": []})
+    asked = [q["question"] for q in v["questions"]]
+    assert asked == [
+        "Do your suppliers have to do business lawfully, and what proof do you need?",
+        "What do you need to see from suppliers on ISO 22000?",
+        "What do you need to see from a new supplier?",
+    ]
+    lines = [q["meaning"] for q in v["questions"] if q["meaning"]]
+    assert lines[0] == "Shows what you must prove to become a supplier."
+    assert len(lines) == len(set(lines)) >= 2
+    old = [{"about": "a", "question": f"Old {n}?", "open_item": "gone"} for n in (1, 2)]
+    v = make(a={"outreach": {"first_call_questions": old}})
+    assert [q["meaning"] for q in v["questions"]] == ["Fills a gap in the evidence.", None]
 
 
 # ── the API ──

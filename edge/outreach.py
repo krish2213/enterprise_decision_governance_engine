@@ -228,7 +228,8 @@ def question_items(outcome: dict, matrix: dict | None, client_rejected=frozenset
             }[kind])  # fmt: skip
         found = changes.get(ids[0]) if ids else changes.get(None)
         best = max(found, key=_RANK.get) if found else None
-        rows.append({"kind": kind, "about": about, "outcome": best, "facts": facts})
+        rows.append({"kind": kind, "about": about, "outcome": best, "facts": facts,
+                     "items": ids})  # fmt: skip
     if not rows:
         rows.append({"kind": "next", "about": None, "outcome": None,
                      "facts": ["Nothing is left open; the next step is a first conversation."]})  # fmt: skip

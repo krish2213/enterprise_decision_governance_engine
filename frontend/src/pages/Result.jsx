@@ -167,7 +167,7 @@ function FirstCall({ org, questions }) {
           <li key={`${q.about}|${i}`} className="qq">
             <MessageCircleQuestionMark size={20} />
             <p className="wrap-any">{q.question}</p>
-            <p className="qq-m wrap-any">{q.meaning}</p>
+            {q.meaning && <p className="qq-m wrap-any">{q.meaning}</p>}
           </li>
         ))}
       </ul>

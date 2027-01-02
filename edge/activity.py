@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from collections import Counter
 
+from edge.lead_text import possessive
+
 LINES_KEY = "activity_lines"  # in a run's state: its steps carry the fields read here
 
 NEWS_TOOL = "fetch_target_client_latest_news"
@@ -49,7 +51,7 @@ def found_by_tool(repo, run_id: str, tool: str) -> dict | None:
 def _documents(d: dict, org: str, seller: str):
     if not d.get("documents"):
         return None
-    whose = f"{seller}\u2019s documents" if seller else "the company documents"
+    whose = f"{possessive(seller)} documents" if seller else "the company documents"
     also = " and the prospect documents" if d.get("prospect_documents") else ""
     return "file", f"Company Analyst opened {whose}{also}", None
 
@@ -161,7 +163,7 @@ def _page(d: dict, org: str, seller: str):
 
 
 def _docs(d: dict, org: str, seller: str):
-    line = f"Researcher read {seller}\u2019s documents" if seller else "Researcher read the company documents"  # fmt: skip
+    line = f"Researcher read {possessive(seller)} documents" if seller else "Researcher read the company documents"  # fmt: skip
     if d.get("failed"):
         return "warning", "The company documents couldn\u2019t be read again", "fail"
     found = {"confirmed": ": proof found", "refuted": ": evidence against it",

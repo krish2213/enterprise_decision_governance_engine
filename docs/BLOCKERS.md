@@ -138,8 +138,7 @@ Each entry: what is blocked, why, and the default applied. Entries are kept as a
 - Check on the first real 429: the `detail_json` of its `api_usage` row holds the quota id. If it differs, only `ai_problem` in `edge/failures.py` changes.
 
 ## B21 — The writers' Groq model not seen live (added 2027-01-02, decision 0021)
-The model name `qwen/qwen3.8-27b`, `reasoning_effort` `none` and strict JSON schema replies for
-it come from the owner's plan; they were not checked against Groq's docs or a live call.
-Until then: a model Groq does not know (404) or a limit goes straight to Gemini, a refused
+Groq's docs, checked by the owner on 2027-01-02, list `qwen/qwen3.8-27b` with strict JSON
+schema replies and `reasoning_effort` `none`. Only the live call is open. Until then: a model Groq does not know (404) or a limit goes straight to Gemini, a refused
 request is tried once more first, and a part no service can write shows a plain line made by
 code. To settle: read the `writer_*` rows of `api_usage` after the first live analysis.

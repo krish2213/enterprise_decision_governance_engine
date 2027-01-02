@@ -10,7 +10,8 @@ from datetime import datetime
 from urllib.parse import urlparse
 
 from edge.crosscheck import NOT_CHECKED
-from edge.lead_text import _open, _proven, plain, reason_words
+from edge.first_call import add_meanings, question
+from edge.lead_text import _open, _proven, plain, possessive, reason_words
 from edge.outcome import (
     DO_NOT_PURSUE,
     INSUFFICIENT,
@@ -18,8 +19,14 @@ from edge.outcome import (
     MONITOR,
     PURSUE,
     QUALIFY,
+    subject,
 )
-from edge.outreach import client_rejected_requirements, question_changes, question_items
+from edge.outreach import (
+    _item_kind,
+    client_rejected_requirements,
+    question_changes,
+    question_items,
+)
 from edge.public_view import evidence_strength
 from edge.run_view import _cut, _month, _n, reasons
 
@@ -54,7 +61,23 @@ def _verdicts(cc: dict | None) -> dict[str, bool]:
 
 
 def _count(rows, one: str, many: str | None = None) -> str:
-    return _n(rows if isinstance(rows, int) else len(rows or []), one, many)
+    """ "1 need", "3 needs", and "no needs" for none."""
+    n = rows if isinstance(rows, int) else len(rows or [])
+    return _n(n, one, many) if n else f"no {many or one + 's'}"
+
+
+def _first_up(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def worked(research: dict | None) -> tuple[list[dict], list[dict]]:
+    """The Researcher's searches and page reads that worked: the one count every sentence
+    uses. Refused and failed ones, and a page without readable text, are left out."""
+    done = [s for s in (research or {}).get("steps") or []
+            if not s.get("rejected") and s.get("status") not in ("error", "rejected")
+            and s.get("summary") != "the page had no readable text"]  # fmt: skip
+    return ([s for s in done if s.get("action") == "search"],
+            [s for s in done if s.get("action") == "read_page"])  # fmt: skip
 
 
 # ── where a quote comes from ──
@@ -133,6 +156,8 @@ def _fit(c: dict) -> dict:
     if not c["needs"]:
         ready = (
             f"{_count(services, 'of your services is', 'of your services are')} ready to compare"
+            if services
+            else None
         )
         return _answer("fit", OPEN, "Can\u2019t be checked yet", note="This needs a proven need first.",
                        facts=["No need was proven, so no product could be compared.", ready])  # fmt: skip
@@ -229,11 +254,11 @@ def _rules(c: dict) -> dict:
         else:
             note = "Your document doesn\u2019t settle this."
         facts.append(note)
-        facts.append(f"{_count(held, 'certificate')} listed in the seller's document.")
+        facts.append(f"{_first_up(_count(held, 'certificate'))} listed in the seller's document.")
     else:
         state, answer = GOOD, "Yes"
         facts.append("The seller's own document says it meets every must-have rule.")
-    facts.append(f"{_count(rows, 'must-have rule')} in all, {len(left)} left to confirm.")
+    facts.append(f"{_count(rows, 'must-have rule')} in all, {len(left) or 'none'} left to confirm.")
     return _answer("rules", state, answer, quote=item.get("quote"),
                    source=_source(item, c["links"]), note=note, facts=facts)  # fmt: skip
 
@@ -350,7 +375,7 @@ def claim_rows(c: dict, cc: dict | None) -> list[dict]:
                 verb = "doesn\u2019t meet" if reqs[item].get("status") == "not_met" else "meets"
                 text = f"{seller} {verb} this supplier rule: {st}"
             else:
-                text = f"{org}\u2019s supplier rule: {st}"
+                text = f"{possessive(org)} supplier rule: {st}"
         verdict = c["yes"].get(x.get("id"))
         status = {True: "confirmed", False: "rejected"}.get(verdict, "not_checked")
         out.append({"id": x.get("id"), "kind": kind, "status": status,
@@ -365,7 +390,7 @@ def evidence(c: dict, cc: dict | None, claims: list[dict]) -> dict:
     if s["percent"] is not None:
         rejected = [x for x in claims if x["status"] == "rejected"]
         unchecked = sum(x["status"] == "not_checked" for x in claims)
-        text = f"{s['confirmed']} of {_count(s['total'], 'claim')} were confirmed."
+        text = f"{s['confirmed'] or 'None'} of {_count(s['total'], 'claim')} were confirmed."
         if any(x["kind"] == "match" for x in rejected):
             only = len(rejected) == 1
             text += (
@@ -388,7 +413,7 @@ def evidence(c: dict, cc: dict | None, claims: list[dict]) -> dict:
         from edge.public_view import MIN_STRENGTH_CLAIMS
 
         lines = [f"A score needs at least {MIN_STRENGTH_CLAIMS} claims.",
-                 f"This analysis has {len(claims)}."]  # fmt: skip
+                 f"This analysis has {len(claims) or 'none'}."]  # fmt: skip
     return out | {"lines": lines}
 
 
@@ -423,15 +448,12 @@ def steps(c: dict, research: dict | None) -> list[dict]:
     before = (research or {}).get("outcome_before") or {}
     first, first_rule = before.get("outcome") or final, before.get("rule") or rule
     had = [n for n in m.get("needs") or [] if n.get("found_by") != "researcher"]
-    got = [f"{_count(c['web'], 'web topic')} and {_count(c['news'], 'news item')} collected.",
-           f"{_count(had, 'need')} found in them."]  # fmt: skip
+    got = [_first_up(f"{_count(c['web'], 'web topic')} and {_count(c['news'], 'news item')} collected."),
+           _first_up(f"{_count(had, 'need')} found in them.")]  # fmt: skip
     out = [_step("collected", "Collected the facts",
-                 f"Read {c['seller']}\u2019s documents and {org}\u2019s public record.", " ".join(got),
+                 f"Read {possessive(c['seller'])} documents and {possessive(org)} public record.", " ".join(got),
                  facts=[f"Read the documents of {c['seller']} and the public record of {org}.", *got])]  # fmt: skip
-    done = [s for s in (research or {}).get("steps") or []
-            if not s.get("rejected") and s.get("status") != "error"]  # fmt: skip
-    searches = [s for s in done if s.get("action") == "search"]
-    pages = [s for s in done if s.get("action") == "read_page"]
+    searches, pages = worked(research)
     ran = (research or {}).get("status") == "completed" and bool(searches or pages)
     went_on = "More research followed." if ran else "No further research changed it."
     out.append(_step("first", f"First answer: {str(first).capitalize()}", _RULE_WORDS.get(first_rule), went_on,
@@ -511,7 +533,9 @@ def _agent_line(key: str, c: dict, a: dict) -> str | None:
     if key == "scorer":
         needs, services = m.get("needs") or [], _count(m.get("services"), "service")
         if not needs:
-            return f"Had no proven need to compare with your {services}."
+            return "Had no proven need to compare with what you sell."
+        if not m.get("services"):
+            return f"Found no services of yours to compare with {_count(needs, 'need')}."
         return f"Compared {_count(needs, 'need')} with your {services}."
     if key == "review":
         status = (review or {}).get("review_status")
@@ -519,15 +543,16 @@ def _agent_line(key: str, c: dict, a: dict) -> str | None:
             return {"disabled": "The review is turned off on this server.",
                     "skipped": "Had nothing to challenge."}.get(status)  # fmt: skip
         ok, lost = len(review.get("accepted") or []), len(review.get("rejected") or [])
-        return f"Raised {_count(ok + lost, 'challenge')}, {ok} accepted."
+        if not ok + lost:
+            return "Raised no challenges."
+        return f"Raised {_count(ok + lost, 'challenge')}, {ok or 'none'} accepted."
     if key == "researcher":
         status = (research or {}).get("status")
         if status != "completed":
             return {"skipped": "No further research was needed or possible.",
                     "failed": "The research couldn\u2019t be finished."}.get(status)  # fmt: skip
-        u = research.get("usage") or {}
-        return (f"Ran {_count(int(u.get('searches') or 0), 'search', 'searches')} and read "
-                f"{_count(int(u.get('page_reads') or 0), 'page')}.")  # fmt: skip
+        searches, pages = worked(research)
+        return f"Ran {_count(searches, 'search', 'searches')} and read {_count(pages, 'page')}."
     if key == "report":
         return "Wrote the approver\u2019s note and the report." if a.get("report") else None
     if outreach is None:
@@ -569,19 +594,6 @@ def _between(a: str | None, b: str | None) -> int | None:
 
 
 # ── first-call questions ──
-_ASK = {
-    "need": "How are you handling this today: {about}?",
-    "requirement": "What do you need to see from suppliers on this: {about}?",
-    "timing": "Is this still planned, and for when: {about}?",
-    "size": "How many people work at your company?",
-    "regulation": "Which regulations must your suppliers help you meet?",
-    "distress": "How are budgets for new suppliers looking this year?",
-    "no_need": "What are your main priorities for the next 12 months?",
-    "no_timing": "Is a project or purchase planned for the coming months?",
-    "next": "Who decides on new suppliers, and what would the next step be?",
-}
-
-
 def questions(c: dict, cc: dict | None, old: list[dict] | None) -> list[dict]:
     """The questions for the first call, one per open item. An analysis from before the
     writers keeps the questions its outreach step wrote."""
@@ -593,23 +605,26 @@ def questions(c: dict, cc: dict | None, old: list[dict] | None) -> list[dict]:
         rows = []
         for q in question_changes(old, o, m, rejected):
             target = next((x.get("outcome") for x in q["changes"]), None)
+            ids = [x for x in (q.get("item") or "").split(", ") if x]
             rows.append({"about": q.get("about"), "question": plain(q.get("question"), c["org"],
-                         c["seller"], m, o, model=True), "meaning": _meaning(target),
-                         "outcome": target, "facts": []})  # fmt: skip
-        return rows
+                         c["seller"], m, o, model=True), "outcome": target, "facts": [],
+                         "kind": _item_kind(ids, "") if ids else None,
+                         "subject": subject(m, ids[0]) if ids else None})  # fmt: skip
+        return add_meanings(rows)
+    signals = (m.get("timing") or {}).get("signals") or []
+    quotes = {
+        x.get("id"): x.get("quote") for k in ("needs", "requirements") for x in m.get(k) or []
+    }
+    quotes |= {f"timing:{n}": s.get("quote") for n, s in enumerate(signals)}
+    standards = {r.get("id"): r.get("standard") for r in m.get("requirements") or []}
     rows = []
     for i in question_items(o, m, rejected):
-        about = str(i["about"] or "").rstrip(" .?")
-        rows.append({"about": i["id"], "question": _ASK[i["kind"]].format(about=about),
-                     "meaning": _meaning(i["outcome"]), "outcome": i["outcome"],
-                     "facts": [_qa(f) for f in i["facts"]]})  # fmt: skip
-    return rows
-
-
-def _meaning(outcome: str | None) -> str:
-    if outcome:
-        return f"The answer could change the result to {outcome.capitalize()}."
-    return "The answer fills a gap in the evidence."
+        about = next((standards[x] for x in i.get("items") or [] if standards.get(x)), i["about"])
+        quote = next((quotes[x] for x in i.get("items") or [] if quotes.get(x)), None)
+        rows.append({"about": i["id"], "question": question(i["kind"], about, c["org"], quote),
+                     "outcome": i["outcome"], "facts": [_qa(f) for f in i["facts"]],
+                     "kind": i["kind"], "subject": about})  # fmt: skip
+    return add_meanings(rows)
 
 
 # ── reasons for and against ──
@@ -682,8 +697,7 @@ def build(
         "needs": [n for n in matrix.get("needs") or [] if not n.get("unconfirmed")],
         "news": (counts or {}).get("news", 0),
         "web": sum(k.startswith("web_") for k in counts or {}),
-        "pages": sum(s.get("action") == "read_page" and not s.get("rejected")
-                     and s.get("status") != "error" for s in (research or {}).get("steps") or []),
+        "pages": len(worked(research)[1]),
     }  # fmt: skip
     name = outcome.get("outcome")
     c["why"] = _why(c) if name else None
