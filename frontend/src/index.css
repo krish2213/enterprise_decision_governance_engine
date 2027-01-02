@@ -3363,10 +3363,8 @@ svg {
   line-height: 1.5;
   max-width: 28em;
 }
-.fin-why {
-  margin: 12px 0 0;
-  color: var(--body);
-  max-width: 34em;
+.fin-kv {
+  margin: 20px 0 22px;
 }
 .rep {
   position: relative;
@@ -3374,6 +3372,10 @@ svg {
   gap: 36px;
   background: var(--panel);
   padding: 36px;
+}
+.rep .rep-bad {
+  margin: 0 0 14px;
+  font-weight: 600;
 }
 .rep-sheet {
   flex: none;
@@ -3640,90 +3642,7 @@ svg {
   }
 }
 
-/* ── documents: final report, error log (A4 when printed) ── */
-.gauge {
-  background: var(--panel);
-  padding: 28px 28px 32px;
-}
-.gauge .h-sm {
-  font-size: 19px;
-}
-.gauge-svg {
-  display: block;
-  width: 100%;
-  max-width: 400px;
-  margin-inline: auto;
-  font-family: inherit;
-}
-.gauge-pc {
-  margin: 14px 0 0;
-  text-align: center;
-  font-size: 56px;
-  line-height: 1;
-  letter-spacing: -0.04em;
-  font-weight: 600;
-}
-.gauge-none {
-  margin: 24px 0 0;
-  font-size: 28px;
-  font-weight: 600;
-}
-.gauge-note {
-  margin: 12px auto 0;
-  text-align: center;
-  font-size: 15px;
-  color: var(--body);
-  max-width: 23em;
-}
-.gauge-none + .gauge-note {
-  text-align: left;
-  margin-left: 0;
-}
-.g0 {
-  animation: dash 0.7s ease-in;
-}
-.g1 {
-  animation: dash 0.5s 0.7s ease-out backwards;
-}
-.g2 {
-  animation: dash 0.4s 1.2s ease-out backwards;
-}
-@keyframes dash {
-  from {
-    stroke-dasharray: 0 100;
-  }
-}
-.needle {
-  animation: needle 1.2s cubic-bezier(0.3, 0, 0.2, 1);
-}
-@keyframes needle {
-  from {
-    transform: rotate(0deg);
-  }
-}
-.q {
-  margin: 0;
-  font-family: var(--serif);
-  font-size: 21px;
-  line-height: 1.45;
-  text-wrap: pretty;
-  overflow-wrap: anywhere;
-}
-.hl {
-  background: var(--quote);
-  padding: 1px 3px;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-}
-.src {
-  margin: 6px 0 0;
-  font-size: 15px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.src a {
-  color: var(--ink);
-}
+/* ── the error log as a document (A4 when printed) ── */
 .errlog {
   list-style: none;
   margin: 0;
@@ -3787,155 +3706,10 @@ svg {
   letter-spacing: -0.02em;
   font-weight: 600;
 }
-.doc-top {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 236px;
-  gap: 28px;
-  align-items: start;
-  margin-top: 24px;
-}
-.doc-top .doc-kicker {
-  margin-top: 40px;
-}
-.doc-top .gauge {
-  padding: 16px;
-}
-.doc-top .gauge .h-sm {
-  display: none;
-}
-.doc-top .gauge-pc {
-  font-size: 28px;
-}
-.doc-top .gauge-note {
-  font-size: 12px;
-}
-.doc-out {
-  margin: 2px 0 0;
-  font-size: 24px;
-  font-weight: 600;
-}
 .doc-p {
   margin: 8px 0 0;
   font-size: 15px;
   line-height: 1.55;
-}
-.doc-small {
-  display: block;
-  margin: 6px 0 0;
-  font-size: 12.5px;
-  font-weight: 400;
-  color: var(--muted);
-}
-.doc-note {
-  margin-top: 18px;
-}
-.doc-h2 {
-  margin: 30px 0 10px;
-  font-size: 19px;
-  font-weight: 600;
-}
-.doc-h2.ruled {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--ink);
-}
-.doc-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-.doc-table th,
-.doc-table td {
-  text-align: left;
-  vertical-align: top;
-  padding: 10px 10px 10px 0;
-  border-bottom: 1px solid var(--line);
-}
-.doc-table thead th {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--body);
-  border-bottom-color: var(--ink);
-}
-.doc-table tbody th {
-  font-weight: 600;
-}
-.doc-mark {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-.doc-quotes {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.doc-quotes li {
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
-}
-.doc-quotes .q {
-  font-size: 16px;
-}
-.doc-quotes .src {
-  font-size: 12.5px;
-}
-.doc-ol,
-.doc-ul {
-  margin: 0;
-  padding-left: 20px;
-  line-height: 1.55;
-}
-.doc-ol li,
-.doc-ul li {
-  margin-top: 4px;
-}
-.doc-cq {
-  margin-top: 6px;
-}
-.doc-cq .q {
-  font-size: 14px;
-}
-.doc-cq .src {
-  font-size: 12.5px;
-}
-.doc-np {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  line-height: 1.55;
-}
-.doc-np li {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin-top: 6px;
-}
-.doc-np li > svg {
-  flex: none;
-  margin-top: 1px;
-}
-.doc-np li > span {
-  min-width: 0;
-}
-.doc-dec {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px 20px;
-  margin: 0;
-  padding: 16px 18px;
-  border: 1px solid var(--ink);
-}
-.doc-dec .wide {
-  grid-column: 1 / -1;
-}
-.doc-dec dt {
-  font-size: 13px;
-  color: var(--body);
-}
-.doc-dec dd {
-  margin: 2px 0 0;
-  font-weight: 600;
 }
 .doc-foot {
   margin: 28px 0 0;
@@ -3951,33 +3725,9 @@ svg {
   .doc {
     padding: 24px 18px;
   }
-  .doc-top,
-  .doc-dec {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .doc-table thead {
-    display: none;
-  }
-  .doc-table,
-  .doc-table tbody,
-  .doc-table tr,
-  .doc-table th,
-  .doc-table td {
-    display: block;
-    width: 100%;
-  }
-  .doc-table tr {
-    border-bottom: 1px solid var(--line);
-    padding: 8px 0;
-  }
-  .doc-table th,
-  .doc-table td {
-    border: 0;
-    padding: 2px 0;
-  }
 }
 
-/* ── print: the report, the error log and the audit log on A4 ── */
+/* ── print: the error log and the audit log on A4 ── */
 @media print {
   @page {
     size: A4;
@@ -4022,33 +3772,15 @@ svg {
     box-shadow: none;
     font-size: 10.5pt;
   }
-  /* content flows from page to page; a heading stays with what follows it, and a row,
-     a quote, a list item or the decision box is never split */
-  .keep,
-  .doc-table tr,
-  .doc-quotes li,
-  .doc-np li,
-  .doc-ul li,
-  .doc-ol li,
-  .doc-dec,
+  /* a row is never split between pages */
   .errlog li,
-  .ev,
-  .q {
+  .ev {
     break-inside: avoid;
     page-break-inside: avoid;
-  }
-  .keep-head h2,
-  .doc-h2,
-  .doc-table thead {
-    break-after: avoid;
-    page-break-after: avoid;
   }
   a {
     color: inherit;
     text-decoration: none;
-  }
-  .gauge-svg * {
-    animation: none !important;
   }
   /* the audit log */
   .au {

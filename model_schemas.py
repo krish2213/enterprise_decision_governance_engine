@@ -63,7 +63,9 @@ class ApproverNote(BaseModel):
     """The Auditor's note for the human approver. It explains the code-decided outcome;
     it never sets or changes it."""
 
-    note: str = Field(description="3 to 5 sentences: what the outcome rests on and its weak points")
+    note: str = Field(
+        description="3 to 5 sentences: the verdict, its strongest evidence, the one open point"
+    )
     verify_first: list[str] = Field(
         default_factory=list, description="Up to 3 facts the approver should confirm first"
     )

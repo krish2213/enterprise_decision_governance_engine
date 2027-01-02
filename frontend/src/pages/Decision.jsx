@@ -251,8 +251,8 @@ export function Decide({ run, onDone }) {
 }
 
 // ── Send to Zoho ──
-const FIELD_ORDER = ['Company', 'Last_Name', 'Lead_Source', 'Lead_Status', 'Description']
-const fieldName = (k) => sentence(String(k).replace(/^EDGE_/, 'EDGE ').replace(/_/g, ' '))
+const FIELD_ORDER = ['Company', 'Last_Name', 'Email', 'Website', 'No_of_Employees', 'Lead_Source', 'Lead_Status', 'Description']
+const fieldName = (k) => k === 'No_of_Employees' ? 'Employees' : sentence(String(k).replace(/^EDGE_/, 'EDGE ').replace(/_/g, ' '))
 
 function ZohoLogo({ width = 260, height = 110 }) {
   return <img src="/brand/zoho-crm.svg" alt="Zoho CRM" style={{ flex: 'none', display: 'block', width, height, objectFit: 'contain' }} />
@@ -423,64 +423,86 @@ export function Send({ run, crmResult, onDone }) {
 }
 
 // ── Finished ──
+const PDF_MS = 60_000
+
+// The final report, straight to a file. A failure changes nothing else on the page.
+function DownloadReport({ id }) {
+  const [state, setState] = useState('ready') // 'ready' | 'busy' | 'failed'
+  const download = async () => {
+    setState('busy')
+    try {
+      const { blob, name } = await api(`/api/runs/${id}/report.pdf`, { pdf: true, timeout: PDF_MS })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), PDF_MS)
+      setState('ready')
+    } catch {
+      setState('failed')
+    }
+  }
+  if (state === 'failed') {
+    return (
+      <div role="alert">
+        <p className="rep-bad">The report couldn&rsquo;t be prepared. The result and your decision are saved.</p>
+        <TryAgain onClick={download} />
+      </div>
+    )
+  }
+  return (
+    <button type="button" className="btn btn-orange btn-lg" onClick={download} disabled={state === 'busy'} aria-live="polite">
+      <Download size={20} />
+      {state === 'busy' ? 'Preparing' : 'Download PDF'}
+    </button>
+  )
+}
+
 export function Finished({ run }) {
-  const f = run.final || {}
-  const crm = f.crm || {}
-  const lead = crm.lead || run.crm_lead || {}
-  const decision = f.decision?.decision
-  const out = f.outcome?.final || run.outcome?.outcome
+  const { signedIn } = useSession()
+  const f = run.final
+  const { decision, zoho } = f.words
+  const lead = f.crm?.lead || {}
+  const sent = f.crm?.result === 'sent'
+  const why = f.outcome?.override_reason || f.decision?.reason
   const id = encodeURIComponent(run.run_id)
   const link = lead.link && /^https:\/\//.test(lead.link) ? lead.link : null
-  let body
-  if (decision === 'rejected' || run.status === 'rejected') {
-    body = (
-      <>
-        <p className="fin-t">You rejected {run.org_name}. Nothing was sent to Zoho CRM.</p>
-        {f.decision?.reason && <p className="fin-why wrap-any">Reason: {f.decision.reason}</p>}
-      </>
-    )
-  } else if (crm.result === 'sent' && lead.lead_id) {
-    body = (
-      <>
+  const rows = [
+    ['Final decision', decision.text],
+    ['Reason given', why],
+    ['Lead ID', sent && (lead.lead_id || 'Zoho returned no lead ID')],
+  ].filter((r) => r[1])
+  const body = (
+    <>
+      {sent ? (
         <div className="fin-z">
           <ZohoLogo width={168} height={68} />
           <p>
             <Status is="confirmed" size={26} />
-            Lead created
+            {zoho.title}
           </p>
         </div>
-        <dl className="kv" style={{ marginBottom: 22 }}>
-          <div>
-            <dt>Lead ID</dt>
-            <dd className="num wrap-any">{lead.lead_id}</dd>
+      ) : (
+        <p className="fin-t">{zoho.title}</p>
+      )}
+      {zoho.line && <p className="muted">{zoho.line}</p>}
+      <dl className="kv fin-kv">
+        {rows.map(([k, v]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd className="wrap-any">{v}</dd>
           </div>
-          {out && (
-            <div>
-              <dt>Outcome</dt>
-              <dd>{sentence(out)}</dd>
-            </div>
-          )}
-        </dl>
-        {link && (
-          <a className="btn" href={link} target="_blank" rel="noopener noreferrer">
-            <ExternalLink size={20} />
-            Open the lead in Zoho
-          </a>
-        )}
-      </>
-    )
-  } else if (crm.result === 'sent') {
-    body = <p className="fin-t">Zoho accepted the lead, but returned no lead ID.</p>
-  } else {
-    const off = run.crm?.mode === 'off' || /off on this server/.test(crm.text || '')
-    body = (
-      <p className="fin-t">
-        {off
-          ? 'Your decision is recorded. Zoho sending is off on this server, so nothing was sent.'
-          : `You finished without sending. ${run.org_name} was not sent to Zoho CRM.`}
-      </p>
-    )
-  }
+        ))}
+      </dl>
+      {link && (
+        <a className="btn" href={link} target="_blank" rel="noopener noreferrer">
+          <ExternalLink size={20} />
+          Open the lead in Zoho
+        </a>
+      )}
+    </>
+  )
   return (
     <div className="pad ask v3 dec-body">
       <section>{body}</section>
@@ -497,11 +519,14 @@ export function Finished({ run }) {
           <h2 className="h-lg" style={{ fontSize: 28 }}>
             Final report
           </h2>
-          <p>The outcome, every quote, your decision and the Zoho result.</p>
-          <Link to={`/runs/${id}/report`} className="btn btn-orange btn-lg">
-            <Download size={20} />
-            Download PDF
-          </Link>
+          <p>The outcome, the evidence, your decision and the Zoho result.</p>
+          {signedIn ? (
+            <DownloadReport id={id} />
+          ) : (
+            <p>
+              <Link to="/signin">Sign in</Link> to download it.
+            </p>
+          )}
         </div>
       </section>
     </div>

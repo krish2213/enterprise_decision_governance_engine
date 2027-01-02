@@ -1,12 +1,10 @@
-"""The Zoho lead's Description, written for a salesperson (owner, 2026-12-29).
+"""Stored facts in words for a person, and the Zoho lead's Description.
 
-Short labelled lines from stored facts only: the outcome (and any changed outcome with
-its reason), why, what is proven, what is still open, the questions to ask first, who
-approved it and the honest cross-check status, then the run id. Ids and codes the rules
-use (N1, R1, timing:0, rule numbers, label counts) are replaced by the stored statements
-and the company names. No model call. Empty lines are left out, and the text stays under
-Zoho's Description limit. The preview and the push both build it here, from the same
-stored data, so they are identical.
+`lead_parts` builds the Description once, as data (owner, 2027-01-02, decision 0022): the
+outcome, one reason, what is confirmed, what is still to be confirmed and who approved it.
+`description_text` makes the plain text from it, so the preview, Zoho and the PDF cannot
+differ. No company name, employee number, question, quote, score, code or run id goes in.
+No model call.
 """
 
 from __future__ import annotations
@@ -14,13 +12,12 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-# Zoho CRM's standard Description is a multi-line field. Its documented size was not
-# checked against the live account (no web access this session; docs/BLOCKERS.md), so the
-# text is kept under 2,000 characters, the smallest multi-line limit Zoho uses.
-DESCRIPTION_LIMIT = 2000
-MAX_ITEMS = 4  # per list
-MAX_ITEM_CHARS = 200
-MAX_QUESTIONS = 3
+from edge.client_words import client_text
+from edge.local_time import day
+
+LINE = 80  # characters in one line of the Description
+MAX_LINES = 3  # per list
+BULLET = "\u2022 "
 
 CHECKS = {"size": "company size", "regulation": "regulations", "distress": "financial distress"}
 STATUS = {
@@ -30,18 +27,6 @@ STATUS = {
     "unknown": "not proven yet",
     "disputed": "disputed",
 }
-CHECK_STATUS = {
-    "Cross-checked": "Cross-checked: a second model confirmed the claims listed as proven.",
-    "Partly cross-checked": "Partly cross-checked: a second model did not judge every claim; "
-    "claims it did not judge are not counted as proven.",
-    "Not cross-checked": "Not cross-checked: no second model judged the claims, so nothing "
-    "below counts as proven.",
-}
-
-
-def _cut(text: str, n: int = MAX_ITEM_CHARS) -> str:
-    text = " ".join(str(text or "").split())
-    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
 def _service(text: str) -> str:
@@ -237,79 +222,157 @@ def _open(hold: list[dict], org, principal, matrix, outcome) -> list[str]:
     return out
 
 
-def _list(label: str, items: list[str], limit: int) -> str:
-    items = [_cut(i) for i in dict.fromkeys(i for i in items if i)][:limit]
-    return (label + ":\n" + "\n".join(f"- {i}" for i in items)) if items else ""
+# ── the lead's Description ──
+_LEGAL = re.compile(r"[\s,]+(?:inc|corp|corporation|co|company|ltd|limited|pvt|private|llc|plc|"
+                    r"gmbh|ag|sa|nv|bv)\.?$", re.I)  # fmt: skip
+_HEADCOUNT = re.compile(
+    r"\d[\d,.]*\s*(?:\w+\s+)?(?:employees|staff|people|workers)|headcount", re.I
+)
+ORDER = ("need", "timing", "rule", "fit", "check")  # confirmed: the most important first
+OPEN_ORDER = ("rule", "fit", "need", "timing", "check")
 
 
-def _date(iso) -> str:
-    try:
-        d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
-    except ValueError:
-        return ""
-    return f"{d.day} {d.strftime('%B %Y')}"
+def cut_at_word(text: str, n: int) -> str:
+    """One line of at most `n` characters, cut between words."""
+    text = " ".join(str(text or "").split())
+    if len(text) <= n:
+        return text
+    short = text[: n - 1]
+    if text[n - 1] != " " and " " in short:
+        short = short.rsplit(" ", 1)[0]
+    return short.rstrip(" ,;:.\u2013-") + "\u2026"
 
 
-def build_description(
-    outcome: dict,
-    check_status: str,
+def _without_names(text: str, org: str, principal: str) -> str:
+    """The text without either company's name."""
+    for name, role in ((org, "the company"), (principal, "the seller")):
+        name = " ".join(str(name or "").split())
+        short = name
+        while _LEGAL.search(short):
+            short = _LEGAL.sub("", short)
+        for n in dict.fromkeys((name, short)):
+            if len(n) > 1:
+                text = re.sub(rf"(?<!\w){re.escape(n)}(?=\W|$)", role, text, flags=re.I)
+    return re.sub(r"\bthe the (company|seller)\b", r"the \1", text, flags=re.I)
+
+
+def crm_text(text: str | None, org: str, principal: str) -> str:
+    """A line fit for the lead record: no names, quotation marks or final full stop."""
+    text = re.sub(r"[\u201c\u201d\"]", "", " ".join(str(text or "").split()))
+    text = _without_names(text, org, principal).strip().rstrip(" .")
+    return text[:1].upper() + text[1:]
+
+
+def short_line(r: dict, side: str, matrix: dict, outcome: dict) -> tuple[str, str] | None:
+    """(group, line) for one reason (edge/run_view.reasons), or None when it has no place in
+    the lead record: an employee number, or something that is settled against the prospect."""
+    kind, item = r.get("kind"), r.get("item")
+    need = next((n for n in matrix.get("needs") or [] if n.get("id") == item), {})
+    st = _lookup(matrix, outcome, item)
+    service = _lookup(matrix, outcome, (need.get("match") or {}).get("service_id"))
+    fit = f"{_service(service)} for: {need.get('statement')}" if service and need else st
+    if side == "for":
+        if kind == "need" and st:
+            return "need", st
+        if kind == "timing" and (r.get("statement") or st):
+            month = f", {r['month']}" if r.get("month") else ""
+            return "timing", f"{_service(r.get('statement') or st)}{month}"
+        if kind == "match" and fit:
+            return "fit", fit
+        if kind == "requirement" and st:
+            return "rule", f"Meets the supplier rule: {st}"
+        if kind == "deal_breaker" and item != "size":
+            return "check", f"No problem found with {CHECKS.get(item, 'the checks')}"
+        return None
+    if kind == "requirement" and st:
+        rows = outcome.get("requirements") or []
+        gating = next((x.get("gating") for x in rows if x.get("id") == item), None)
+        return None if gating == "deal_breaker" else ("rule", f"Supplier rule: {st}")
+    if kind == "need_match":
+        return "fit", "Product fit with a stated priority"
+    if kind == "match" or (kind == "unconfirmed" and not str(item).startswith("timing")):
+        return ("fit", f"Product fit: {fit}") if fit else None
+    if kind in ("timing", "unconfirmed") and st:
+        return "timing", f"Timing: {st}"
+    if kind == "need" and st:
+        return "need", f"Need: {st}"
+    if kind == "deal_breaker":
+        status = ((outcome.get("deal_breakers") or {}).get(item) or {}).get("status")
+        name = CHECKS.get(item)
+        return ("check", name[0].upper() + name[1:]) if name and status != "proven" else None
+    return None
+
+
+def _pick(rows: list[dict], order: tuple, used: set[str]) -> list[str]:
+    """Up to three lines: the best of each group first, then the rest, shown in `order`."""
+    groups = {g: [r["crm"] for r in rows if r["group"] == g] for g in order}
+    ranked = [(i, order.index(g), line) for g in order for i, line in enumerate(groups[g])]
+    chosen = []
+    for _, place, line in sorted(ranked, key=lambda x: x[:2]):
+        if line.casefold() not in used and len(chosen) < MAX_LINES:
+            used.add(line.casefold())
+            chosen.append((place, line))
+    return [line for _, line in sorted(chosen, key=lambda x: x[0])]
+
+
+def lead_parts(
+    view: dict,
+    org: str,
+    principal: str,
     *,
-    org: str = "",
-    principal: str = "",
-    run_id: str = "",
-    matrix: dict | None = None,
-    cross_check: dict | None = None,
-    questions: list[dict] | None = None,
+    known: str = "",
+    outcome: str | None = None,
     decision: dict | None = None,
     override: dict | None = None,
-) -> str:
-    """The lead's Description for an outcome run (decision 0012), for a salesperson."""
-    from edge.run_view import reasons
+) -> dict:
+    """The Description as data. `view`: edge/result_view.load. `outcome`: the one recorded
+    for an analysis from before decision 0012, which has no reasons."""
+    label = str((override or {}).get("outcome") or view["outcome"] or outcome or "").capitalize()
+    own = " ".join(str((override or {}).get("reason") or "").split())
+    reason = own or cut_at_word(crm_text(view["basis"], org, principal), LINE - len("Reason: "))
+    if reason and not own and not reason.endswith("\u2026"):
+        reason += "."
 
-    org = org or "The prospect"
-    principal = principal or "your company"
-    o = outcome or {}
-    r = reasons(cross_check, matrix, o)
-    rules_outcome = o.get("outcome") or "Not recorded"
-    if override and override.get("outcome"):
-        head = [
-            f"Outcome: {override['outcome']} (changed by the approver; the rules gave {rules_outcome})",
-            f"Reason for the change: {_cut(override.get('reason'), 400)}",
-        ]
-    else:
-        head = [f"Outcome: {rules_outcome}"]
+    def lines(side: str) -> list[dict]:
+        out = []
+        for r in view["lead_rows"][side]:
+            for text in (r.get("crm_line"), r["plain_line"]):  # the written one, then code's
+                line = crm_text(client_text(text, known), org, principal)
+                if line and not _HEADCOUNT.search(line):
+                    out.append({"group": r["group"], "crm": cut_at_word(line, LINE - len(BULLET))})
+                    break
+        return out
+
+    used: set[str] = set()
     approved = ""
     if decision and decision.get("decision") == "approve":
-        who = ", ".join(x for x in (decision.get("actor"), _date(decision.get("created_at"))) if x)
-        approved = f"Approved by: {who}" if who else ""
-    asks = [
-        plain(q.get("question"), org, principal, matrix, o, model=True)
-        for q in questions or []
-        if q.get("question")
-    ]
-    check = CHECK_STATUS.get(check_status, f"Cross-check: {check_status or 'not recorded'}")
-    tail = [check, f"Run ID: {run_id}" if run_id else ""]
+        when = day(decision.get("created_at"))
+        room = LINE - len("Approved by: ") - (len(when) + 2 if when else 0)
+        who = cut_at_word(decision.get("actor"), room)
+        approved = ", ".join(x for x in (who, when) if x)
+    return {
+        "outcome": label,
+        "reason": reason,
+        "confirmed": _pick(lines("for"), ORDER, used),
+        "to_be_confirmed": _pick(lines("against"), OPEN_ORDER, used),
+        "approved_by": approved,
+    }
 
-    why = reason_words(o, org, principal, matrix) if o.get("reason") else ""
 
-    def compose(limit: int) -> str:
-        lines = [
-            *head,
-            f"Why: {_cut(why, 400)}" if why else "",
-            _list("Proven", _proven(r.get("go_ahead") or [], org, principal, matrix, o), limit),
-            _list("Still open", _open(r.get("hold_back") or [], org, principal, matrix, o), limit),
-            _list("Ask first", asks, min(limit, MAX_QUESTIONS)),
-            approved,
-            *tail,
-        ]
-        return "\n".join(x for x in lines if x)
+def description_text(parts: dict) -> str:
+    """The Description Zoho receives: the parts in order, one empty line between them."""
 
-    text = compose(MAX_ITEMS)
-    for limit in (3, 2, 1, 0):  # shorten the lists before ever cutting the run id
-        if len(text) <= DESCRIPTION_LIMIT:
-            break
-        text = compose(limit)
-    if len(text) > DESCRIPTION_LIMIT:
-        end = "\n".join(x for x in tail if x)
-        text = text[: DESCRIPTION_LIMIT - len(end) - 2].rstrip() + "…\n" + end
-    return text
+    def rows(label: str, items: list[str]) -> str:
+        return "\n".join([label, *(BULLET + i for i in items)]) if items else ""
+
+    return "\n\n".join(
+        x
+        for x in (
+            parts.get("outcome") and f"Outcome: {parts['outcome']}",
+            parts.get("reason") and f"Reason: {parts['reason']}",
+            rows("Confirmed:", parts.get("confirmed") or []),
+            rows("To be confirmed:", parts.get("to_be_confirmed") or []),
+            parts.get("approved_by") and f"Approved by: {parts['approved_by']}",
+        )
+        if x
+    )

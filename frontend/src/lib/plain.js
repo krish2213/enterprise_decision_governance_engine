@@ -6,12 +6,11 @@
 
 import { plural, sentence } from './format'
 
-// `checker` names the cross-check in sentences: Quality Assurance on every page; the printed
-// report sets its own word on the run it passes.
-export function namesOf(run) {
-  return { org: run?.org_name || 'the prospect', principal: run?.principal_name || 'your company', checker: run?.checker || QA }
+function namesOf(run) {
+  return { org: run?.org_name || 'the prospect', principal: run?.principal_name || 'your company' }
 }
 
+// The cross-check's name on every page.
 const QA = 'Quality Assurance'
 
 // The cross-check's stored status and sentences about it, in the word people read.
@@ -37,7 +36,7 @@ const STATUS = {
   confirmed: 'confirmed',
   refuted: 'refuted',
 }
-export const statusWord = (s) => STATUS[s] || String(s || '').replace(/_/g, ' ')
+const statusWord = (s) => STATUS[s] || String(s || '').replace(/_/g, ' ')
 
 const DIRECTION_WORDS = {
   support: 'for evidence that supports it',
@@ -56,7 +55,7 @@ function lookup(run, id) {
 
 // What an id is about, for use inside a sentence: the quoted statement when the run has
 // it, otherwise a general word ("a need"), never the id.
-export function itemWords(run, id) {
+function itemWords(run, id) {
   const s = String(id || '')
   if (CHECKS[s]) return `the ${CHECKS[s]} check`
   if (s === 'priorities') return `${namesOf(run).org}\u2019s stated priorities`
@@ -75,7 +74,7 @@ const cased = (match, words) => (/^[A-Z]/.test(match) ? capital(words) : words)
 // knows are swapped, so a product name such as "S3" is left alone.
 export function plainText(text, run, { model = false } = {}) {
   if (text == null) return ''
-  const { org, principal, checker } = namesOf(run)
+  const { org, principal } = namesOf(run)
   // Inserted statements and names are parked, so later swaps never rewrite them.
   const kept = []
   const keep = (w) => {
@@ -106,13 +105,13 @@ export function plainText(text, run, { model = false } = {}) {
   t = t.replace(/\bthe principal\b/gi, (m) => keep(cased(m, principal)))
   t = t.replace(/\bthe seller\b/gi, (m) => keep(cased(m, principal)))
   t = t.replace(/\bthe client\b/gi, (m) => keep(cased(m, org)))
-  t = checker === QA ? checkWords(t) : t.replace(/\bthe cross-check\b/gi, (m) => cased(m, checker))
+  t = checkWords(t)
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[Number(i)])
 }
 
 // The fired rule's stored reason (edge/outcome.py _decide) in plain words.
 export function reasonWords(reason, run) {
-  const { org, principal, checker } = namesOf(run)
+  const { org, principal } = namesOf(run)
   const r = String(reason || '')
   let m
   if ((m = /^Proven: (.*)$/.exec(r))) {
@@ -145,80 +144,12 @@ export function reasonWords(reason, run) {
       : `${n === 1 ? 'A supplier requirement is' : `${n} supplier requirements are`} not settled yet.`
   }
   if (r === 'No stated priority has a Direct match.') return `No stated priority of ${org} has a Direct match with ${principal}.`
-  if (r === 'No Direct stated-priority match is confirmed by the cross-check.') return `${capital(checker)} has not confirmed a Direct match on a stated priority of ${org}.`
-  if (r === 'No timing signal in the window is confirmed by the cross-check.') return `${capital(checker)} has not confirmed a current sign that ${org} is buying.`
+  if (r === 'No Direct stated-priority match is confirmed by the cross-check.') return `${QA} has not confirmed a Direct match on a stated priority of ${org}.`
+  if (r === 'No timing signal in the window is confirmed by the cross-check.') return `${QA} has not confirmed a current sign that ${org} is buying.`
   if ((m = /^No dated timing signal in the last (\S+) months\.$/.exec(r))) {
     return m[1] === 'None' ? `No dated sign that ${org} is buying now.` : `No dated sign in the last ${m[1]} months that ${org} is buying.`
   }
   return plainText(r, run)
-}
-
-// A could_change condition (edge/outcome.py could_change), read after "If ".
-export function conditionWords(cond, run) {
-  const { org, principal, checker } = namesOf(run)
-  const c = String(cond || '')
-  let m
-  if ((m = /^(\S+) is cleared of its dispute$/.exec(c))) return `the dispute about ${itemWords(run, m[1])} is settled`
-  if ((m = /^(\S+) \((?:disputed, )?(Unknown|Partial)\) is (?:checked and )?found (Direct|None)$/.exec(c))) {
-    return `${itemWords(run, m[1])}, now ${m[2] === 'Unknown' ? 'an unknown' : 'a Partial'} match, is found to be ${m[3] === 'Direct' ? 'a Direct match' : 'no match'}`
-  }
-  if ((m = /^(\S+) \(Direct, passing mention\) is confirmed as a stated priority$/.exec(c))) return `${itemWords(run, m[1])} is confirmed as a stated priority of ${org}`
-  if ((m = /^the (size|regulation|distress) check is found (clear|proven)$/.exec(c))) {
-    return m[2] === 'proven' ? `a ${CHECKS[m[1]]} deal-breaker is proven` : `the ${CHECKS[m[1]]} check is found clear`
-  }
-  if ((m = /^a quoted headcount is below the minimum of (.+)$/.exec(c))) return `a quoted headcount for ${org} is below the minimum of ${m[1]}`
-  if ((m = /^the seller is found to meet (\S+)$/.exec(c))) return `${principal} is found to meet the supplier requirement ${itemWords(run, m[1])}`
-  if ((m = /^the seller is found not to meet (\S+), with no plan$/.exec(c))) return `${principal} is found not to meet the supplier requirement ${itemWords(run, m[1])}, with no plan`
-  if ((m = /^the cross-check confirms (\S+)$/.exec(c))) return `${checker} confirms ${itemWords(run, m[1])}`
-  if ((m = /^(timing:\d+) is dated inside the timing window$/.exec(c))) return `${itemWords(run, m[1])} is dated inside the timing window`
-  if (c === 'a dated timing signal inside the window is found') return `a dated sign that ${org} is buying now is found`
-  return plainText(c, run)
-}
-
-// "<service> for: <need>", the service without its final full stop.
-export function matchTitle(service, need) {
-  const s = String(service || '').trim().replace(/[\s.]+$/, '')
-  return `${s} for: ${need || ''}`
-}
-
-const stripLead = (t) => String(t || '').replace(/^(Confirmed|Not supported):\s*/, '')
-
-// One reasons.hold_back entry (edge/run_view.py) as a short title, built from its
-// structured fields; its stored text only when the shape is not known.
-export function holdWords(h, run) {
-  const { org, principal, checker } = namesOf(run)
-  const text = String(h?.text || '')
-  const item = h?.item
-  const st = lookup(run, item)
-  if (h?.basis === 'rule') {
-    if (h.kind === 'deal_breaker') {
-      const w = CHECKS[item] || 'a deal-breaker'
-      if (h.status === 'proven') return `Deal-breaker proven: ${w}`
-      if (h.status === 'not_found') return `${sentence(w)}: no proof found`
-      if (h.status === 'disputed') return `${sentence(w)} check is disputed`
-      return `${sentence(w)} check not settled yet`
-    }
-    if (h.kind === 'requirement') {
-      const what = st || text.split(': ').slice(1).join(': ') || 'not recorded'
-      const how = /no stated plan/.test(text) ? `not met by ${principal}, with no plan` : h.status === 'unknown' ? 'not proven yet' : statusWord(h.status)
-      return `Supplier requirement ${how}: ${what}`
-    }
-    if (h.kind === 'need_match') return `No stated priority of ${org} has a Direct match with ${principal}`
-    if (h.kind === 'unconfirmed') {
-      const what = st || 'not recorded'
-      return /timing signal/.test(text) ? `Timing signal not confirmed by ${checker}: ${what}` : `Direct match not confirmed by ${checker}: ${what}`
-    }
-    if (h.kind === 'rule') return reasonWords(text, run)
-  }
-  if (h?.kind === 'match') {
-    const need = (run?.need_matrix?.needs || []).find((n) => n.id === item)
-    const svc = (run?.need_matrix?.services || []).find((s) => s.id === need?.match?.service_id)
-    if (need && svc) return matchTitle(svc.statement, need.statement)
-    if (need) return `A match for: ${need.statement}`
-  }
-  if (st && (h?.kind === 'need' || h?.kind === 'timing')) return st
-  if (st && h?.kind === 'requirement') return String(h.claim_id || '').endsWith(':seller') ? `${principal} meets: ${st}` : st
-  return plainText(stripLead(text), run)
 }
 
 // A Researcher check's one-word answer.

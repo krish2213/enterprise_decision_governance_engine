@@ -129,8 +129,8 @@ Each entry: what is blocked, why, and the default applied. Entries are kept as a
 - If the endpoint or fields differ, only `SerperPageReader` in `edge/search.py` changes.
 
 ## B19 — Zoho Lead Description length limit (added 2026-12-29)
-- Not checked in Zoho's docs (no web access this session). The lead Description (`edge/lead_text.py`) is kept under 2,000 characters, the smallest multi-line field limit Zoho uses, so it fits whichever limit applies.
-- Check on the first real push: the full Description arrives in the lead unchanged. If Zoho's limit is larger, `DESCRIPTION_LIMIT` may be raised.
+- Not checked in Zoho's docs (no web access this session). Since decision 0022 the Description is normally under 1,000 characters; only a person's own reason for a changed outcome, which is never cut (up to 2,000 characters), can make it longer.
+- Check on the first real push: the full Description arrives in the lead unchanged. Also that `No_of_Employees`, `Email` and `Website` arrive, and that "Web Research" is a Lead Source in the account.
 
 ## B20 — Google's daily-limit answer not seen live (added 2027-01-01, decision 0017)
 - The code tells a daily limit from a per-minute one by the quota id in Google's 429 (`QuotaFailure.violations[].quotaId` containing `PerDay`) and reads `RetryInfo.retryDelay`. Tests use the real `google.genai` error class with a body written from memory; no live 429 was seen and the docs were not opened this session.

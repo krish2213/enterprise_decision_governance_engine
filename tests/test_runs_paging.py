@@ -325,9 +325,11 @@ def test_a_row_says_what_its_outcome_means_and_what_zoho_did(client, repo):  # n
     repo.save_artifact(rid, "pipeline", pipeline)
     [row] = get(client, "/api/runs")["runs"]
     assert row["outcome_meaning"] == "Good fit, better timing to come"
-    assert row["crm_action"] is None  # never guessed
+    assert row["words"]["decision"]["title"] == "Awaiting decision"
+    repo.record_decision(rid, "approve", "Priya", "", None, "Monitor")
     repo.save_artifact(rid, "zoho", {"status": "success", "action": "updated"})
-    assert get(client, "/api/runs")["runs"][0]["crm_action"] == "updated"
+    assert get(client, "/api/runs")["runs"][0]["words"]["zoho"] == {
+        "title": "Lead updated", "line": "Acme was already in Zoho"}  # fmt: skip
 
 
 @pytest.mark.parametrize(

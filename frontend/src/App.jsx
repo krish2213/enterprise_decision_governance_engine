@@ -7,7 +7,7 @@ import { OpeningProvider } from './lib/opening'
 import Audit from './pages/Audit'
 import Decision from './pages/Decision'
 import New from './pages/New'
-import { ErrorLogPage, ReportPage } from './pages/Report'
+import ErrorLogPage from './pages/ErrorLog'
 import Run from './pages/Run'
 import Runs from './pages/Runs'
 import SignIn from './pages/SignIn'
@@ -18,7 +18,7 @@ function Home() {
 }
 
 // A page about one analysis, keyed by id so moving between analyses starts fresh.
-// `className="doc-main"`: the PDFs (final report, error log), A4 pages printed from the browser.
+// `className="doc-main"`: the error log, an A4 page printed from the browser.
 function RunPage({ page: Page, className }) {
   const { runId } = useParams()
   return (
@@ -26,6 +26,12 @@ function RunPage({ page: Page, className }) {
       <Page key={runId} runId={runId} />
     </main>
   )
+}
+
+// The report was a page once; it is now a file from the Finished page.
+function OldReport() {
+  const { runId } = useParams()
+  return <Navigate to={`/runs/${encodeURIComponent(runId)}`} replace />
 }
 
 const WRONG_ADDRESS = { kind: 'not_found' }
@@ -50,7 +56,7 @@ function Pages() {
             <Route path="new" element={<New />} />
             <Route path="runs/:runId" element={<RunPage page={Run} />} />
             <Route path="runs/:runId/decision" element={<RunPage page={Decision} />} />
-            <Route path="runs/:runId/report" element={<RunPage page={ReportPage} className="doc-main" />} />
+            <Route path="runs/:runId/report" element={<OldReport />} />
             <Route path="runs/:runId/errors" element={<RunPage page={ErrorLogPage} className="doc-main" />} />
             <Route path="audit" element={<Audit />} />
             <Route

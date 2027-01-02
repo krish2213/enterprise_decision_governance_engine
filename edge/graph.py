@@ -135,40 +135,43 @@ def _score_and_verdict(repo, run_id: str) -> tuple[float | None, str | None]:
 
 
 def build_lead(repo, run_id: str, org_name: str):
-    """The CRM lead for a run, from its stored outcome (or rubric-v1 review), report and
-    pipeline."""
+    """The CRM lead for a run, from its stored data. Nothing is worked out a second time:
+    the lines come from the Result page's view (edge/result_view.py)."""
     from edge import result_view
-    from edge.crm import Lead, build_description, build_v1_description
+    from edge.crm import Lead
+    from edge.lead_text import lead_parts
 
-    report = repo.get_artifact(run_id, "report") or {}
     pipeline = repo.get_artifact(run_id, "pipeline") or {}
-    suitability = report.get("suitability_statement", "")
-    positioning = report.get("positioning_note", "")
-    outcome = repo.get_artifact(run_id, "outcome")
-    if outcome:
+    outcome = repo.get_artifact(run_id, "outcome") or {}
+    override = repo.get_artifact(run_id, "override")
+    contacts = repo.get_artifact(run_id, "contacts") or {}
+    score, verdict = (None, None) if outcome else _score_and_verdict(repo, run_id)
+    run = repo.get_run(run_id)
+    view = result_view.load(repo, run, links=[])
+    parts = lead_parts(
+        view,
+        org_name,
+        run.get("principal_name") or "",
+        known=view["known"],
+        outcome=verdict,
+        decision=repo.get_decision(run_id),
+        override=override,
+    )
+    size = (outcome.get("deal_breakers") or {}).get("size") or {}
+    rejected = any(c["id"] == "size" and c["status"] == "rejected" for c in view["claims"])
+    counted = size.get("status") in ("clear", "proven") and not rejected
+    return Lead(
+        org_name,
+        run_id,
+        (override or {}).get("outcome") or outcome.get("outcome") or verdict or "",
         # The cross-check status from the run; never reported as passed when it did not run.
-        check = pipeline.get("check_status") or "Not cross-checked"
-        override = repo.get_artifact(run_id, "override")
-        run = repo.get_run(run_id) or {}
-        decision = repo.get_decision(run_id)
-        description = build_description(
-            outcome,
-            check,
-            org=org_name,
-            principal=run.get("principal_name") or "",
-            run_id=run_id,
-            matrix=repo.get_artifact(run_id, "need_matrix"),
-            cross_check=repo.get_artifact(run_id, "cross_check"),
-            questions=result_view.first_call(repo, run) if run else None,
-            decision=decision,
-            override=override,
-        )
-        final = (override or {}).get("outcome") or outcome.get("outcome") or ""
-        return Lead(org_name, run_id, final, check, description)
-    score, verdict = _score_and_verdict(repo, run_id)
-    dims = (pipeline.get("scores") or {}).get("reviewed_dimensions", [])
-    description = build_v1_description(score, verdict or "", dims, suitability, positioning)
-    return Lead(org_name, run_id, verdict or "", "Not cross-checked", description, score=score)
+        pipeline.get("check_status") or "Not cross-checked",
+        parts,
+        score=score,
+        email=contacts.get("email"),
+        website=contacts.get("contact_url"),
+        employees=size.get("figure") if counted else None,
+    )
 
 
 def _without_tokens(result: dict) -> dict:

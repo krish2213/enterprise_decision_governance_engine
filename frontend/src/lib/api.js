@@ -109,8 +109,22 @@ function errorKind(status, body) {
   return 'error'
 }
 
-// `timeout` (ms): no answer by then counts as no answer at all.
-export async function api(path, { method = 'GET', body, signal, form, timeout } = {}) {
+// A PDF the server sent: { blob, name }. Anything else, or an empty file, is an error.
+async function pdfOf(res) {
+  const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(res.headers.get('Content-Disposition'))?.[1] || '')
+  const plain = /filename="?([^";]+)"?/i.exec(res.headers.get('Content-Disposition'))?.[1]
+  let blob = null
+  try {
+    blob = await res.blob()
+  } catch {
+    throw new ApiError(0, 'Network error', null)
+  }
+  if (!blob.size || blob.type !== 'application/pdf') throw new ApiError(res.status, 'Not a PDF', null)
+  return { blob, name: name || plain || 'edge report.pdf' }
+}
+
+// `timeout` (ms): no answer by then counts as no answer at all. `pdf`: the answer is a file.
+export async function api(path, { method = 'GET', body, signal, form, timeout, pdf } = {}) {
   const headers = { Accept: 'application/json' }
   const code = accessCode()
   if (code) headers['X-Edge-Access'] = code
@@ -134,6 +148,7 @@ export async function api(path, { method = 'GET', body, signal, form, timeout } 
   } finally {
     clearTimeout(timer)
   }
+  if (pdf && res.ok) return pdfOf(res)
   let data = null
   try {
     data = await res.json()

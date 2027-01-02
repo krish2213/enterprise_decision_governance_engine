@@ -203,7 +203,6 @@ def run_summary(
     pipeline: dict | None,
     decision: dict | None,
     public_sample: bool = False,
-    zoho: dict | None = None,
 ) -> dict:
     """One row of the runs list. New runs show their outcome; runs before decision 0012
     show their weighted score, labelled "scored with rubric v1"."""
@@ -229,8 +228,6 @@ def run_summary(
         "reviewed_score": scores.get("reviewed_score"),
         "classification": pipeline.get("classification"),
         "crm_status": (pipeline.get("crm") or {}).get("status"),
-        # "created" or "updated", as Zoho answered; null until a lead was really sent.
-        "crm_action": (zoho or {}).get("action"),
         "decision": (decision or {}).get("decision"),
         "public_sample": public_sample,
     }

@@ -367,13 +367,12 @@ function Next({ run, signedIn }) {
       </section>
     )
   }
-  const { decision, outcome } = run.final || {}
-  const what = run.status === 'rejected' ? 'Rejected' : outcome?.changed ? 'Changed' : 'Approved'
+  const { decision, words } = run.final
   const by = signedIn && decision?.actor ? ` by ${decision.actor}` : ''
   const when = longDate(decision?.created_at)
   return (
     <section className="next">
-      <h2 className="wrap-any">{`${what}${by}${when ? `, ${when}` : ''}`}</h2>
+      <h2 className="wrap-any">{`${words.decision.short}${by}${when ? `, ${when}` : ''}`}</h2>
       <Link to={to} className="btn">
         See the decision
       </Link>

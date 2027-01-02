@@ -17,18 +17,19 @@ import logging
 import os
 import threading
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Protocol
 from urllib.parse import urlencode, urlparse
 
-from edge.lead_text import build_description  # noqa: F401  (the lead's Description)
+from edge.lead_text import description_text
 
 logger = logging.getLogger("edge")
 
 CRM_MODES = ("off", "zoho")
 
 # Optional custom Lead fields (API names). Written only with ZOHO_CUSTOM_FIELDS=on,
-# after the owner has created them in Zoho CRM; the outcome, its rule and the run id are
-# always in the Description as well (decision 0012).
+# after the owner has created them in Zoho CRM. The Description never holds the run id or
+# the cross-check status (decision 0022).
 FIELD_SCORE = "EDGE_Score"  # decimal 0..1; rubric-v1 runs only, empty for outcome runs
 FIELD_VERDICT = "EDGE_Verdict"  # single line: the outcome
 FIELD_CHECK_STATUS = "EDGE_Check_Status"  # Cross-checked | Partly cross-checked | Not cross-checked
@@ -119,8 +120,15 @@ class Lead:
     run_id: str
     outcome: str  # the decision 0012 outcome, or a rubric-v1 classification
     check_status: str
-    description: str
+    parts: dict  # the Description as data (edge/lead_text.lead_parts)
     score: float | None = None  # rubric-v1 runs only
+    email: str | None = None
+    website: str | None = None  # the contact page
+    employees: int | None = None
+
+    @property
+    def description(self) -> str:
+        return description_text(self.parts)
 
 
 # Zoho's standard Lead_Status values for each outcome. A rubric-v1 run keeps its old mapping.
@@ -138,19 +146,13 @@ def lead_status(outcome: str) -> str:
     return LEAD_STATUS.get(outcome, "Not Qualified")
 
 
-def build_v1_description(
-    score, classification: str, dimensions=None, suitability="", positioning=""
-) -> str:
-    """The Description for a run scored before decision 0012 (rubric v1)."""
-    dims = ", ".join(dimensions or []) or "none"
-    score_txt = f"{score:.2f}" if score is not None else "insufficient evidence"
-    return (
-        f"EDGE compatibility score (scored with rubric v1): {score_txt}\n"
-        f"Verdict: {classification}\n"
-        f"Reviewed dimensions: {dims}\n\n"
-        f"Suitability: {suitability or 'not available'}\n\n"
-        f"Positioning: {positioning or 'not available'}"
-    )
+def sent_record(lead: Lead, fields: dict) -> dict:
+    """What is saved with the result of a lead that was sent."""
+    return {
+        "fields": fields,
+        "parts": lead.parts,
+        "sent_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 class CrmAdapter(Protocol):
@@ -178,7 +180,7 @@ class MockCrmAdapter:
             "lead_status": lead_status(lead.outcome),
             "outcome": lead.outcome,
             "adapter": "mock",
-        }
+        } | sent_record(lead, lead_record(lead, False))
 
 
 def _http_default():
@@ -195,10 +197,14 @@ def lead_record(lead: Lead, custom_fields: bool) -> dict:
     rec = {
         "Last_Name": lead.org_name,
         "Company": lead.org_name,
-        "Lead_Source": "Web Site",
+        "Lead_Source": "Web Research",
         "Lead_Status": lead_status(lead.outcome),
+        "Email": lead.email,
+        "Website": lead.website,
+        "No_of_Employees": lead.employees,
         "Description": lead.description,
     }
+    rec = {k: v for k, v in rec.items() if v not in (None, "")}  # a missing value is not sent
     if custom_fields:
         rec[FIELD_VERDICT] = lead.outcome
         rec[FIELD_CHECK_STATUS] = lead.check_status
@@ -235,10 +241,11 @@ class ZohoCrmAdapter:
 
     def push_lead(self, lead: Lead) -> dict:
         # VERIFY: Zoho CRM v2 upsert with duplicate_check_fields.
+        record = self._record(lead)
         resp = self._http.post(
             f"{self.api_base}/Leads/upsert",
             headers={"Authorization": f"Zoho-oauthtoken {self._token}"},
-            json={"data": [self._record(lead)], "duplicate_check_fields": DUPLICATE_CHECK},
+            json={"data": [record], "duplicate_check_fields": DUPLICATE_CHECK},
             timeout=15,
         )
         resp.raise_for_status()
@@ -253,7 +260,7 @@ class ZohoCrmAdapter:
             "lead_status": lead_status(lead.outcome),
             "outcome": lead.outcome,
             "adapter": "zoho",
-        }
+        } | sent_record(lead, record)
 
 
 class ZohoOAuth:

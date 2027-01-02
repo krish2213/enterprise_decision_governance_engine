@@ -11,7 +11,7 @@ LEAD = crm.Lead(
     run_id="r" * 32,
     outcome="Do Not Pursue",
     check_status="Not cross-checked",
-    description="d",
+    parts={"outcome": "Do not pursue"},
 )
 ENV = {
     "ZOHO_CLIENT_ID": "id",
@@ -157,7 +157,7 @@ def test_push_with_code_upserts_reads_approver_and_revokes(monkeypatch):
     body = kw["json"]
     assert body["duplicate_check_fields"] == ["Company"]
     rec = body["data"][0]
-    assert rec["Description"] == "d" and "Rating" not in rec
+    assert rec["Description"] == "Outcome: Do not pursue" and "Rating" not in rec
     assert crm.FIELD_SCORE not in rec and crm.FIELD_VERDICT not in rec  # custom fields off
     # revoke is the last call
     assert http.calls[-1][1].endswith("/oauth/v2/token/revoke")
@@ -180,7 +180,7 @@ def test_custom_fields_carry_the_outcome_and_leave_the_score_empty(monkeypatch):
 
 
 def test_a_rubric_v1_run_still_writes_its_score(monkeypatch):
-    v1 = crm.Lead("Acme", "r" * 32, "proceed", "Not cross-checked", "d", score=0.55)
+    v1 = crm.Lead("Acme", "r" * 32, "proceed", "Not cross-checked", {}, score=0.55)
     rec = _record(v1, monkeypatch)
     assert rec[crm.FIELD_SCORE] == 0.55 and rec[crm.FIELD_VERDICT] == "proceed"
     assert rec["Lead_Status"] == "Pre-Qualified"
@@ -212,28 +212,6 @@ def test_failed_exchange_needs_no_revoke():
     out = crm.push_with_code(oauth(http), "CODE", LEAD)
     assert out["status"] == "failed" and out["token_revoked"] is False
     assert not http.urls("/token/revoke")
-
-
-def test_description_states_outcome_why_and_check_status_in_plain_words():
-    outcome = {
-        "outcome": "Qualify Further",
-        "rule": 4,
-        "rule_text": "No Direct match on a stated priority.",
-        "reason": "Deal-breaker check(s) open: size.",
-        "counts": {"direct": 2, "partial": 1, "none": 0, "unknown": 1},
-        "disputed": ["N3"],
-    }
-    text = crm.build_description(outcome, "Not cross-checked", org="Acme", run_id="r1")
-    assert text.startswith("Outcome: Qualify Further\nWhy: Deal-breaker checks not settled yet")
-    assert "Not cross-checked: no second model judged the claims" in text
-    assert "rule 4" not in text and "N3" not in text and "direct" not in text
-    assert "score" not in text.lower() and text.endswith("Run ID: r1")
-
-
-def test_v1_description_is_labelled():
-    text = crm.build_v1_description(0.7, "proceed", ["target_size_fit"], "s", "p")
-    assert "0.70" in text and "rubric v1" in text and "target_size_fit" in text
-    assert "insufficient evidence" in crm.build_v1_description(None, "x")
 
 
 # ── test fake ─────────────────────────────────────────────────────────────────

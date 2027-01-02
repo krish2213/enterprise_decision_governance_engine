@@ -13,9 +13,10 @@ import sys
 import threading
 import time
 import uuid
+from io import BytesIO
 
 from dotenv import load_dotenv
-from flask import Flask, Response, g, jsonify, request
+from flask import Flask, Response, g, jsonify, request, send_file
 from flask_cors import CORS
 
 load_dotenv()
@@ -125,6 +126,7 @@ def _too_large(_e):
 
 
 SERVER_ERROR = "Something went wrong on our side. Please try again."
+REPORT_ERROR = "The report couldn\u2019t be prepared. The result and your decision are saved."
 
 
 @app.errorhandler(Exception)
@@ -603,6 +605,7 @@ def get_status(org_name):
 
 def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
     """The runs-list row for each run, in the order given (fields unchanged)."""
+    from edge import decision_words
     from edge.needs import evidence_summary
     from edge.public_view import cross_check_counts, evidence_strength, run_summary
     from edge.run_view import outcome_row, research_row
@@ -610,7 +613,16 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
     ids = [r["run_id"] for r in runs]
     arts = repo.artifacts_for(
         ids,
-        ("pipeline", "need_matrix", "cross_check", "research", "outcome", "zoho", "result_lines"),
+        (
+            "pipeline",
+            "need_matrix",
+            "cross_check",
+            "research",
+            "outcome",
+            "zoho",
+            "result_lines",
+            "override",
+        ),  # fmt: skip
     )
     states = repo.states_for(ids)
     rows = []
@@ -619,9 +631,9 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
         a = arts.get(rid, {})
         if run["status"] == "stopped":
             a = without_result(a)
-        row = run_summary(
-            run, a.get("pipeline"), repo.get_decision(rid), rid in public, a.get("zoho")
-        )
+        decision = repo.get_decision(rid)
+        row = run_summary(run, a.get("pipeline"), decision, rid in public)
+        row["words"] = decision_words.load(repo, run, decision, a)
         matrix, cc = a.get("need_matrix"), a.get("cross_check")
         claims = evidence_summary(matrix) if matrix else None
         row |= (
@@ -859,17 +871,14 @@ def _result(repo, run: dict, times: list[dict], links: list[dict]) -> dict | Non
 
 def _final(repo, run: dict) -> dict:
     """The final decision, any changed outcome and the Zoho result, together."""
+    from edge import decision_words
     from edge.run_view import final_result
 
     run_id = run["run_id"]
-    return final_result(
-        run,
-        repo.get_decision(run_id),
-        repo.get_artifact(run_id, "outcome"),
-        repo.get_artifact(run_id, "override"),
-        repo.get_artifact(run_id, "pipeline"),
-        repo.get_artifact(run_id, "zoho"),
-    )
+    decision = repo.get_decision(run_id)
+    a = {k: repo.get_artifact(run_id, k) for k in ("outcome", "override", "pipeline", "zoho")}
+    words = decision_words.load(repo, run, decision, a)
+    return final_result(run, decision, **a, words=words)
 
 
 AGENT_ARTIFACTS = ("need_matrix", "outcome", "cross_check", "research", "review", "report",
@@ -1270,6 +1279,32 @@ def get_run_outreach(run_id):
     if data is None:
         return jsonify({"error": "No outreach found for this run."}), 404
     return jsonify(data | {"contacts": repo.get_artifact(run_id, "contacts")})
+
+
+@app.route("/api/runs/<run_id>/report.pdf", methods=["GET"])
+@require_access
+def get_run_report(run_id):
+    """The final report as a PDF, made now from saved data and never stored. Signed-in people
+    only, also for a public sample; only for an analysis with a result."""
+    from edge import report
+    from edge.report_pdf import report_pdf
+
+    repo = _repo()
+    run = repo.get_run(run_id)
+    if not run:
+        return _run_not_found()
+    if run["status"] not in RESULT_STATUSES or not repo.get_artifact(run_id, "pipeline"):
+        return jsonify({"success": False, "error": "This analysis has no result."}), 409
+    try:
+        data, name = report_pdf(repo, run), report.file_name(run)
+    except Exception as e:  # recorded like any error; the result and the decision are saved
+        log_error("report_pdf", "api", e, {"run_id": run_id}, repo=repo)
+        return jsonify({"success": False, "error": REPORT_ERROR}), 500
+    resp = send_file(
+        BytesIO(data), mimetype="application/pdf", as_attachment=True, download_name=name
+    )
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.route("/healthz", methods=["GET"])

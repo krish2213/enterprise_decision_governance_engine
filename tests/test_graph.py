@@ -246,8 +246,7 @@ def test_an_outcome_run_records_the_outcome_and_no_score(repo, db_url):
     lead = graph.build_lead(repo, run_id, "Acme")
     assert lead.outcome == "Pursue" and lead.score is None
     assert lead.check_status == "Not cross-checked"
-    assert lead.description.startswith("Outcome: Pursue\n")
-    assert lead.description.endswith(f"Run ID: {run_id}")
+    assert lead.description.startswith("Outcome: Pursue\n") and run_id not in lead.description
 
 
 # ── override (decision 0012, E3) ─────────────────────────────────────────────
@@ -288,10 +287,7 @@ def test_approve_with_an_override_stores_both_outcomes_and_pushes_the_new_one(re
     }
     lead = graph.build_lead(repo, run_id, "Acme")
     assert lead.outcome == "Pursue"
-    assert lead.description.startswith(
-        "Outcome: Pursue (changed by the approver; the rules gave Qualify Further)\n"
-        "Reason for the change: Budget confirmed on a call\n"
-    )
+    assert lead.description.startswith("Outcome: Pursue\n\nReason: Budget confirmed on a call\n\n")
     assert "Approved by: owner" in lead.description
 
 

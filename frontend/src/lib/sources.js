@@ -8,7 +8,7 @@ const KIND_WORDS = {
   principal_doc: 'Your company documents',
 }
 
-export function sourceOf(run, sourceId) {
+function sourceOf(run, sourceId) {
   if (!sourceId) return null
   const kind = String(sourceId).split(':')[0]
   const row = (run.sources || []).find((s) => s.source_id === sourceId)
@@ -20,7 +20,7 @@ export function sourceOf(run, sourceId) {
   return { label, url }
 }
 
-export function itemOf(m, id) {
+function itemOf(m, id) {
   if (!m || !id) return null
   if (String(id).startsWith('timing:')) return (m.timing?.signals || [])[Number(String(id).slice(7))] || null
   return [...(m.needs || []), ...(m.requirements || []), ...(m.services || [])].find((x) => x.id === id) || null

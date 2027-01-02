@@ -381,12 +381,12 @@ def _once(hold: list[dict]) -> list[dict]:
 
 # ── the final result: decision, changed outcome and Zoho together ──
 CRM_RESULTS = {
-    "success": ("sent", "Lead sent to Zoho CRM."),
-    "failed": ("failed", "Sending to Zoho CRM failed; it can be tried again."),
-    "awaiting_crm_login": ("waiting", "Approved; waiting for the Zoho sign-in."),
-    "off": ("not_sent", "Not sent: Zoho sending is off on this server."),
-    "skipped": ("not_sent", "Finished without sending."),
-    "rejected": ("not_sent", "Rejected: nothing is sent."),
+    "success": "sent",
+    "failed": "failed",
+    "awaiting_crm_login": "waiting",
+    "off": "not_sent",
+    "skipped": "not_sent",
+    "rejected": "not_sent",
 }
 FINAL_STATUSES = ("completed", "rejected")
 
@@ -398,15 +398,16 @@ def final_result(
     override: dict | None,
     pipeline: dict | None,
     zoho: dict | None,
+    words: dict,
 ) -> dict:
-    """One place for what was decided and what happened after."""
+    """One place for what was decided and what happened after. `words`: how a person reads
+    it (edge/decision_words.py)."""
     original = {"outcome": outcome.get("outcome"), "rule": outcome.get("rule")} if outcome else None
     final_outcome = (override or {}).get("outcome") or (original or {}).get("outcome")
     crm = (pipeline or {}).get("crm") or {}
-    result, text = CRM_RESULTS.get(crm.get("status"), (None, None))
-    if decision is None:
-        result, text = None, None
+    result = CRM_RESULTS.get(crm.get("status")) if decision else None
     return {
+        "words": words,
         "status": run["status"],
         "finished": run["status"] in FINAL_STATUSES,
         "decision": (
@@ -424,7 +425,6 @@ def final_result(
         else None,
         "crm": {
             "result": result,
-            "text": text,
             "message": crm.get("ui_message"),
             "error": crm.get("error"),
             "lead": crm_lead(zoho),
