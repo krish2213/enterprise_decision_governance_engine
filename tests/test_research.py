@@ -321,6 +321,18 @@ def test_a_page_about_another_company_does_not_count(repo, run):
     final = researcher(repo, run, ScriptedAsk(full_timing_turns(), [check]), web).run([TIMING_ITEM])
     assert final["items"][0]["status"] == NOT_FOUND
     assert "company check failed" in final["steps"][2]["check"]["reason"]
+    # Saved as its own field, so the live activity never reads it from the reason.
+    assert final["steps"][2]["names_company"] is (ORG.casefold() in OTHER_PAGE.casefold())
+    assert final["steps"][2]["item_kind"] == "timing"
+
+
+def test_a_page_that_never_names_the_company_says_so_in_its_own_field(repo, run):
+    web = FakeWeb(repo, run, pages={URL: {"text": "Another firm opened a site in May 2026."}})
+    check = {**CONFIRM_TIMING, "sentences": [1], "identity_sentence": 1}
+    final = researcher(repo, run, ScriptedAsk(full_timing_turns(), [check]), web).run([TIMING_ITEM])
+    page = next(s for s in final["steps"] if s["action"] == "read_page" and s.get("check"))
+    assert page["check"]["answer"] == NOT_FOUND
+    assert page.get("names_company") is (ORG.casefold() in str(page.get("title")).casefold())
 
 
 def test_company_check_rules():

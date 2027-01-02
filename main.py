@@ -20,6 +20,7 @@ from config import (
     review_debate_enabled,
 )
 from edge import stop
+from edge.activity import disputed_kinds, found_by_tool
 from edge.calls import Problem
 from edge.crosscheck import CHECKED, CROSS_CHECK_SECONDS, NOT_CHECKED, cross_check
 from edge.db import database_url
@@ -58,6 +59,7 @@ from edge.outreach import (
 )
 from edge.progress import research_step_fields, research_step_text
 from edge.prompts import NEED_MATCH_RULES, NEED_RULES, SERVICE_RULES
+from edge.public_view import cross_check_counts
 from edge.repository import get_repository
 from edge.research import Tools, added_items, research_step, unconfirmed_needs
 from edge.review import review
@@ -69,7 +71,6 @@ from edge.tool_limits import ToolTimeout, limit_tool_time, tool_timeout_seconds
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
 from error_handler import (
     StageCriticalError,
-    build_partial_report,
     current_run_id,
     log_error,
 )
@@ -186,6 +187,7 @@ if HOOKS_AVAILABLE:
                 tool,
                 f"Completed: {_TOOL_LABELS.get(tool, tool)} — {preview}",
                 "tool_end",
+                found_by_tool(ctx.repo, ctx.run_id, tool),
             )
         except Exception:
             logger.exception("after_tool_call hook failed")
@@ -465,6 +467,12 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             "company_context",
             "CompanyContext built — fields, services and limits with cited sentences",
             "milestone",
+            {
+                "services": len(_contexts["company"].get("services") or []),
+                "certificates": sum(
+                    c.get("kind") == "held" for c in _contexts["company"].get("credentials") or []
+                ),
+            },
         )
         _log_stage("Company Context Extraction — Complete")
         _set_agent("client_collector")
@@ -503,6 +511,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             "need_retry",
             "No client need verified although client sources exist; asking the Synthesizer once more",
             "warning",
+            {},
         )
 
     def _decide(
@@ -583,6 +592,15 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         _state["evidence"] = evidence_summary(matrix)
         return matrix
 
+    def _emit_cross_check(cc: dict) -> None:
+        _emit(
+            "cross_check",
+            "cross_check",
+            f"{cc['check_status']}: {cc['reason']}",
+            "milestone" if cc["check_status"] == CHECKED else "warning",
+            {"status": cc["check_status"]} | (cross_check_counts(cc) or {}),
+        )
+
     def _research_tools() -> Tools:
         searcher = SerperClient(repo=repo, run_id=run_id)
         reader = SerperPageReader(repo=repo, run_id=run_id)
@@ -642,7 +660,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             repo.save_artifact(run_id, "need_matrix", matrix)
             _state["need_matrix"] = matrix
             _state["evidence"] = evidence_summary(matrix)
-            _emit("scorer", "need_matrix", f"Need matrix: {counts_text(matrix)}", "milestone")
+            _emit("scorer", "need_matrix", f"Need matrix: {counts_text(matrix)}", "milestone",
+                  {"needs": len(matrix.get("needs") or [])})  # fmt: skip
             result = _decide(matrix)
             _state["initial_outcome"] = result
             _store_outcome(result)
@@ -722,6 +741,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 f"Documents read by code: principal {'yes' if principal_docs else 'none indexed'}, "
                 f"client {'yes' if client_docs else 'none uploaded'}",
                 "milestone",
+                {"documents": bool(principal_docs), "prospect_documents": bool(client_docs)},
             )
             company_agent = Agent(
                 role="Principal Company Analyst",
@@ -1215,12 +1235,16 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 # The real cause, with the Advocate or the Skeptic as its agent.
                 role = failure_of(review_cause).agent or "review"
                 log_error("review", role, review_cause, _err_ctx, repo=repo)
-                _emit("auditor", "review", "The review failed.", "error")
+                _emit("auditor", "review", "The review failed.", "error",
+                      {"review_status": "failed"})  # fmt: skip
                 _log_stage("Review — FAILED")
                 raise StageCriticalError("The review step failed.") from review_cause
             if result_review.get("disputed"):
                 _store_outcome(_decide(matrix, set(result_review["disputed"])))
-            _emit("auditor", "review", result_review["summary"], "milestone")
+            _emit("auditor", "review", result_review["summary"], "milestone", {
+                "review_status": result_review["review_status"],
+                "disputed": disputed_kinds(result_review.get("disputed")),
+            })  # fmt: skip
             _log_stage("Review — Complete")
 
             # ── Cross-check (code step, Groq): a second model judges each quoted claim
@@ -1250,12 +1274,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "outcome": _state["outcome"]["outcome"], "rule": _state["outcome"]["rule"],
                 "check_status": result_cc["check_status"],
             })  # fmt: skip
-            _emit(
-                "cross_check",
-                "cross_check",
-                f"{result_cc['check_status']}: {result_cc['reason']}",
-                "milestone" if result_cc["check_status"] == CHECKED else "warning",
-            )
+            _emit_cross_check(result_cc)
             _log_stage("Cross-check — Complete")
 
             def _score_new_needs(matrix: dict, ids: list[str]) -> dict:
@@ -1379,7 +1398,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     set(first_cc["disputed"]) | set(result_review.get("disputed") or []),
                     set(first_cc.get("confirmed") or []),
                 )
+                _set_agent("cross_check")  # the map shows who works: checking again
                 result_cc = _cross_check(matrix, result_review, provisional, first_cc)
+                _emit_cross_check(result_cc)
+                _set_agent("researcher")
                 matrix = _drop_not_about_company(matrix, result_cc)
                 # A Researcher finding counts only once the cross-check confirms it: one
                 # it rejected or could not judge is disputed, so a new deal-breaker without
@@ -1431,6 +1453,13 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "research",
                 f"Research {result_research['status']}: {result_research.get('reason')}",
                 "warning" if result_research["status"] == "failed" else "milestone",
+                {"status": result_research["status"]}
+                # Code writes why it was skipped or failed; a model may write the other.
+                | (
+                    {"reason": safe_message(result_research.get("reason") or "")}
+                    if result_research["status"] in ("skipped", "failed")
+                    else {}
+                ),
             )
             _log_stage(f"Research — {result_research['status'].capitalize()}")
 
@@ -1550,7 +1579,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                 "rubric_version": outcome["rubric_version"],
             }
             repo.save_artifact(run_id, "report", report)
-            _emit("reporter", "reasoning", "Executive report complete", "milestone")
+            _emit("reporter", "reasoning", "Executive report complete", "milestone", {})
             _log_stage("Approver Note and Report — Complete")
             _current_stage = "stage2_complete"
 
@@ -1718,6 +1747,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                         "outreach_generation",
                         f"Outreach draft {attempt} rejected: {'; '.join(problems)}"[:400],
                         "warning",
+                        {"status": "sent_back"},
                     )
                 if problems:
                     outreach_result_json = None
@@ -1750,6 +1780,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     if problems
                     else f"Outreach sequence saved — available at /api/runs/{run_id}/outreach",
                     "error" if problems else "milestone",
+                    {"status": "failed"}
+                    if problems
+                    else {"questions": len(outreach_payload["first_call_questions"])},
                 )
                 _current_stage = "stage3_complete"
 
@@ -1761,6 +1794,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "outreach_generation",
                     f"Outreach skipped — outcome for '{org_name}' is {outcome['outcome']}",
                     "milestone",
+                    {"status": "skipped"},
                 )
                 outreach_result_json = None
 
@@ -1789,13 +1823,8 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
         return _stopped
 
     except Exception as e:
-        partial = build_partial_report(org_name, _state, e, _current_stage)
-        partial["run_id"] = run_id
-        partial["review_status"] = _state.get("review_status")
-        partial["review_error"] = _state.get("review_error")
-        repo.save_artifact(run_id, "partial_report", partial)
         ended = end_failed(repo, run_id, e, _current_stage, ctx.active_agent)
-        return _stopped if ended == "stopped" else partial
+        return _stopped if ended == "stopped" else _stopped | {"status": "failed"}
 
     finally:
         unregister_run(ctx)

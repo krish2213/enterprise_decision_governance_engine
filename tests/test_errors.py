@@ -88,14 +88,12 @@ def test_api_returns_short_error_and_logs_keep_traceback(repo, monkeypatch, tmp_
     except RuntimeError as e:
         with caplog.at_level(logging.ERROR, logger="edge"):
             entry = error_handler.log_error("stage1", "pipeline", e, {"run_id": run_id})
-        partial = error_handler.build_partial_report("Acme", {}, e, "stage1")
         end_failed(repo, run_id, e, "stage1")
 
     # Logs keep the full text and the local traceback.
     record = next(r for r in caplog.records if getattr(r, "event", "") == "pipeline_error")
     assert "Traceback" in record.getMessage() and record.exc_info
     assert entry["traceback"]  # stored for operators; never returned by the API
-    _assert_public(partial["error_message"])
 
     monkeypatch.setenv("EDGE_DATA_DIR", str(tmp_path))
     api.app.config["EDGE_REPO"] = repo

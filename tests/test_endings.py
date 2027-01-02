@@ -171,6 +171,16 @@ def test_a_failed_run_says_why(client, repo, key):  # noqa: F811
     assert "technical text" not in visitor.text
 
 
+def test_an_old_failed_run_never_shows_its_technical_text(client, repo):  # noqa: F811
+    run_id = repo.create_run("Acme")
+    repo.update_run(run_id, status="failed", error_message="KeyError: 'x' in null")
+    for path in ("", "/progress"):
+        failure = client.get(f"/api/runs/{run_id}{path}").get_json()["failure"]
+        assert failure["text"] == FAIL_TEXT["unknown"] and failure["key"] is None
+    [line] = client.get(f"/api/runs/{run_id}/progress").get_json()["events"]
+    assert line["text"] == "The analysis stopped here" and line["agent"] is None
+
+
 def test_an_error_nobody_planned_for_answers_plainly(client, repo, monkeypatch):  # noqa: F811
     import api
 

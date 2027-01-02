@@ -11,6 +11,7 @@ import threading
 from datetime import datetime, timezone
 
 from edge import stop
+from edge.activity import LINES_KEY
 
 logger = logging.getLogger("edge")
 
@@ -30,6 +31,7 @@ class RunContext:
             "current_agent": None,
             "current_stage": "initializing",
             "timeline": [],
+            LINES_KEY: True,
             # Decision 0012: the outcome decided by code, before and after the review.
             "initial_outcome": None,
             "outcome": None,

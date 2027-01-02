@@ -119,7 +119,7 @@ export function ReportPage({ runId }) {
   const outreach = useApi(`/api/runs/${id}/outreach`)
   if (run.error) return <PageFailure error={run.error} onRetry={run.reload} />
   if (!run.data) return <Loading process="report" />
-  const r = run.data
+  const r = { ...run.data, checker: 'the second model' }
   const o = r.outcome
   const m = r.need_matrix
   const head = headline(o, r.org_name, r.principal_name)

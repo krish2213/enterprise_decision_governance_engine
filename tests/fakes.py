@@ -58,3 +58,13 @@ def stage(repo, tmp_path, name: str, text: str, side: str) -> str:
     (folder / name).write_text(text, encoding="utf-8")
     data = text.encode()
     return repo.create_upload(name, name, str(folder / name), len(data), sha256_bytes(data), side)
+
+
+def set_created(repo, run_id: str, when) -> None:
+    """Move a run's start; the repository itself never changes it."""
+    from sqlalchemy import update
+
+    from edge.db import Run
+
+    with repo.engine.begin() as conn:
+        conn.execute(update(Run).where(Run.id == run_id).values(created_at=when))

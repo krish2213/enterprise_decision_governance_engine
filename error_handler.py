@@ -12,7 +12,7 @@ import traceback
 from datetime import datetime, timezone
 
 from edge.errors import public_message
-from edge.failures import FAIL_TEXT, ai_problem, failure_of, mark
+from edge.failures import ai_problem, failure_of, mark
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 logger = logging.getLogger("edge")
@@ -110,27 +110,3 @@ def log_error(
             extra={"run_id": run_id, "event": "error_persist_failed"},
         )
     return entry
-
-
-# ── Partial report builder ────────────────────────────────────────────────────
-
-
-def build_partial_report(org_name: str, cache: dict, error: BaseException, stage: str) -> dict:
-    """What was decided before the run failed, with the plain reason. The technical text
-    is in `run_errors` only."""
-    key = failure_of(error).key or "unknown"
-    return {
-        "status": "partial",
-        "terminated_at_stage": stage,
-        "termination_reason": key,
-        "error_message": FAIL_TEXT[key],
-        "org_name": org_name,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "partial_data": {
-            # What was decided before the run stopped (decision 0012); None if nothing was.
-            "outcome": (cache.get("outcome") or {}).get("outcome"),
-            "rule": (cache.get("outcome") or {}).get("rule"),
-            "need_counts": (cache.get("outcome") or {}).get("counts"),
-        },
-        "message": FAIL_TEXT[key],
-    }

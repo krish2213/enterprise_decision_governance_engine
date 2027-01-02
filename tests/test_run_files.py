@@ -161,8 +161,9 @@ def test_an_analysis_from_before_0008_still_opens(client, repo, db_url):  # noqa
     events = client.get(f"/api/runs/{done}/progress").get_json()["events"]
     assert any("Acme tender" in e["text"] for e in events)  # read from the old step text
     failure = client.get(f"/api/runs/{failed}").get_json()["failure"]
+    UNKNOWN = "Something went wrong on our side. The details are in the audit log."
     assert failure == {  # nothing is guessed for what was never saved
-        "key": None, "text": "Old words.", "agent": None, "error_id": None, "available_at": None,
+        "key": None, "text": UNKNOWN, "agent": None, "error_id": None, "available_at": None,
     }  # fmt: skip
     assert retrieve_client_context("q", run_id=done, repo=repo) == ["alpha"]
     assert client.get("/api/runs").status_code == client.get("/api/audit").status_code == 200

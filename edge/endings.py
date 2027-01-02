@@ -3,6 +3,7 @@ changes only a run that is still active, so nothing that arrives late can change
 
 from __future__ import annotations
 
+from edge.activity import LINES_KEY
 from edge.failures import FAIL_TEXT, agent_of, failure_of
 
 
@@ -56,13 +57,14 @@ def end_interrupted(repo) -> int:
 
 def failure_view(run: dict, owner: bool) -> dict | None:
     """What the API says about a failed run. Visitors get no error id. Runs from before
-    reason keys existed have none: their text is the stored message."""
+    reason keys existed say only that something went wrong: what they stored is technical
+    text."""
     if run.get("status") != "failed":
         return None
     key = run.get("fail_reason")
     return {
         "key": key,
-        "text": FAIL_TEXT.get(key) or run.get("error_message"),
+        "text": FAIL_TEXT.get(key, FAIL_TEXT["unknown"]),
         "agent": run.get("failed_agent"),
         "error_id": run.get("error_id") if owner else None,
         "available_at": run.get("available_at"),
@@ -115,7 +117,8 @@ class StoppedView:
 
     def get_state(self, run_id: str) -> dict:
         state = self._repo.get_state(run_id)
-        out = {k: state[k] for k in ("current_agent", "current_stage") if k in state}
+        kept = ("current_agent", "current_stage", LINES_KEY)
+        out = {k: state[k] for k in kept if k in state}
         out["timeline"] = [
             {**e, "stage": str(e.get("stage") or "").split(" (outcome")[0]}
             for e in state.get("timeline") or []
@@ -123,7 +126,14 @@ class StoppedView:
         return out
 
     def list_steps(self, run_id: str) -> list[dict]:
-        return [s for s in self._repo.list_steps(run_id) if s["tool"] not in _RESULT_STEPS]
+        out = []
+        for s in self._repo.list_steps(run_id):
+            if s["tool"] == "review" and s.get("data"):
+                # How many items were disputed stays; the review's own summary does not.
+                out.append({**s, "detail": "Review finished"})
+            elif s["tool"] not in _RESULT_STEPS:
+                out.append(s)
+        return out
 
     def list_audit(self, run_id: str) -> list[dict]:
         return without_outcome_events(self._repo.list_audit(run_id))

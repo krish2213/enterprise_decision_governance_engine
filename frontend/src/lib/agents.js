@@ -2,7 +2,7 @@
 // icon and plain words the design uses. No invented values: everything shown comes from
 // the run's stored progress, events and results.
 
-import { ArrowLeftRight, BuildingComplex, CheckCheck, CircleQuestionMark, FileText, Flag, Inbox, ListFilter, Mail, Newspaper, Play, Search, ThumbsUp, TriangleExclamationPoint } from 'lucide-react'
+import { ArrowLeftRight, BuildingComplex, CheckCheck, CircleCheck, CircleQuestionMark, CircleStop, FileText, Flag, Globe, Inbox, ListFilter, Mail, Newspaper, Play, Search, ThumbsUp, TriangleExclamationPoint } from 'lucide-react'
 
 import { Confirmed, Failed, SentBack } from '../components/Status'
 import { siteName } from './format'
@@ -16,39 +16,19 @@ export const NODES = [
   { key: 'scorer', name: 'Scorer', icon: ArrowLeftRight, stage: 'need_matching' },
   { key: 'advocate', name: 'Advocate', icon: ThumbsUp, stage: 'review' },
   { key: 'skeptic', name: 'Skeptic', icon: CircleQuestionMark, stage: 'review' },
-  { key: 'cross_check', name: 'Second model', icon: CheckCheck, stage: 'cross_check' },
+  { key: 'cross_check', name: 'Quality Assurance', icon: CheckCheck, stage: 'cross_check' },
   { key: 'researcher', name: 'Researcher', icon: Search, stage: 'research' },
-  { key: 'reporter', name: 'Auditor and Reporter', icon: FileText, stage: 'report' },
-  { key: 'outreach_strategist', name: 'Outreach Strategist', icon: Mail, stage: 'outreach' },
+  { key: 'reporter', name: 'Reporter', icon: FileText, stage: 'report' },
+  { key: 'outreach_strategist', name: 'Outreach', icon: Mail, stage: 'outreach' },
 ]
 
-export const AGENT_NAMES = {
-  company_analyst: 'Company Analyst',
-  client_collector: 'Client Collector',
-  client_synthesizer: 'Client Synthesizer',
-  scorer: 'Scorer',
-  advocate: 'Advocate',
-  skeptic: 'Skeptic',
-  researcher: 'Researcher',
-  auditor: 'Auditor',
-  reporter: 'Reporter',
-  outreach_strategist: 'Outreach Strategist',
-  cross_check: 'Second model',
+// The Auditor works inside the Reporter's step: one node, one row, one name.
+const byAgent = (field) => {
+  const of = Object.fromEntries(NODES.map((n) => [n.key, n[field]]))
+  return { ...of, auditor: of.reporter }
 }
-
-export const AGENT_ICONS = {
-  company_analyst: BuildingComplex,
-  client_collector: Inbox,
-  client_synthesizer: ListFilter,
-  scorer: ArrowLeftRight,
-  advocate: ThumbsUp,
-  skeptic: CircleQuestionMark,
-  researcher: Search,
-  auditor: FileText,
-  reporter: FileText,
-  outreach_strategist: Mail,
-  cross_check: CheckCheck,
-}
+export const AGENT_NAMES = byAgent('name')
+export const AGENT_ICONS = byAgent('icon')
 
 // What the heading says while a stage runs. Names come from the run.
 export function stageHeading(key, org, principal) {
@@ -61,7 +41,7 @@ export function stageHeading(key, org, principal) {
       client_synthesis: `Finding what ${o} needs`,
       need_matching: 'Matching needs to services',
       review: 'Arguing for and against',
-      cross_check: 'Checking with a second model',
+      cross_check: 'Checking every claim',
       research: 'Researching the missing proof',
       report: 'Writing the report',
       outreach: 'Drafting the emails',
@@ -110,15 +90,32 @@ const STAGES = {
   'Client Context Synthesis': 'Client context synthesis',
   'Need Matching': 'Need matching',
   Review: 'Review',
-  'Cross-check': 'Second model check',
+  'Cross-check': 'Quality Assurance check',
   Research: 'Research',
   'Approver Note and Report': 'Approver note and report',
   'Outreach Drafting': 'Outreach drafting',
 }
 
+// The icon the server names for a line of the live activity (edge/activity.py).
+const ICONS = {
+  file: FileText,
+  done: CircleCheck,
+  news: Newspaper,
+  web: Globe,
+  search: Search,
+  refused: SentBack,
+  checks: CheckCheck,
+  question: CircleQuestionMark,
+  mail: Mail,
+  stopped: CircleStop,
+  warning: TriangleExclamationPoint,
+}
+
 // Any progress event in plain words: { icon, text, tone } where tone is 'fail', 'refused'
 // or null. Text is what code wrote; nothing from pages or models.
 export function eventWords(e, run) {
+  // The server wrote the sentence; only a saved reason can still name an item by its id.
+  if (e.icon) return { icon: ICONS[e.icon] || FileText, text: e.reason ? plainText(e.text, run) : e.text, tone: e.tone }
   const who = AGENT_NAMES[e.agent] || null
   if (e.agent === 'researcher' && (e.kind === 'step' || e.kind === 'stopped')) {
     const [icon, text, refused] = researchWords(e, run)
@@ -146,7 +143,7 @@ export function eventWords(e, run) {
   }
   if (e.kind === 'warning') return { icon: TriangleExclamationPoint, text: plainText(e.text, run), tone: 'fail' }
   if (e.agent === 'cross_check') {
-    return { icon: CheckCheck, text: plainText(String(e.text || '').replace(/^Cross-check:/, 'Second model:'), run), tone: null }
+    return { icon: CheckCheck, text: plainText(String(e.text || '').replace(/^Cross-check: /, ''), run), tone: null }
   }
   return { icon: Confirmed, text: plainText(e.text, run), tone: null }
 }

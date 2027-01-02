@@ -9,6 +9,7 @@ import { StateBlock } from '../components/States'
 import Status from '../components/Status'
 import { useSession } from '../lib/backend'
 import { percent, sentence, shortDate } from '../lib/format'
+import { checkWords } from '../lib/plain'
 import { ACTIVE, NOT_RECORDED, decisionWords, whyWords } from '../lib/runWords'
 import { usePaged } from '../lib/usePaged'
 
@@ -21,12 +22,16 @@ const FILTERS = [
 ]
 
 // A newer analysis that has no result: running, or it couldn't be completed.
-function NewerLine({ run }) {
+// Under a finished result it says which analysis it means, so it isn't read as that result.
+function NewerLine({ run, underResult }) {
   const running = ACTIVE.includes(run.status)
+  const when = shortDate(run.created_at)
+  let words = running ? 'Analysis in progress' : 'The analysis couldn\u2019t be completed'
+  if (underResult) words = running ? 'A newer analysis is in progress.' : `A newer analysis${when ? `, ${when},` : ''} couldn\u2019t be completed.`
   return (
     <p className="newer">
       <Status is={running ? 'running' : 'failed'} size={20} />
-      <span>{running ? 'Analysis in progress' : 'The analysis couldn\u2019t be completed'}</span>
+      <span>{words}</span>
       <Link to={`/runs/${encodeURIComponent(run.run_id)}`}>{running ? 'Watch it' : 'See what happened'}</Link>
     </p>
   )
@@ -42,7 +47,7 @@ function Strength({ strength }) {
         {scored
           ? `${strength.confirmed} of ${strength.total} claims confirmed`
           : // The saved reason; on this page an analysis is never called a run.
-            (strength?.reason || NOT_RECORDED).replace(/^The run was/, 'The analysis was')}
+            checkWords(strength?.reason || NOT_RECORDED).replace(/^The run was/, 'The analysis was')}
       </p>
     </div>
   )
@@ -96,7 +101,7 @@ function Prospect({ prospect, latest, newer, signedIn, onPast }) {
           <Strength strength={latest.evidence_strength} />
         </div>
       )}
-      {newer && <NewerLine run={newer} />}
+      {newer && <NewerLine run={newer} underResult={Boolean(latest)} />}
       {(latest || prospect.run_count > 1) && (
         <div className="pros-foot">
           {prospect.run_count > 1 && (

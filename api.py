@@ -489,7 +489,6 @@ _EMPTY_STATUS = {
     "decision": None,
     "audit": [],
     "pipeline_output": None,
-    "partial_output": None,
     "errors": [],
     "recovered_errors": [],
     "has_recovery": False,
@@ -520,7 +519,6 @@ def _status_payload(run: dict) -> dict:
     run_id = run["run_id"]
     state = repo.get_state(run_id)
     pipeline = repo.get_artifact(run_id, "pipeline")
-    partial = repo.get_artifact(run_id, "partial_report")
     errors = repo.list_errors(run_id)
     # A result is viewable once analysis has finished, whatever the decision.
     is_complete = run["status"] in RESULT_STATUSES and bool(pipeline)
@@ -555,7 +553,6 @@ def _status_payload(run: dict) -> dict:
         "decision": repo.get_decision(run_id),
         "audit": with_sources(repo.list_audit(run_id)),
         "pipeline_output": pipeline if is_complete else None,
-        "partial_output": partial if is_failed else None,
         "errors": _safe_error_rows([e for e in errors if not e["resolved"]][-10:]),
         "recovered_errors": _safe_error_rows(recovered),
         "has_recovery": bool(recovered) and is_complete,
@@ -872,6 +869,15 @@ def _agent_results(repo, run: dict, state: dict, artifacts: dict | None = None) 
     return agent_results(times, artifacts, repo.source_counts(run_id))
 
 
+def _tries(repo, run: dict) -> int | None:
+    """How often the AI was asked before the run failed, as saved with its error."""
+    if run["fail_reason"] != "ai_busy":
+        return None
+    rows = [e for e in repo.list_errors(run["run_id"]) if e["error_id"] == run["error_id"]]
+    tries = (rows[0].get("context") or {}).get("tries") if rows else None
+    return tries if isinstance(tries, int) else None
+
+
 @app.route("/api/runs/<run_id>/progress", methods=["GET"])
 def get_run_progress(run_id):
     """A light view for polling while a run is in progress: stages with status and times,
@@ -894,6 +900,9 @@ def get_run_progress(run_id):
         artifacts,
         run["status"] in ACTIVE_STATUSES,
         _now(),
+        repo.list_audit(run_id) if run["status"] == "stopped" else [],
+        _tries(repo, run),
+        _owner(),
     )
     body["agent_times"] = agent_results(body["agent_times"], artifacts, repo.source_counts(run_id))
     return jsonify(body | _ending(run) | {"read_only": not _owner()})

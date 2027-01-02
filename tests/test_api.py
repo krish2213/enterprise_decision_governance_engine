@@ -60,14 +60,13 @@ def test_status_legacy_shape_for_unknown_org(client):
 def test_failed_run_is_visible_in_status(client, repo):
     run_id = repo.create_run("Acme")
     repo.update_run(run_id, review_status="failed")
-    repo.save_artifact(run_id, "partial_report", {"status": "partial", "review_status": "failed"})
     repo.end_run(run_id, "failed", fail_reason="review_failed", failed_agent="skeptic")
     body = client.get("/api/status/Acme").get_json()
     assert body["is_failed"] is True
     assert body["current_stage"] == "failed"
     assert body["review_status"] == "failed"
     assert body["error_message"] == FAIL_TEXT["review_failed"] == body["failure"]["text"]
-    assert body["partial_output"]["review_status"] == "failed"
+    assert "partial_output" not in body  # a failed run shows no result
     by_id = client.get(f"/api/runs/{run_id}").get_json()
     assert by_id["run_id"] == run_id and by_id["is_failed"]
 

@@ -13,7 +13,7 @@ const OpeningContext = createContext({ loaded: {}, opening: false, hold: () => {
 
 // What an analysis page reads first.
 function firstPaths(pathname) {
-  for (const [pattern, ...more] of [['/runs/:id'], ['/runs/:id/decision'], ['/runs/:id/report', 'outreach'], ['/runs/:id/errors', 'errors']]) {
+  for (const [pattern, ...more] of [['/runs/:id', 'progress'], ['/runs/:id/decision'], ['/runs/:id/report', 'outreach'], ['/runs/:id/errors', 'errors']]) {
     const m = matchPath(pattern, pathname)
     if (!m) continue
     const run = `/api/runs/${encodeURIComponent(m.params.id)}`
