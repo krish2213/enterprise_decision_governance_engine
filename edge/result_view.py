@@ -9,9 +9,10 @@ import re
 from datetime import datetime
 from urllib.parse import urlparse
 
+from edge.client_words import client_safe
 from edge.crosscheck import NOT_CHECKED
 from edge.first_call import add_meanings, question
-from edge.lead_text import _open, _proven, plain, possessive, reason_words
+from edge.lead_text import _open, _proven, plain, possessive, reason_words, short_line
 from edge.outcome import (
     DO_NOT_PURSUE,
     INSUFFICIENT,
@@ -36,8 +37,8 @@ ARTIFACTS = ("need_matrix", "outcome", "cross_check", "research", "review", "rep
              LINES)  # fmt: skip
 GOOD, OPEN, BAD = "good", "open", "bad"
 NOT_RECORDED = "Not recorded"
+PRIVATE = ("lead_rows", "basis", "known")  # for the lead record and the PDF
 MAX_REASONS = 5
-CRM_LINE = 80
 QA = "Quality Assurance"
 
 QUESTIONS = {
@@ -634,20 +635,22 @@ _CHECK_TITLES = {"size": "Company size", "regulation": "Regulations", "distress"
 
 
 def reason_rows(c: dict, found: dict) -> dict:
+    """Every reason, in order; the page shows the first MAX_REASONS. `lead`: its group and
+    short line for the lead record, or None."""
     m, o, org, seller = c["matrix"], c["outcome"], c["org"], c["seller"]
     out = {}
     for side, rows, words in (("for", found.get("go_ahead"), _proven),
                               ("against", found.get("hold_back"), _open)):  # fmt: skip
         mine = []
-        for r in (rows or [])[:MAX_REASONS]:
+        for r in rows or []:
             text = _qa((words([r], org, seller, m, o) or [str(r.get("text") or "")])[0])
             text = re.sub(r"(\d+) ([\w ]+?)\(s\)", lambda x: _count(int(x[1]), x[2]), text)
             line = text if text.endswith((".", "?", "!")) else f"{text}."
             title = _CHECK_TITLES.get(r.get("item")) or _TITLES.get(r.get("kind")) or "Evidence"
             why = r.get("why") and _qa(plain(r["why"], org, seller, m, o, model=True))
             mine.append({"id": r.get("claim_id") or r.get("item") or r.get("kind"), "title": title,
-                         "line": _cut(line, 240), "crm_line": _cut(text, CRM_LINE),
-                         "deciding": bool(r.get("deciding")),
+                         "line": _cut(line, 240),
+                         "lead": short_line(r, side, m, o), "deciding": bool(r.get("deciding")),
                          "facts": [f for f in (line, why) if f]})  # fmt: skip
         out[side] = mine
     return out
@@ -670,6 +673,18 @@ def missing(errors: list[dict]) -> str | None:
 
 
 # ── all of it ──
+def known_facts(org: str, seller: str, matrix: dict) -> str:
+    """The analysis's own facts and quotes in one text: a business word found here, such as
+    the seller's "AI model", may stay in what clients read."""
+    rows = [x for k in ("needs", "services", "facts", "requirements", "credentials")
+            for x in matrix.get(k) or []]  # fmt: skip
+    rows += (matrix.get("timing") or {}).get("signals") or []
+    return (
+        " ".join(str(x.get(k) or "") for x in rows for k in ("statement", "value", "quote"))
+        + f" {org} {seller}"
+    )
+
+
 def build(
     a: dict,
     org: str,
@@ -709,6 +724,7 @@ def build(
     for x in answers:  # always a quote or a reason
         x["note"] = x["note"] or (None if x["quote"] else "The quote behind it was not recorded.")
     claims = claim_rows(c, cc)
+    rows = reason_rows(c, reasons(cc, matrix, outcome, c["links"]) if name else {})
     meaning = MEANINGS.get(name) or ""
     view = {
         "outcome": name,
@@ -720,7 +736,20 @@ def build(
         "questions": questions(c, cc, (a.get("outreach") or {}).get("first_call_questions")),
         "steps": steps(c, research) if name else [],
         "agents": agents(c, a, times or [], created_at),
-        "reasons": reason_rows(c, reasons(cc, matrix, outcome, c["links"]) if name else {}),
+        "reasons": {
+            side: [{k: v for k, v in r.items() if k != "lead"} for r in x[:MAX_REASONS]]
+            for side, x in rows.items()
+        },
+        "lead_rows": {
+            side: [
+                {"id": r["id"], "group": r["lead"][0], "plain_line": r["lead"][1]}
+                for r in x
+                if r["lead"]
+            ]
+            for side, x in rows.items()
+        },
+        "basis": _RULE_WORDS.get(outcome.get("rule")),
+        "known": known_facts(org, seller, matrix),
         "missing": missing(errors or []),
         "written": False,
     }
@@ -736,6 +765,8 @@ def with_lines(view: dict, saved: dict | None) -> dict:
     out = {**view, "written": bool(parts)}
     if head := parts.get("headline"):
         out |= {"headline": head["headline"], "why": head["why"]}
+        if client_safe(head["why"], view["known"]):
+            out["basis"] = head["why"]
 
     def merge(rows, lines, key, fields):
         by = {x[key]: x for x in lines or []}
@@ -762,21 +793,25 @@ def with_lines(view: dict, saved: dict | None) -> dict:
         }
     if p := parts.get("reasons"):
         out["reasons"] = {
-            side: merge(rows, p["reasons"], "id", ("title", "line", "crm_line"))
+            side: merge(rows, p["reasons"], "id", ("title", "line"))
             for side, rows in view["reasons"].items()
+        }
+        out["lead_rows"] = {
+            side: merge(rows, p["reasons"], "id", ("crm_line",))
+            for side, rows in view["lead_rows"].items()
         }
     return out
 
 
 def public(view: dict) -> dict:
-    """What the API sends: the same, without the facts kept for the writers."""
+    """What the API sends: the same, without what is kept for the writers and the report."""
 
     def clean(x):
         if isinstance(x, dict):
             return {k: clean(v) for k, v in x.items() if k != "facts"}
         return [clean(v) for v in x] if isinstance(x, list) else x
 
-    return clean(view)
+    return clean({k: v for k, v in view.items() if k not in PRIVATE})
 
 
 def load(repo, run: dict, times: list[dict] | None = None, links: list[dict] | None = None) -> dict:
@@ -797,8 +832,3 @@ def load(repo, run: dict, times: list[dict] | None = None, links: list[dict] | N
         created_at=run["created_at"],
         errors=repo.list_errors(run_id),
     )
-
-
-def first_call(repo, run: dict) -> list[dict]:
-    """The run's first-call questions, new or old, for the report and the Zoho lead."""
-    return public(load(repo, run, links=[]))["questions"]

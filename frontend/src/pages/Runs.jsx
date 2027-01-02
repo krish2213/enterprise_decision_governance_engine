@@ -10,7 +10,7 @@ import Status from '../components/Status'
 import { useSession } from '../lib/backend'
 import { percent, sentence, shortDate } from '../lib/format'
 import { checkWords } from '../lib/plain'
-import { ACTIVE, NOT_RECORDED, decisionWords, whyWords } from '../lib/runWords'
+import { ACTIVE, DECIDED, NOT_RECORDED, whyWords } from '../lib/runWords'
 import { usePaged } from '../lib/usePaged'
 
 const PAGE = 10
@@ -58,7 +58,7 @@ function Prospect({ prospect, latest, newer, signedIn, onPast }) {
   const to = latest && `/runs/${encodeURIComponent(latest.run_id)}`
   const waiting = latest?.status === 'awaiting_approval'
   const unsynced = latest?.status === 'approved' && signedIn
-  const after = latest ? decisionWords(latest) : []
+  const words = DECIDED.includes(latest?.status) && latest.words
   return (
     <section className="pros" aria-labelledby={headingId}>
       <div className="ph">
@@ -112,9 +112,8 @@ function Prospect({ prospect, latest, newer, signedIn, onPast }) {
           )}
           {latest && (
             <ul className="pros-when">
-              {after.map((w) => (
-                <li key={w}>{w}</li>
-              ))}
+              {words && <li>Final decision: {words.decision.text}</li>}
+              {words && <li>Zoho CRM: {words.zoho.title.toLowerCase()}</li>}
               <li>Last analysed {shortDate(latest.created_at) || 'on a date not recorded'}</li>
             </ul>
           )}

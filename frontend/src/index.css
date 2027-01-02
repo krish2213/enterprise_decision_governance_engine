@@ -3363,10 +3363,8 @@ svg {
   line-height: 1.5;
   max-width: 28em;
 }
-.fin-why {
-  margin: 12px 0 0;
-  color: var(--body);
-  max-width: 34em;
+.fin-kv {
+  margin: 20px 0 22px;
 }
 .rep {
   position: relative;

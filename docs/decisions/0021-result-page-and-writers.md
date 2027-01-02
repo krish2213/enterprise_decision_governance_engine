@@ -17,7 +17,7 @@ Date: 2027-01-02. Owner's decision (part 5 of 9 of the new pages).
   outreach step. Nothing here fails an analysis; a stop still ends it.
 - **Inside the Auditor and Reporter step**, after the report, for every outcome. Questions
   are not written for Do Not Pursue.
-- **The questions left the outreach call.** One reader (`result_view.first_call`) gives the
+- **The questions left the outreach call.** One reader (`result_view.questions`) gives the
   new ones, or the old ones for older analyses.
 - **Agents' notes:** every agent that returns an object adds `context_note`; a missing one
   never fails the analysis. The approver note and the report no longer get rules, counts or

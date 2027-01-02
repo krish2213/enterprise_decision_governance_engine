@@ -62,6 +62,11 @@ function Card({ run, signedIn, onOpen }) {
             <p className="pc-d pc-e">
               Evidence strength <b>{percent(run.evidence_strength) || 'not scored'}</b>
             </p>
+            {DECIDED.includes(run.status) && (
+              <p className="pc-d pc-e">
+                Final decision <b>{run.words.decision.text}</b>, Zoho CRM <b>{run.words.zoho.title.toLowerCase()}</b>
+              </p>
+            )}
           </>
         )}
       </div>

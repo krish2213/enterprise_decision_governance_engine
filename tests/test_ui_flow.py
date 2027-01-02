@@ -42,7 +42,7 @@ def test_finish_without_sending_ends_an_approved_run(crm_setup, repo):  # noqa: 
     body = r.get_json()
     assert r.status_code == 200 and body["status"] == "completed"
     assert body["final"]["crm"]["result"] == "not_sent"
-    assert body["final"]["crm"]["text"] == "Finished without sending."
+    assert body["final"]["words"]["zoho"]["line"] == "The team chose not to sync"
     assert body["final"]["decision"]["actor"] == "Priya" and body["final"]["finished"]
     last = repo.list_audit(run_id)[-1]
     assert last["event"] == "crm_not_sent" and last["actor"] == "Priya"
@@ -243,7 +243,12 @@ def test_a_run_without_a_decision_has_no_final_decision_or_crm(client, repo):  #
     run_id = repo.create_run("Acme")
     final = client.get(f"/api/runs/{run_id}", headers=H).get_json()["final"]
     assert final == {"status": "queued", "finished": False, "decision": None,
-                     "outcome": None, "crm": None}  # fmt: skip
+                     "outcome": None, "crm": None,
+                     "words": {
+                         "decision": {"short": None, "title": "Awaiting decision",
+                                      "line": "No one has decided yet",
+                                      "text": "Awaiting decision"},
+                         "zoho": {"title": "Pending", "line": "Waiting for a decision"}}}  # fmt: skip
 
 
 def test_final_shows_the_override_and_the_pushed_lead(crm_setup, repo):  # noqa: F811
@@ -408,7 +413,7 @@ def test_the_preview_is_exactly_what_the_push_sends(crm_setup, repo, monkeypatch
 def test_preview_with_custom_fields_and_before_the_analysis(client, repo, monkeypatch):  # noqa: F811
     run_id = repo.create_run("Acme")
     assert client.get(f"/api/runs/{run_id}/crm/preview", headers=H).status_code == 409
-    lead = crm.Lead("Acme", run_id, "Pursue", "Cross-checked", "d")
+    lead = crm.Lead("Acme", run_id, "Pursue", "Cross-checked", {})
     monkeypatch.setenv("ZOHO_CUSTOM_FIELDS", "on")
     fields = crm.lead_preview(lead)["fields"]
     assert fields["EDGE_Verdict"] == "Pursue" and fields["EDGE_Run_ID"] == run_id

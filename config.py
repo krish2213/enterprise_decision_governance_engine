@@ -240,3 +240,15 @@ def models_in_use() -> list[str]:
     if writer:
         names.append("Qwen" if "qwen" in writer.model.lower() else writer.model)
     return names
+
+
+def time_zone():
+    """EDGE_TIMEZONE: the zone dates and times are written in, in the report and the lead
+    record. India by default."""
+    from zoneinfo import ZoneInfo
+
+    name = os.getenv("EDGE_TIMEZONE", "").strip() or "Asia/Kolkata"
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):  # ZoneInfoNotFoundError is a KeyError
+        raise ConfigError("EDGE_TIMEZONE must be a time zone name such as Asia/Kolkata.") from None

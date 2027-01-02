@@ -649,7 +649,8 @@ def _final_lines(view: dict) -> list[str]:
         out.append(f"  outcome:     {MISSING}")
     if crm:
         out.append(
-            f"  zoho:        {_or_missing(crm.get('result'))}: {_or_missing(crm.get('text'))}"
+            f"  zoho:        {_or_missing(crm.get('result'))}: "
+            + _or_missing(((f.get("words") or {}).get("zoho") or {}).get("title"))
         )
     return out
 

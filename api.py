@@ -603,6 +603,7 @@ def get_status(org_name):
 
 def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
     """The runs-list row for each run, in the order given (fields unchanged)."""
+    from edge import decision_words
     from edge.needs import evidence_summary
     from edge.public_view import cross_check_counts, evidence_strength, run_summary
     from edge.run_view import outcome_row, research_row
@@ -610,7 +611,16 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
     ids = [r["run_id"] for r in runs]
     arts = repo.artifacts_for(
         ids,
-        ("pipeline", "need_matrix", "cross_check", "research", "outcome", "zoho", "result_lines"),
+        (
+            "pipeline",
+            "need_matrix",
+            "cross_check",
+            "research",
+            "outcome",
+            "zoho",
+            "result_lines",
+            "override",
+        ),  # fmt: skip
     )
     states = repo.states_for(ids)
     rows = []
@@ -619,9 +629,9 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
         a = arts.get(rid, {})
         if run["status"] == "stopped":
             a = without_result(a)
-        row = run_summary(
-            run, a.get("pipeline"), repo.get_decision(rid), rid in public, a.get("zoho")
-        )
+        decision = repo.get_decision(rid)
+        row = run_summary(run, a.get("pipeline"), decision, rid in public)
+        row["words"] = decision_words.load(repo, run, decision, a)
         matrix, cc = a.get("need_matrix"), a.get("cross_check")
         claims = evidence_summary(matrix) if matrix else None
         row |= (
@@ -859,17 +869,14 @@ def _result(repo, run: dict, times: list[dict], links: list[dict]) -> dict | Non
 
 def _final(repo, run: dict) -> dict:
     """The final decision, any changed outcome and the Zoho result, together."""
+    from edge import decision_words
     from edge.run_view import final_result
 
     run_id = run["run_id"]
-    return final_result(
-        run,
-        repo.get_decision(run_id),
-        repo.get_artifact(run_id, "outcome"),
-        repo.get_artifact(run_id, "override"),
-        repo.get_artifact(run_id, "pipeline"),
-        repo.get_artifact(run_id, "zoho"),
-    )
+    decision = repo.get_decision(run_id)
+    a = {k: repo.get_artifact(run_id, k) for k in ("outcome", "override", "pipeline", "zoho")}
+    words = decision_words.load(repo, run, decision, a)
+    return final_result(run, decision, **a, words=words)
 
 
 AGENT_ARTIFACTS = ("need_matrix", "outcome", "cross_check", "research", "review", "report",
