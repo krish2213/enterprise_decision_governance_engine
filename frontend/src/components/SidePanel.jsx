@@ -6,8 +6,8 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
 // A panel from the right, over the page, on the native modal <dialog>: the page behind is
 // inert (focus stays inside), Escape and a click on the dimmed page close it, the page
 // does not scroll behind it, and focus returns to `returnFocusId` (or the opener).
-// `action` is a button beside Close.
-export default function SidePanel({ open, onClose, title, subtitle, action, className = '', returnFocusId, bodyRef, children }) {
+// `action` is a button beside Close; `top` stays above the part that scrolls.
+export default function SidePanel({ open, onClose, title, subtitle, action, className = '', returnFocusId, bodyRef, top, children }) {
   const ref = useRef(null)
   const opener = useRef(null)
 
@@ -76,6 +76,7 @@ export default function SidePanel({ open, onClose, title, subtitle, action, clas
               <X size={22} />
             </button>
           </div>
+          {top}
           <div className="side-body" ref={bodyRef}>
             {children}
           </div>

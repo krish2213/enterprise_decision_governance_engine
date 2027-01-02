@@ -5,6 +5,7 @@ writers' saved lines (edge/writers.py) only replace those words. No model call h
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -333,7 +334,10 @@ def claim_rows(c: dict, cc: dict | None) -> list[dict]:
             text = f"{org}: {needs[item].get('statement')}"
         elif kind == "match" and item in needs:
             s = services.get((needs[item].get("match") or {}).get("service_id"))
-            text = s and f"{str(s['statement']).rstrip(' .')} fits: {needs[item].get('statement')}"
+            text = (
+                s
+                and f"{str(s['statement']).rstrip(' .')} could serve this need: {needs[item].get('statement')}"
+            )
         elif kind == "timing" and str(item)[7:].isdigit() and int(item[7:]) < len(signals):
             s = signals[int(item[7:])]
             month = _month(s.get("date"))
@@ -372,7 +376,9 @@ def evidence(c: dict, cc: dict | None, claims: list[dict]) -> dict:
         if unchecked:
             text += f" {unchecked} couldn\u2019t be checked."
         return out | {"text": text}
-    if not c["needs"]:
+    if not c["outcome"].get("outcome"):
+        lines = ["A score was not recorded.", "This analysis was made before edge scored evidence."]
+    elif not c["needs"]:
         lines = ["A score needs at least one proven need.", "This analysis didn\u2019t find one."]
     elif not cc or cc.get("check_status") == NOT_CHECKED:
         lines = [f"A score needs claims checked by {QA}.", "It didn\u2019t check this analysis."]
@@ -428,7 +434,7 @@ def steps(c: dict, research: dict | None) -> list[dict]:
     pages = [s for s in done if s.get("action") == "read_page"]
     ran = (research or {}).get("status") == "completed" and bool(searches or pages)
     went_on = "More research followed." if ran else "No further research changed it."
-    out.append(_step("first", f"First answer: {first}", _RULE_WORDS.get(first_rule), went_on,
+    out.append(_step("first", f"First answer: {str(first).capitalize()}", _RULE_WORDS.get(first_rule), went_on,
                      outcome=first, facts=[_RULE_WORDS.get(first_rule), went_on]))  # fmt: skip
     if ran:
         amount = [_count(searches, "search", "searches") if searches else None,
@@ -464,7 +470,7 @@ def steps(c: dict, research: dict | None) -> list[dict]:
             out.append(_step("challenged", "Made to double-check",
                              "A rule asked for a search for evidence against it.", result,
                              facts=["A rule required a search for evidence against the finding.", result]))  # fmt: skip
-    out.append(_step("final", f"Final answer: {final}", _RULE_WORDS.get(rule), _NEXT.get(final),
+    out.append(_step("final", f"Final answer: {str(final).capitalize()}", _RULE_WORDS.get(rule), _NEXT.get(final),
                      outcome=final, facts=[c["why"], _RULE_WORDS.get(rule)]))  # fmt: skip
     return out
 
@@ -489,6 +495,8 @@ def _agent_line(key: str, c: dict, a: dict) -> str | None:
         a.get("research"),
         a.get("outreach"),
     )
+    if key in ("company_analyst", "client_collector", "client_synthesizer", "scorer") and not m:
+        return None  # an older analysis: what these agents found was not saved this way
     if key == "company_analyst":
         held = [x for x in m.get("credentials") or [] if x.get("kind") == "held"]
         return (f"Found {_count(m.get('services'), 'service')} and "
@@ -600,7 +608,7 @@ def questions(c: dict, cc: dict | None, old: list[dict] | None) -> list[dict]:
 
 def _meaning(outcome: str | None) -> str:
     if outcome:
-        return f"The answer could change the result to {outcome}."
+        return f"The answer could change the result to {outcome.capitalize()}."
     return "The answer fills a gap in the evidence."
 
 
@@ -618,11 +626,13 @@ def reason_rows(c: dict, found: dict) -> dict:
         mine = []
         for r in (rows or [])[:MAX_REASONS]:
             text = _qa((words([r], org, seller, m, o) or [str(r.get("text") or "")])[0])
+            text = re.sub(r"(\d+) ([\w ]+?)\(s\)", lambda x: _count(int(x[1]), x[2]), text)
             line = text if text.endswith((".", "?", "!")) else f"{text}."
             title = _CHECK_TITLES.get(r.get("item")) or _TITLES.get(r.get("kind")) or "Evidence"
             why = r.get("why") and _qa(plain(r["why"], org, seller, m, o, model=True))
             mine.append({"id": r.get("claim_id") or r.get("item") or r.get("kind"), "title": title,
                          "line": _cut(line, 240), "crm_line": _cut(text, CRM_LINE),
+                         "deciding": bool(r.get("deciding")),
                          "facts": [f for f in (line, why) if f]})  # fmt: skip
         out[side] = mine
     return out

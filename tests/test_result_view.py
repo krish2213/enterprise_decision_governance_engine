@@ -47,7 +47,7 @@ def test_each_outcomes_fields(outcome, rule, kw, states):
     assert " ".join(a["state"] for a in v["answers"]) == states
     assert all(a["quote"] or a["note"] for a in v["answers"])  # a quote or a reason, always
     assert [s["key"] for s in v["steps"]] == ["collected", "first", "final"]
-    assert v["steps"][-1]["title"] == f"Final answer: {outcome}"
+    assert v["steps"][-1]["title"] == f"Final answer: {outcome.capitalize()}"
     assert bool(v["questions"]) is (outcome != "Do Not Pursue")
     assert "'facts'" not in str(public(v))
 
@@ -127,7 +127,7 @@ def test_the_steps_and_the_chart_of_an_analysis_with_research():
     created = "2026-12-30T11:20:00+00:00"
     v = make(a={"research": RESEARCH}, times=TIMES, created_at=created)
     assert [s["key"] for s in v["steps"]] == ["collected", "first", "found", "challenged", "final"]
-    assert v["steps"][1]["title"] == "First answer: Insufficient Evidence"
+    assert v["steps"][1]["title"] == "First answer: Insufficient evidence"
     assert v["steps"][2]["sites"] == ["jollibee.example", "inquirer.net"]
     rows = {r["key"]: r for r in v["agents"]["rows"]}
     assert rows["ready"]["seconds"] == 47 and rows["researcher"]["seconds"] == 46
@@ -176,6 +176,13 @@ def test_the_size_check_is_listed_once_and_not_when_it_was_rejected():
         cc = {"claims": [claim], "verdicts": [{"id": "size", "supported": supported}]}
         found = [x for x in reasons(cc, E749_MATRIX, o)["go_ahead"] if x["item"] == "size"]
         assert len(found) == go
+
+
+def test_a_reason_never_shows_a_bracketed_plural():
+    o = {"reason": "0 proven client need(s), 1 proven service(s)."}
+    v = make("Insufficient Evidence", 2, matrix=EMPTY, cc=None, o=UNPROVEN | o)
+    [line] = [r["line"] for r in v["reasons"]["against"] if r["deciding"]]
+    assert "0 proven needs of Jollibee, 1 proven service of Middleby" in line
 
 
 # ── the API ──
@@ -235,3 +242,5 @@ def test_an_analysis_from_before_outcomes_says_not_recorded():
     v = build({"scoring": {"score": 1}}, "Acme", "")
     assert v["outcome"] is None and v["steps"] == [] and v["questions"] == []
     assert {a["answer"] for a in v["answers"]} == {"Not recorded"}
+    assert v["evidence"]["lines"][0] == "A score was not recorded."
+    assert {r["line"] for r in v["agents"]["rows"]} == {None}  # never "0 services"

@@ -67,7 +67,7 @@ def test_the_check_catches_a_second_definition():
 
 # The mark's two halves, the live map's lines, and the gauge and charts. Every other icon
 # comes from lucide-react.
-DRAWN = {"components/EdgeMark.jsx", "pages/Running.jsx", "pages/Result.jsx"}
+DRAWN = {"components/EdgeMark.jsx", "pages/Running.jsx", "pages/Result.jsx", "pages/Report.jsx"}
 
 
 def test_no_icon_is_drawn_by_hand():

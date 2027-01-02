@@ -36,6 +36,18 @@ export function shortDate(iso) {
   return `${day}, ${time}`
 }
 
+// "30 Dec"
+export function dayMonth(iso) {
+  const d = toDate(iso)
+  return d ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : ''
+}
+
+// "30 Dec 2026, 11:20"
+export function fullDate(iso) {
+  const d = toDate(iso)
+  return d ? `${dayMonth(iso)} ${d.getFullYear()}, ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''
+}
+
 // "27 December 2026"
 export function longDate(iso) {
   const d = toDate(iso)
@@ -61,12 +73,6 @@ export function minutesSeconds(seconds) {
   if (seconds == null || Number.isNaN(seconds)) return ''
   const s = Math.max(0, Math.round(seconds))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
-
-export function secondsBetween(a, b) {
-  const x = toDate(a)
-  const y = toDate(b)
-  return x && y ? (y - x) / 1000 : null
 }
 
 // Only http and https links are ever rendered.

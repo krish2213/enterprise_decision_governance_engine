@@ -7,21 +7,19 @@ import Dialog from '../components/Dialog'
 import { withEdge } from '../components/Edge'
 import Loading from '../components/Loading'
 import PageFailure from '../components/PageFailure'
+import PastBanner from '../components/PastBanner'
 import { ErrorState, StateBlock, TryAgain } from '../components/States'
 import Status from '../components/Status'
 import { api, personName } from '../lib/api'
 import { useSession } from '../lib/backend'
 import { friendlyMessage } from '../lib/errorWords'
 import { OUTCOMES, sentence } from '../lib/format'
-import { checkWords, holdWords, matchTitle, plainText } from '../lib/plain'
 import { useApi } from '../lib/useApi'
 
 // Decide, Send to Zoho and Finished (design: Decision.dc.html, DecisionZoho, DecisionDone)
 // at /runs/<id>/decision. A person makes every decision: nothing here approves, rejects
 // or sends by itself. Decisions are final; each button is locked while its request runs.
 // Zoho's sign-in returns here with ?crm=<result>.
-
-const STRIP = /^(Confirmed|Not supported):\s*/
 
 function Rail({ step }) {
   const steps = ['Decide', 'Send', 'Finish']
@@ -54,6 +52,7 @@ export function Top({ run, step, title }) {
         <Link to={`/runs/${encodeURIComponent(run.run_id)}`}>Back to the result</Link>
         <Rail step={step} />
       </div>
+      <PastBanner latest={run.result?.latest} />
       <div className="dtop">
         <h1 className="dh wrap-any" aria-live="polite">
           {title}
@@ -77,68 +76,39 @@ export function Top({ run, step, title }) {
   )
 }
 
-// ── Decide ──
-function goTitle(g, run) {
-  const m = run.need_matrix
-  const it = (m?.needs || []).find((n) => n.id === g.item)
-  const fallback = plainText(g.text.replace(STRIP, ''), run)
-  if (g.kind === 'timing') return [g.statement || fallback, g.month ? `Dated ${g.month}.` : 'No date stated.']
-  if (g.kind === 'need' && it) return [it.statement, it.kind === 'stated_priority' ? 'A stated priority, confirmed.' : 'A need, confirmed.']
-  if (g.kind === 'match' && it) {
-    const s = (m?.services || []).find((x) => x.id === it.match?.service_id)
-    return [s ? matchTitle(s.statement, it.statement) : fallback, `${it.match?.label || 'A'} match, confirmed.`]
-  }
-  return [fallback, '']
+// ── Decide ── the reasons come from the server in the words of this analysis.
+function ReasonList({ rows, mark, none }) {
+  if (!rows.length) return <p className="rs-d">{none}</p>
+  return (
+    <ul className="rs">
+      {rows.map((r) => (
+        <li key={r.id}>
+          {mark}
+          <div>
+            <p className="rs-t wrap-any">
+              {r.title}
+              {r.deciding && <span className="tag">Decides the outcome</span>}
+            </p>
+            <p className="rs-d wrap-any">{r.line}</p>
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 function Reasons({ run }) {
-  const r = run.reasons
-  const go = r?.go_ahead || []
-  const hold = r?.hold_back || []
+  const r = run.result?.reasons
   return (
     <section className="split">
       <div className="scut" aria-hidden="true" />
       <div className="sl">
         <h2 className="split-h">Reasons to go ahead</h2>
-        {go.length ? (
-          <ul className="rs">
-            {go.map((g, i) => {
-              const [t, d] = goTitle(g, run)
-              return (
-                <li key={i}>
-                  <Status is="confirmed" size={24} />
-                  <div>
-                    <p className="rs-t wrap-any">{t}</p>
-                    {d && <p className="rs-d">{d}</p>}
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        ) : (
-          <p className="rs-d">{checkWords(r?.reason) || 'No claim was confirmed by Quality Assurance.'}</p>
-        )}
+        <ReasonList rows={r?.for || []} mark={<Status is="confirmed" size={24} />} none="No claim was confirmed by Quality Assurance." />
       </div>
       <div className="sr">
         <h2 className="split-h">Reasons to hold back</h2>
-        {hold.length ? (
-          <ul className="rs">
-            {hold.map((h, i) => (
-              <li key={i}>
-                <CircleQuestionMark size={24} />
-                <div>
-                  <p className="rs-t wrap-any">
-                    {holdWords(h, run)}
-                    {h.deciding && <span className="tag">Decides the outcome</span>}
-                  </p>
-                  {h.why && <p className="rs-d wrap-any">{plainText(h.why, run, { model: true })}</p>}
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="rs-d">{r ? 'Nothing holds this outcome back.' : 'This run has no record of reasons.'}</p>
-        )}
+        <ReasonList rows={r?.against || []} mark={<CircleQuestionMark size={24} />} none={run.outcome ? 'Nothing holds this outcome back.' : 'This analysis has no record of reasons.'} />
       </div>
     </section>
   )
