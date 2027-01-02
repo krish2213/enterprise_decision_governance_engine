@@ -29,9 +29,9 @@ logger = logging.getLogger(__name__)
 AWAITING = "awaiting_approval"
 APPROVED = "approved"  # approved; waiting for the Zoho login or a retry
 NOT_SENT = "skipped"  # CRM status: finished without sending (owner, 2026-12-27)
+NOT_PROCEEDED = "not_proceeded"  # CRM status: an outcome that is never sent to Zoho
 DECISIONS = ("approve", "reject")
 MAX_ACTOR_LEN = 100
-MAX_REASON_LEN = 2000
 
 
 class DecisionRefused(ValueError):
@@ -134,6 +134,19 @@ def _score_and_verdict(a: dict) -> tuple[float | None, str | None]:
     score = review.get("reviewed_score", (pipeline.get("scores") or {}).get("reviewed_score"))
     verdict = review.get("classification", pipeline.get("classification"))
     return score, verdict
+
+
+def final_outcome(repo, run_id: str) -> str | None:
+    """The outcome that counts: the person's, or edge's when they kept it."""
+    a = repo.artifacts_for([run_id], ("outcome", "override")).get(run_id, {})
+    return (a.get("override") or {}).get("outcome") or (a.get("outcome") or {}).get("outcome")
+
+
+def _check_reason(reason: str) -> None:
+    from edge.decision_words import reason_problem
+
+    if problem := reason_problem(reason):
+        raise DecisionRefused(problem)
 
 
 def build_lead(repo, run_id: str, org_name: str):
@@ -290,6 +303,18 @@ class Workflow:
     def _node_crm(self, state: RunState) -> dict:
         run_id = state["run_id"]
         typed_actor = state["decision"].get("actor", "")
+        if not self.syncs(run_id):
+            # Only Pursue and Qualify Further are meant for Zoho, whatever the setting.
+            self._set_crm_status(
+                run_id,
+                {"status": NOT_PROCEEDED, "error": None,
+                 "ui_message": "Decided. This outcome isn\u2019t synced to Zoho CRM."},
+            )  # fmt: skip
+            self.repo.add_audit(
+                run_id, "crm_skipped", typed_actor, {"reason": "outcome_not_synced"}
+            )
+            self.repo.update_run(run_id, status="completed", current_stage="complete")
+            return {"status": "completed", "crm": {"status": NOT_PROCEEDED}}
         waited = self.crm_login or self._was_waiting(run_id)
         if waited:
             result = self._wait_for_login(state)
@@ -392,13 +417,40 @@ class Workflow:
         run = self.repo.get_run(run_id) or {}
         return run.get("status") == APPROVED and "crm" in self._next(run_id)
 
+    def syncs(self, run_id: str) -> bool:
+        """Whether the final outcome may go to Zoho at all. Every Zoho step asks this."""
+        from edge.decision_words import SYNCED
+
+        return final_outcome(self.repo, run_id) in SYNCED
+
+    def may_sync(self, run_id: str) -> bool:
+        return self.waiting_for_crm(run_id) and self.syncs(run_id)
+
+    def settle(self) -> int:
+        """Finish what a stopped server left half done: a decision saved without its next
+        step, and an approved outcome that is never sent to Zoho. Returns how many."""
+        done = 0
+        for head in self.repo.list_run_heads(None):
+            run_id, status = head["run_id"], head["status"]
+            decision = self.repo.get_decision(run_id) if status in (AWAITING, APPROVED) else None
+            if not decision:
+                continue
+            if status == AWAITING and self.is_waiting(run_id):
+                resume = {k: decision[k] for k in ("decision", "actor", "reason")}
+            elif status == APPROVED and not self.syncs(run_id) and self.waiting_for_crm(run_id):
+                resume = {"status": NOT_PROCEEDED}
+            else:
+                continue
+            self.graph.invoke(Command(resume=resume), self._config(run_id), durability="exit")
+            done += 1
+        return done
+
     def finish_without_sending(self, run_id: str, actor: str, reason: str = "") -> dict:
         """End an approved run that is waiting for its Zoho sign-in, without sending."""
         actor, reason = (actor or "").strip(), (reason or "").strip()
         if not actor or len(actor) > MAX_ACTOR_LEN:
             raise DecisionRefused(f"Say who decides (1 to {MAX_ACTOR_LEN} characters).")
-        if len(reason) > MAX_REASON_LEN:
-            raise DecisionRefused(f"The reason must be at most {MAX_REASON_LEN} characters.")
+        _check_reason(reason)
         return self.complete_crm(run_id, {"status": NOT_SENT, "actor": actor, "reason": reason})
 
     def complete_crm(self, run_id: str, result: dict) -> dict:
@@ -437,6 +489,8 @@ class Workflow:
             raise DecisionRefused(f"Say who decides (1 to {MAX_ACTOR_LEN} characters).")
         if decision == "reject" and not reason:
             raise DecisionRefused("A rejection needs a reason.")
+        _check_reason(reason)
+        _check_reason(override_reason)
 
         run = self.repo.get_run(run_id)
         if run is None:
@@ -487,8 +541,8 @@ class Workflow:
             raise DecisionRefused(f"The override must be one of: {', '.join(OUTCOMES)}.")
         if to == verdict:
             raise DecisionRefused("The override is the same as the outcome.")
-        if not reason or len(reason) > MAX_REASON_LEN:
-            raise DecisionRefused(f"An override needs a reason (1 to {MAX_REASON_LEN} characters).")
+        if not reason:
+            raise DecisionRefused("An override needs a reason.")
         return {"original": verdict, "outcome": to, "reason": reason}
 
 

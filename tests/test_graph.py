@@ -15,8 +15,10 @@ def _close_checkpointers():
 
 
 class Fakes:
-    def __init__(self, repo, outcome="awaiting_approval"):
+    def __init__(self, repo, outcome="awaiting_approval", recommends="Pursue"):
+        """`recommends`: edge's outcome, or None for a run scored with rubric v1."""
         self.repo, self.outcome, self.pushed = repo, outcome, []
+        self.recommends = recommends
 
     def analyse(self, org_name, principal_name, run_id, repo):
         if self.outcome == "failed":
@@ -31,6 +33,8 @@ class Fakes:
                 "crm": {"status": "awaiting_approval"},
             },
         )
+        if self.recommends:
+            repo.save_artifact(run_id, "outcome", {"outcome": self.recommends, "rule": 6})
         repo.save_artifact(run_id, "review", {"reviewed_score": 0.76, "classification": "proceed"})
         repo.save_artifact(run_id, "report", {"suitability_statement": "Good fit."})
         repo.update_run(run_id, status="awaiting_approval", current_stage="awaiting_approval")
@@ -71,7 +75,7 @@ def test_approval_after_a_restart_resumes_and_pushes_once(repo, db_url):
     assert repo.get_artifact(run_id, "pipeline")["crm"]["status"] == "success"
     d = repo.get_decision(run_id)
     assert (d["decision"], d["actor"], d["reason"]) == ("approve", "owner", "Strong fit")
-    assert d["score"] == 0.76 and d["verdict"] == "proceed"
+    assert d["score"] is None and d["verdict"] == "Pursue"
     events = [a["event"] for a in repo.list_audit(run_id)]
     assert events == ["approved", "crm_push"]
 
@@ -309,7 +313,7 @@ def test_approve_without_override_records_the_check_status(repo, db_url):
         ("approve", "Qualify Further", "r", "same as the outcome"),
         ("reject", "Pursue", "r", "Only an approval"),
         ("approve", None, "r", "needs an override outcome"),
-        ("approve", "Pursue", "x" * 2001, "needs a reason"),
+        ("approve", "Pursue", "x" * 401, "at most 400 characters"),
     ],
 )
 def test_bad_overrides_are_refused_and_leave_the_run_waiting(
@@ -324,7 +328,7 @@ def test_bad_overrides_are_refused_and_leave_the_run_waiting(
 
 
 def test_rubric_v1_runs_cannot_be_overridden(repo, db_url):
-    f = Fakes(repo)
+    f = Fakes(repo, recommends=None)
     run_id = repo.create_run("Acme")
     w = _workflow(repo, db_url, f)
     w.start(run_id, "Acme", "P")

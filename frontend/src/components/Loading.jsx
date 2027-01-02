@@ -1,7 +1,7 @@
 import { CheckCheck, FileText, Newspaper, Quote, Target, UserCheck } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { confirmedQuote } from '../lib/sources'
+import { confirmedQuote } from '../lib/runWords'
 import { useCover, useWait } from '../lib/waits'
 import { withEdge } from './Edge'
 import EdgeMark from './EdgeMark'

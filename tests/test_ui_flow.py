@@ -32,12 +32,14 @@ def embedder():
 
 
 def _approve(web, run_id, **extra):
-    return web.post(f"/api/runs/{run_id}/approve", json={"actor": "Priya", **extra}).get_json()
+    """Approve; returns the Zoho sign-in link the sync page then asks for."""
+    web.post(f"/api/runs/{run_id}/approve", json={"actor": "Priya", **extra})
+    return web.post(f"/api/runs/{run_id}/crm/connect").get_json().get("authorize_url")
 
 
 def test_finish_without_sending_ends_an_approved_run(crm_setup, repo):  # noqa: F811
     web, run_id, http = crm_setup
-    url = _approve(web, run_id)["crm"]["authorize_url"]
+    url = _approve(web, run_id)
     r = web.post(f"/api/runs/{run_id}/crm/skip", json={"actor": "Priya", "reason": "Later"})
     body = r.get_json()
     assert r.status_code == 200 and body["status"] == "completed"
@@ -255,7 +257,7 @@ def test_final_shows_the_override_and_the_pushed_lead(crm_setup, repo):  # noqa:
     web, run_id, _ = crm_setup
     repo.save_artifact(run_id, "outcome", {"outcome": "Monitor", "rule": 5})
     url = _approve(web, run_id, override_outcome="Pursue",
-                   override_reason="Signed letter of intent")["crm"]["authorize_url"]  # fmt: skip
+                   override_reason="Signed letter of intent")  # fmt: skip
     _callback(web, _state(url))
     final = web.get(f"/api/runs/{run_id}").get_json()["final"]
     assert final["outcome"] == {"original": {"outcome": "Monitor", "rule": 5}, "final": "Pursue",

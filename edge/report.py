@@ -13,6 +13,7 @@ from edge import decision_words, result_view
 from edge.client_words import client_safe, client_text
 from edge.decision_words import SYNCED, sentence
 from edge.local_time import day, day_time
+from edge.our_words import named
 from edge.outcome import MEANINGS
 
 NOT_RECORDED = result_view.NOT_RECORDED
@@ -50,7 +51,7 @@ def data(repo, run: dict) -> dict:
         return client_safe(text, known)
 
     def cleaned(text) -> str:
-        return client_text(text, known)
+        return client_text(named(text, org, seller), known)
 
     found = findings(view)
     rejected = (decision or {}).get("decision") == "reject"

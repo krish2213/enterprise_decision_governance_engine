@@ -50,6 +50,7 @@ from edge.needs import (
     label_needs,
     make_need_retry,
 )
+from edge.our_words import NAMES_RULE
 from edge.outcome import PURSUE, QUALIFY, decide
 from edge.outreach import (
     DRAFT_NOTE,
@@ -760,6 +761,16 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
             f"[pipeline] hooks={'execution hooks v1.10+' if HOOKS_AVAILABLE else 'step_callback fallback'}"
         )
 
+        # Said in every task whose text people read.
+        _names = (
+            f"The prospect is {org_name}. "
+            + (
+                f"The selling company is {principal_company_name}. "
+                if principal_company_name
+                else ""
+            )
+            + NAMES_RULE
+        )
         with McpToolServer(server_params, connect_timeout=120) as mcp_tools:
             tool_limit = tool_timeout_seconds()
             tools = limit_tool_time(mcp_tools, tool_limit, _on_tool_timeout)
@@ -1087,6 +1098,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "  long_term_positioning        : The company's strategic direction — what "
                     "market position is it building toward over the next 3-5 years?\n\n"
                     + SERVICE_RULES
+                    + _names
                     + CONTEXT_NOTE_RULE
                     + "RULES: Set missing text fields to 'not_available'. Never invent. "
                     "Output ONLY a valid JSON object with the 8 text keys plus 'services', "
@@ -1162,6 +1174,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "  target_long_term_potential   : What does growth trajectory and strategic "
                     "direction suggest about long-term partnership value?\n\n"
                     + NEED_RULES
+                    + _names
                     + CONTEXT_NOTE_RULE
                     + "Output EXACTLY ONE valid JSON object with these 6 keys plus 'needs', "
                     "'requirements', 'facts', 'timing_signals' and 'context_note'. "
@@ -1193,7 +1206,9 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "supplier requirement against the principal's credentials, in one answer. "
                     "Use the 'needs' and 'requirements' lists of the ClientContext and the "
                     "'services' and 'credentials' lists of the CompanyContext in your task "
-                    "context. Call no tool.\n\n"
+                    "context. Call no tool.\n"
+                    + _names
+                    + "\n"
                     + NEED_MATCH_RULES
                     + CONTEXT_NOTE_RULE
                     + "Output ONLY a JSON object with the keys 'need_matches', "
@@ -1530,7 +1545,7 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     f"Write the approver note for {org_name}. The outcome below is final; do "
                     "not change it or restate it as a different outcome. Clients read this "
                     "note too: write only about the two companies, never about how the "
-                    "analysis was made or checked.\n\n"
+                    "analysis was made or checked.\n" + _names + "\n"
                     f"FINDINGS:\n{findings}\n\n"
                     "note: 3 to 5 sentences that take a clear position, in this order:\n"
                     "- The first sentence takes the position: what the sales team should do and the "
@@ -1564,9 +1579,10 @@ def main(org_name: str, principal_company_name: str = "", run_id: str = None, re
                     "no filler; state plainly what the evidence does not show. No scores, "
                     "ratings or arrow marks. Clients read this report too: write only about the two "
                     "companies, never about how the analysis was made or checked.\n"
-                    "principal_company_summary (2-3 sentences): the principal as a commercial "
+                    + _names
+                    + "principal_company_summary (2-3 sentences): the selling company as a commercial "
                     "actor — the pain it solves, its ideal client, its differentiation, its scale.\n"
-                    "target_client_summary (2-3 sentences): the client as a buyer — its current "
+                    "target_client_summary (2-3 sentences): the prospect as a buyer — its current "
                     "pressure, procurement and compliance environment, financial posture, scale.\n"
                     "suitability_statement (3-4 sentences): where fit exists and where the gaps "
                     "are, consistent with the outcome and the findings above.\n"

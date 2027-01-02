@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from edge import stop
 from edge.calls import Problem
 from edge.groq import WRITER_LANE, GroqAsk, GroqUnavailable
+from edge.our_words import NAMES_RULE
 from edge.outcome import DO_NOT_PURSUE, MEANINGS
 from edge.untrusted import UNTRUSTED_NOTICE, wrap
 
@@ -175,7 +176,8 @@ _COMMON = (
     "Write natural, confident business English. Each text is one line, and no two are worded "
     "alike. Address the seller's team as 'you'. Never mention ids, field names, rules, labels, "
     "models or how the page was made.\n"
-    "Return only the JSON object. Keep every id exactly as given and use each one once.\n\n"
+    + NAMES_RULE
+    + "Return only the JSON object. Keep every id exactly as given and use each one once.\n\n"
 )
 
 

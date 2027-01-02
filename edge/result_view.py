@@ -12,7 +12,8 @@ from urllib.parse import urlparse
 from edge.client_words import client_text
 from edge.crosscheck import NOT_CHECKED
 from edge.first_call import add_meanings, question
-from edge.lead_text import _open, _proven, plain, possessive, reason_words, short_line
+from edge.lead_text import _open, _proven, plain, reason_words, short_line
+from edge.our_words import finding, named, news_quote, possessive
 from edge.outcome import (
     DO_NOT_PURSUE,
     INSUFFICIENT,
@@ -108,6 +109,8 @@ def _source(item: dict | None, links: list[dict], extra: str | None = None) -> d
 
 # ── the five questions ──
 def _answer(key, state, answer, *, quote=None, source=None, note=None, facts=()) -> dict:
+    if str((source or {}).get("source_id") or "").startswith("news"):
+        quote = news_quote(quote, next((f for f in facts if f), ""))
     return {
         "key": key,
         "question": QUESTIONS[key],
@@ -243,8 +246,8 @@ def _rules(c: dict) -> dict:
     if broken:
         state, answer = BAD, "Not today" if r.get("plan") else "No, one isn\u2019t met"
         note = "Your document states a plan for it." if r.get("plan") else None
-        facts.append("The seller's document says it does not meet this rule.")
-        facts.append(r.get("plan") and "The seller's document states a plan to meet it.")
+        facts.append(f"The document of {c['seller']} says it does not meet this rule.")
+        facts.append(r.get("plan") and f"The document of {c['seller']} states a plan to meet it.")
     elif left:
         state, answer = (
             OPEN,
@@ -255,10 +258,12 @@ def _rules(c: dict) -> dict:
         else:
             note = "Your document doesn\u2019t settle this."
         facts.append(note)
-        facts.append(f"{_first_up(_count(held, 'certificate'))} listed in the seller's document.")
+        facts.append(
+            f"{_first_up(_count(held, 'certificate'))} listed in the document of {c['seller']}."
+        )
     else:
         state, answer = GOOD, "Yes"
-        facts.append("The seller's own document says it meets every must-have rule.")
+        facts.append(f"{possessive(c['seller'])} own document says it meets every must-have rule.")
     facts.append(f"{_count(rows, 'must-have rule')} in all, {len(left) or 'none'} left to confirm.")
     return _answer("rules", state, answer, quote=item.get("quote"),
                    source=_source(item, c["links"]), note=note, facts=facts)  # fmt: skip
@@ -379,9 +384,9 @@ def claim_rows(c: dict, cc: dict | None) -> list[dict]:
                 text = f"{possessive(org)} supplier rule: {st}"
         verdict = c["yes"].get(x.get("id"))
         status = {True: "confirmed", False: "rejected"}.get(verdict, "not_checked")
-        text = text or _qa(plain(x.get("claim"), org, seller, m, o))
+        text = finding(text or _qa(plain(x.get("claim"), org, seller, m, o)), (org, seller))
         out.append({"id": x.get("id"), "kind": kind, "status": status,
-                    "text": _cut(text, 220), "full": " ".join(text.split())})  # fmt: skip
+                    "text": _cut(text, 220), "full": text})  # fmt: skip
     return out
 
 
@@ -754,7 +759,24 @@ def build(
         "missing": missing(errors or []),
         "written": False,
     }
-    return with_lines(view, a.get(LINES))
+    return _named(with_lines(view, a.get(LINES)), org, seller)
+
+
+_AS_SAVED = ("quote", "source", "outcome", "known", "key", "id", "about", "kind", "status", "url")
+
+
+def _named(view: dict, org: str, seller: str) -> dict:
+    """Every text with the two companies' names instead of their roles, also where a model
+    wrote it earlier. Quotes, sources and keys stay as they are."""
+
+    def walk(x):
+        if isinstance(x, str):
+            return named(x, org, seller)
+        if isinstance(x, dict):
+            return {k: v if k in _AS_SAVED else walk(v) for k, v in x.items()}
+        return [walk(v) for v in x] if isinstance(x, list) else x
+
+    return walk(view)
 
 
 def with_lines(view: dict, saved: dict | None) -> dict:

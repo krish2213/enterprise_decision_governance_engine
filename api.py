@@ -877,7 +877,7 @@ def _run_extras(repo, run_id: str, payload: dict) -> dict:
         "evidence_strength": evidence_strength(cc, matrix),
         "crm_lead": crm_lead(zoho),
         "reasons": reasons(cc, matrix, outcome, links),
-        "final": _final(repo, run),
+        **_decided(repo, run),
         "agent_results": (times := _agent_results(repo, run, repo.get_state(run_id))),
         "result": _result(repo, run, times, links),
     }
@@ -903,16 +903,39 @@ def _result(repo, run: dict, times: list[dict], links: list[dict]) -> dict | Non
     return result_view.public(result_view.load(repo, run, times, links)) | {"latest": other}
 
 
-def _final(repo, run: dict) -> dict:
-    """The final decision, any changed outcome and the Zoho result, together."""
-    from edge import decision_words
+def _decided(repo, run: dict) -> dict:
+    """The final decision, any changed outcome and the Zoho result, together; what a person
+    may decide; the lead that would be sent now; and the Finished page."""
+    from edge import decision_words, finished
     from edge.run_view import final_result
 
     run_id = run["run_id"]
     decision = repo.get_decision(run_id)
-    a = {k: repo.get_artifact(run_id, k) for k in ("outcome", "override", "pipeline", "zoho")}
+    kinds = ("outcome", "override", "pipeline", "zoho")
+    a = {k: repo.get_artifact(run_id, k) for k in kinds}
     words = decision_words.load(repo, run, decision, a)
-    return final_result(run, decision, **a, words=words)
+    final = final_result(run, decision, **a, words=words)
+    a["outreach"] = repo.get_artifact(run_id, "outreach")
+    return {
+        "final": final,
+        "deciding": finished.RULES if run["status"] == "awaiting_approval" else None,
+        "lead": _lead_now(repo, run) if run["status"] == "approved" else None,
+        "finished": finished.view(
+            run, decision, a, words, decision_words.sent_time(repo, run_id, a["zoho"])
+        ),
+    }
+
+
+def _lead_now(repo, run: dict) -> dict | None:
+    """The lead Zoho would receive now, from the code that sends it. None for an outcome
+    that is never sent."""
+    from edge.crm import lead_preview
+    from edge.decision_words import SYNCED
+    from edge.graph import build_lead, final_outcome
+
+    if final_outcome(repo, run["run_id"]) not in SYNCED:
+        return None
+    return lead_preview(build_lead(repo, run["run_id"], run["org_name"]))
 
 
 AGENT_ARTIFACTS = ("need_matrix", "outcome", "cross_check", "research", "review", "report",
@@ -1039,8 +1062,9 @@ def access_proxy_info():
 
 
 def _decide(run_id: str, decision: str):
-    """Record a human decision and resume the run's workflow. Approve pushes the lead
-    to the CRM; reject ends the run. The access code guards this from Phase E."""
+    """Record a human decision and resume the run's workflow. An approved Pursue or Qualify
+    Further then waits for the Zoho sign-in (POST .../crm/connect); any other outcome and a
+    rejection end the run. The answer carries the run as it is now."""
     from edge.graph import DecisionConflict, DecisionRefused, RunNotFound
 
     data = request.get_json(silent=True) or {}
@@ -1050,24 +1074,14 @@ def _decide(run_id: str, decision: str):
         return jsonify(
             {"success": False, "error": "actor, reason and the override must be text."}
         ), 400
-    if len(reason) > 2000:
-        return jsonify({"success": False, "error": "reason must be at most 2000 characters."}), 400
     try:
         result = _workflow().decide(run_id, decision, actor, reason, to or None, why)
     except RunNotFound as e:
         return jsonify({"success": False, "error": str(e)}), 404
-    except DecisionConflict as e:
-        return jsonify({"success": False, "error": str(e)}), 409
+    except DecisionConflict as e:  # decided already, maybe in another tab: show that
+        return jsonify({"success": False, "error": str(e), "run": _run_payload(run_id)}), 409
     except DecisionRefused as e:
         return jsonify({"success": False, "error": str(e)}), 400
-    if result["crm"].get("status") == "awaiting_crm_login":
-        from edge.crm import CrmConfigError
-
-        try:
-            result["crm"]["authorize_url"] = _crm_login_link(run_id)
-        except CrmConfigError as e:
-            logger.error("Zoho login unavailable: %s", e)
-            result["crm"]["error"] = "Zoho CRM is not configured on this server."
     return jsonify({"success": True, **result, "run": _run_payload(run_id)})
 
 
@@ -1091,6 +1105,7 @@ CRM_RETURN_PATH = "/runs/{run_id}/decision"
 # A push and "finish without sending" never run at the same time (one process serves the
 # API, so a lock is enough; each also re-checks that the run is still waiting).
 _crm_lock = threading.Lock()
+NEVER_SENT = "This outcome isn\u2019t synced to Zoho CRM."
 CRM_BUSY = "Sending to Zoho is in progress for a run; try again in a moment."
 
 
@@ -1134,8 +1149,7 @@ def crm_skip(run_id):
 def crm_preview(run_id):
     """The exact Lead fields Zoho would receive if sent now, from the same code as the
     push. Nothing is sent. Reflects an override once one is recorded."""
-    from edge.crm import crm_mode, lead_preview
-    from edge.graph import build_lead
+    from edge.crm import crm_mode
 
     repo = _repo()
     run = repo.get_run(run_id)
@@ -1143,13 +1157,10 @@ def crm_preview(run_id):
         return _run_not_found()
     if run["status"] not in RESULT_STATUSES or not repo.get_artifact(run_id, "pipeline"):
         return jsonify({"success": False, "error": "The analysis has not finished."}), 409
-    return jsonify(
-        {
-            "run_id": run_id,
-            "crm_mode": crm_mode(),
-            "lead": lead_preview(build_lead(repo, run_id, run["org_name"])),
-        }
-    )
+    lead = _lead_now(repo, run)
+    if not lead:
+        return jsonify({"success": False, "error": NEVER_SENT}), 409
+    return jsonify({"run_id": run_id, "crm_mode": crm_mode(), "lead": lead})
 
 
 @app.route("/api/runs/<run_id>/crm/connect", methods=["POST"])
@@ -1160,10 +1171,9 @@ def crm_connect(run_id):
 
     if not _repo().get_run(run_id):
         return jsonify({"success": False, "error": "Run not found."}), 404
-    if not _workflow().waiting_for_crm(run_id):
-        return jsonify(
-            {"success": False, "error": "This run is not waiting for a Zoho login."}
-        ), 409
+    if not _workflow().may_sync(run_id):
+        error = "This run is not waiting for a Zoho login."
+        return jsonify({"success": False, "error": error, "run": _run_payload(run_id)}), 409
     try:
         url = _crm_login_link(run_id)
     except CrmConfigError as e:
@@ -1199,7 +1209,7 @@ def zoho_callback():
         repo.add_audit(run_id, "crm_login_failed", "", {"reason": reason})
 
     wf = _workflow()
-    if not wf.waiting_for_crm(run_id):
+    if not wf.may_sync(run_id):
         return back("not_waiting")
     if request.args.get("error"):
         login_failed("cancelled")
@@ -1220,7 +1230,7 @@ def zoho_callback():
         login_failed("missing_code")
         return back("failed")
     with _crm_lock:  # waits for a "finish without sending" in progress, then re-checks
-        if not wf.waiting_for_crm(run_id):
+        if not wf.may_sync(run_id):
             return back("not_waiting")
         run = repo.get_run(run_id)
         result = push_with_code(oauth, code, build_lead(repo, run_id, run["org_name"]))
@@ -1392,12 +1402,15 @@ def startup() -> None:
 
 def warm_up() -> None:
     """Load what the first decision and the first report need, in the background, so nobody
-    waits for it: the workflow engine with its checkpointer, and the PDF module."""
+    waits for it: the workflow engine with its checkpointer, and the PDF module. Then finish
+    what a stopped server left half done."""
     try:
-        _workflow()
+        flow = _workflow()
         import edge.report_pdf  # noqa: F401
 
         logger.info("the workflow engine and the PDF module are loaded")
+        if settled := flow.settle():
+            logger.info("%d decided runs were finished after the restart", settled)
     except Exception:  # the request that needs it loads it again and reports what fails
         logger.exception("loading ahead did not work")
 

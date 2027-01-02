@@ -82,9 +82,9 @@ export function describe(e, run) {
     case 'rejected':
       return [X, 'Rejected', d.reason ? `Reason: ${d.reason}` : 'No reason was recorded.', who || 'Not recorded', 'person']
     case 'crm_not_sent':
-      return [X, 'Finished without sending', d.reason ? `Reason: ${d.reason}` : 'Nothing was sent to Zoho CRM.', who || 'Not recorded', 'person']
+      return [X, 'Finished without syncing', d.reason ? `Reason: ${d.reason}` : 'Nothing was sent to Zoho CRM.', who || 'Not recorded', 'person']
     case 'crm_skipped':
-      return [X, 'Not sent to Zoho', 'Zoho sending is off on this server.', <Edge />, '']
+      return [X, 'Not synced to Zoho', d.reason === 'outcome_not_synced' ? 'This outcome isn\u2019t synced to Zoho CRM.' : 'Zoho sync is off on this server.', <Edge />, '']
     case 'crm_push':
       return d.status === 'success'
         ? [ArrowRight, 'Lead created in Zoho CRM', d.lead_id ? `Lead ID ${d.lead_id}.` : 'Zoho returned no lead ID.', 'Zoho CRM', 'zoho']
@@ -103,11 +103,12 @@ function runLine(r) {
   if (r.status === 'failed') return 'Stopped with an error'
   if (r.status === 'stopped') return 'Stopped'
   if (r.status === 'awaiting_approval') return 'Waiting for a decision'
-  if (r.status === 'approved') return 'Approved, not sent yet'
+  if (r.status === 'approved') return 'Approved, not synced yet'
   if (r.status === 'rejected') return 'Rejected'
-  if (r.crm_status === 'success') return 'Sent to Zoho CRM'
-  if (r.crm_status === 'skipped') return 'Finished without sending'
-  if (r.crm_status === 'off') return 'Approved, Zoho off'
+  if (r.crm_status === 'success') return 'Synced to Zoho CRM'
+  if (r.crm_status === 'skipped') return 'Finished without syncing'
+  if (r.crm_status === 'off') return 'Approved, Zoho sync off'
+  if (r.crm_status === 'not_proceeded') return 'Decided, not synced'
   return 'Finished'
 }
 

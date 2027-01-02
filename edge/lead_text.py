@@ -14,6 +14,7 @@ from datetime import datetime
 
 from edge.client_words import client_text
 from edge.local_time import day
+from edge.our_words import named, possessive
 
 LINE = 80  # characters in one line of the Description
 MAX_LINES = 3  # per list
@@ -53,11 +54,6 @@ def _lookup(matrix: dict, outcome: dict, item_id: str | None) -> str | None:
     return next((r.get("statement") for r in rows if r.get("id") == base), None)
 
 
-def possessive(name: str) -> str:
-    """ "Jollibee\u2019s", "FlameX Foods\u2019"."""
-    return f"{name}\u2019" + ("" if name.rstrip()[-1:].casefold() == "s" else "s")
-
-
 def plain(text: str, org: str, principal: str, matrix=None, outcome=None, model=False) -> str:
     """Stored text with ids swapped for their statements and roles for the names. In
     text a model wrote (`model`), only ids the run knows are swapped."""
@@ -72,10 +68,7 @@ def plain(text: str, org: str, principal: str, matrix=None, outcome=None, model=
         return "a timing signal" if m.group(1).startswith("timing") else generic[m.group(1)[0]]
 
     t = re.sub(r"\b(timing:\d+|[NRS]\d{1,2})(?::(?:match|seller))?\b", swap, str(text or ""))
-    t = re.sub(r",\s*the client,", "", t, flags=re.I)
-    for role, name in (("the principal", principal), ("the seller", principal),
-                       ("the client", org)):  # fmt: skip
-        t = re.sub(rf"\b{role}\b", lambda _m, n=name: n, t, flags=re.I)
+    t = named(t, org, principal)
     t = re.sub(r"\bthe cross-check\b", "the second model", t, flags=re.I)
     for code, words in STATUS.items():
         t = re.sub(rf"\b{code}\b", words, t)

@@ -386,6 +386,7 @@ CRM_RESULTS = {
     "awaiting_crm_login": "waiting",
     "off": "not_sent",
     "skipped": "not_sent",
+    "not_proceeded": "not_sent",
     "rejected": "not_sent",
 }
 FINAL_STATUSES = ("completed", "rejected")

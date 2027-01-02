@@ -37,26 +37,32 @@ def _state(url):
     return parse_qs(urlparse(url).query)["state"][0]
 
 
+def _link(client, run_id):
+    """Approve, then the sign-in link the sync page asks for."""
+    client.post(f"/api/runs/{run_id}/approve", json={"actor": "owner"})
+    return client.post(f"/api/runs/{run_id}/crm/connect").get_json()["authorize_url"]
+
+
 def _callback(client, state, location="in", server="https://accounts.zoho.in", **extra):
     params = {"state": state, "code": "CODE", "location": location, "accounts-server": server}
     params.update(extra)
     return client.get("/api/crm/zoho/callback", query_string=params)
 
 
-def test_approve_returns_a_zoho_login_link(setup):
+def test_the_sign_in_link_is_asked_for_after_the_approval(setup):
     client, run_id, _ = setup
     r = client.post(f"/api/runs/{run_id}/approve", json={"actor": "owner"})
     body = r.get_json()
     assert r.status_code == 200 and body["crm"]["status"] == "awaiting_crm_login"
-    assert urlparse(body["crm"]["authorize_url"]).netloc == "accounts.zoho.in"
+    assert "authorize_url" not in body["crm"]
+    link = client.post(f"/api/runs/{run_id}/crm/connect").get_json()["authorize_url"]
+    assert urlparse(link).netloc == "accounts.zoho.in"
     assert client.get(f"/api/runs/{run_id}").get_json()["status"] == "approved"
 
 
 def test_callback_pushes_revokes_and_redirects_to_the_run(setup, repo):
     client, run_id, http = setup
-    url = client.post(f"/api/runs/{run_id}/approve", json={"actor": "owner"}).get_json()["crm"][
-        "authorize_url"
-    ]
+    url = _link(client, run_id)
     r = _callback(client, _state(url))
     assert r.status_code == 302 and r.headers["Location"] == f"/runs/{run_id}/decision?crm=pushed"
     assert TOKEN not in r.get_data(as_text=True)
@@ -82,9 +88,7 @@ def test_unknown_state_is_refused_without_touching_zoho(setup):
 
 def test_non_india_login_is_refused_and_the_run_keeps_waiting(setup, repo):
     client, run_id, http = setup
-    url = client.post(f"/api/runs/{run_id}/approve", json={"actor": "owner"}).get_json()["crm"][
-        "authorize_url"
-    ]
+    url = _link(client, run_id)
     r = _callback(client, _state(url), location="us", server="https://accounts.zoho.com")
     assert r.headers["Location"] == f"/runs/{run_id}/decision?crm=india_only"
     assert not http.calls  # the code was never exchanged
@@ -99,9 +103,7 @@ def test_non_india_login_is_refused_and_the_run_keeps_waiting(setup, repo):
 
 def test_cancelled_login_keeps_the_run_waiting(setup, repo):
     client, run_id, http = setup
-    url = client.post(f"/api/runs/{run_id}/approve", json={"actor": "owner"}).get_json()["crm"][
-        "authorize_url"
-    ]
+    url = _link(client, run_id)
     r = client.get(
         "/api/crm/zoho/callback", query_string={"state": _state(url), "error": "access_denied"}
     )
@@ -112,9 +114,7 @@ def test_cancelled_login_keeps_the_run_waiting(setup, repo):
 def test_failed_push_redirects_as_failed_and_can_be_retried(setup, repo):
     client, run_id, http = setup
     http.upsert_status = 500
-    url = client.post(f"/api/runs/{run_id}/approve", json={"actor": "owner"}).get_json()["crm"][
-        "authorize_url"
-    ]
+    url = _link(client, run_id)
     r = _callback(client, _state(url))
     assert r.headers["Location"] == f"/runs/{run_id}/decision?crm=failed"
     assert repo.get_run(run_id)["status"] == "approved"

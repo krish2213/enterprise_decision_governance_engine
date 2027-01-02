@@ -9,6 +9,17 @@ from edge.outcome import PURSUE, QUALIFY
 
 SYNCED = (PURSUE, QUALIFY)  # the outcomes a lead is meant for
 NOT_RECORDED = "Not recorded"
+MAX_REASON_WORDS = 50
+MAX_REASON_CHARS = 400
+
+
+def reason_problem(text: str | None) -> str | None:
+    """Why a typed reason can't be saved, or None. Older, longer ones still show in full."""
+    if len(str(text or "").split()) > MAX_REASON_WORDS:
+        return f"The reason can have at most {MAX_REASON_WORDS} words."
+    if len(str(text or "")) > MAX_REASON_CHARS:
+        return f"The reason can have at most {MAX_REASON_CHARS} characters."
+    return None
 
 
 def sentence(outcome: str | None) -> str:
@@ -25,8 +36,8 @@ def _zoho(org: str, final: str | None, status: str | None, zoho: dict, sent_at) 
         return "Sync failed", "The lead was not created"
     if status == "awaiting_crm_login":
         return "Pending", "Zoho sign-in needed"
-    if status in ("skipped", "off"):
-        if final and final not in SYNCED:
+    if status in ("skipped", "off", "not_proceeded"):
+        if status == "not_proceeded" or (final and final not in SYNCED):
             return "Not proceeded", "This outcome isn\u2019t synced"
         return "Not synced", ("The team chose not to sync" if status == "skipped"
                               else "Zoho sync is turned off")  # fmt: skip

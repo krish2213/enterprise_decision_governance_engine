@@ -185,6 +185,10 @@ def redact_status(payload: dict) -> dict:
         out["override"] = _hide_actors(dict(out["override"]))
     if out.get("final") and out["final"].get("decision"):
         out["final"] = {**out["final"], "decision": _hide_actors(dict(out["final"]["decision"]))}
+    from edge.finished import for_visitors
+
+    out["finished"] = for_visitors(out.get("finished"))
+    out["lead"] = out["sync"] = None
     for key in ("errors", "recovered_errors"):
         out[key] = [
             {k: v for k, v in e.items() if k not in ("context", "error_id")}

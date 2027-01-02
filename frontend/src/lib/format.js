@@ -9,6 +9,9 @@ export function sentence(text) {
   return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : ''
 }
 
+// "Jollibee’s", "FlameX Foods’"
+export const possessive = (name) => `${name}\u2019${/s$/i.test(String(name).trim()) ? '' : 's'}`
+
 export function plural(n, one, many = `${one}s`) {
   return n === 1 ? one : many
 }
@@ -50,14 +53,6 @@ export function longDate(iso) {
 export function clock(iso) {
   const d = toDate(iso)
   return d ? d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''
-}
-
-// "October 2026" from "2026-10-14" or "2026-10".
-export function monthYear(value) {
-  const m = /^(\d{4})-(\d{2})/.exec(String(value || ''))
-  if (!m) return ''
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1))
-  return d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 }
 
 // 95 -> "1:35"
