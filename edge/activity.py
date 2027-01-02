@@ -194,7 +194,7 @@ def _emails(d: dict, org: str, seller: str):
         return "mail", "No emails are written for this outcome", None
     if d.get("status") == "sent_back":
         return "refused", "An email draft was sent back by a check", "refused"
-    n = _count(d, "questions")
+    n = _count(d, "questions")  # analyses from before 2027-01-02
     if not n:
         return "mail", "Emails drafted", None
     return "mail", f"Emails and {_n(n, 'first-call question')} drafted", None

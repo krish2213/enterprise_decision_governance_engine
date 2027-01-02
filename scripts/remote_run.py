@@ -140,7 +140,13 @@ def report(run: dict, seconds: float) -> list[str]:
     if groq:
         tokens = (usage.get("groq_tokens") or {}).get("units", 0)
         out.append(f"Groq:          {groq.get('calls', 0)} requests, {tokens} tokens")
-    for provider in sorted(set(usage) - {"gemini", "serper", "groq", "groq_tokens"}):
+    if writers := usage.get("groq_writer"):
+        tokens = (usage.get("groq_writer_tokens") or {}).get("units", 0)
+        out.append(f"Writers:       {writers.get('calls', 0)} requests, {tokens} tokens")
+    for provider in sorted(
+        set(usage)
+        - {"gemini", "serper", "groq", "groq_tokens", "groq_writer", "groq_writer_tokens"}
+    ):
         p = usage[provider]
         out.append(f"{provider}:  {p.get('units', 0)} units in {p.get('calls', 0)} calls")
     review = run.get("review") or {}
@@ -443,25 +449,16 @@ def _wait_for_memory(http, run_id, view, sleep, tries=6):
     return view
 
 
-def _question_lines(http, view: dict) -> list[str]:
-    """First-call questions from the run's outreach (drafted only for Pursue and
-    Qualify Further), fetched for this run by its id."""
-    if (view.get("outcome") or {}).get("outcome") not in ("Pursue", "Qualify Further"):
+def _question_lines(view: dict) -> list[str]:
+    """The run's first-call questions, with the outcome an answer could lead to."""
+    result = view.get("result")
+    if result is None:  # a server from before the result fields, or no result
         return []
-    run = urllib.parse.quote(view.get("run_id") or "", safe="")
-    try:
-        status, body = http.request("GET", f"/api/runs/{run}/outreach")
-    except OSError as e:
-        return [f"first-call questions: not fetched ({type(e).__name__})"]
-    if status != 200:
-        return [f"first-call questions: HTTP {status} {body.get('error')}"]
-    qs = body.get("first_call_questions") or []
-    out = [
-        f"first-call questions: {len(qs)} (dropped {body.get('first_call_questions_dropped', 0)})"
-    ]
+    qs = result.get("questions") or []
+    out = [f"first-call questions: {len(qs)}"]
     for q in qs:
         out.append(f"  {q.get('about')}: {_short(q.get('question'), 110)}")
-        out.append(f"      on: {_short(q.get('open_item'), 100)}")
+        out.append(f"      could lead to: {q.get('outcome') or 'no change'}")
     return out
 
 
@@ -717,7 +714,7 @@ def show(http, run_id: str) -> int:
         preview_status,
         preview,
     )
-    print("\n".join(lines + _question_lines(http, view)))
+    print("\n".join(lines + _question_lines(view)))
     return 0
 
 
@@ -776,7 +773,7 @@ def run(
         if view.get("status") in DONE:
             seconds = clock() - start
             view = _wait_for_memory(http, run_id, view, sleep)
-            print("\n".join(report(view, seconds) + _question_lines(http, view)))
+            print("\n".join(report(view, seconds) + _question_lines(view)))
             return 0 if view["status"] not in ("failed", "stopped") else 1
 
 

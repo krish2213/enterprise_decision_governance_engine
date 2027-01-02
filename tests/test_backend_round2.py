@@ -62,15 +62,11 @@ def draft(**email):
         "org_name": "Bramble", "principal_company_name": "P", "generated_at": "t",
         "outreach_strategy": "Lead with franchise quality; the patties are the angle.",
         "decision_makers": [dm, {**dm, "role_title": "Chief Operating Officer"}],
-        "first_call_questions": [{"about": "Q1", "question": "Which markets first?"}],
     }  # fmt: skip
 
 
-ITEMS = [{"id": "Q1", "text": "R1 (unknown): Halal certification"}]
-
-
 def problems(d):
-    return outreach.outreach_problems(d, ITEMS, _evidence())
+    return outreach.outreach_problems(d, _evidence())
 
 
 def test_a_grounded_draft_has_no_problems():
@@ -104,7 +100,7 @@ def test_an_offer_the_seller_mentions_is_allowed():
                                  "quote": "We share a case study library and run demos."}]}  # fmt: skip
     ev = outreach.outreach_evidence(m, disputed=set())
     d = draft(body=f"{BODY} Could I send you a case study?")
-    assert outreach.outreach_problems(d, ITEMS, ev) == []
+    assert outreach.outreach_problems(d, ev) == []
 
 
 def test_the_note_claims_no_more_than_code_checks():

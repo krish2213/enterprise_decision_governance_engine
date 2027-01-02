@@ -1,9 +1,11 @@
-"""First-call questions (decision 0012, E3): the open items the Outreach Strategist turns
-into questions for the first call, and the code check on its answer. Pure code."""
+"""The open items of an outcome, what to ask about them on the first call, and the code
+checks on a drafted outreach. Pure code."""
 
 from __future__ import annotations
 
 import re
+
+from edge.outcome import DO_NOT_PURSUE, INSUFFICIENT, MONITOR, PURSUE, QUALIFY, subject
 
 MAX_QUESTIONS = 5
 
@@ -145,7 +147,8 @@ def question_changes(
     """Each stored first-call question with the item it is about and the outcome change
     stored for that item in `could_change` (owner, 2026-12-27). Matched by the open
     item's text; a question whose item has no stored change gets an empty list, so the
-    UI never promises an outcome the rules did not compute. Old runs keep their questions."""
+    UI never promises an outcome the rules did not compute. Only for analyses from before
+    2027-01-02, whose outreach step wrote the questions."""
     by_text = {i["text"]: i["items"] for i in _ranked_items(outcome, matrix, client_rejected)}
     stored: dict[str, list[dict]] = {}
     for c in (outcome or {}).get("could_change") or []:
@@ -161,18 +164,75 @@ def question_changes(
     return out
 
 
-def keep_questions(questions: list[dict], items: list[dict]) -> tuple[list[dict], int]:
-    """The questions that point at a listed open item, one per item, at most
-    MAX_QUESTIONS, each with the item's text beside it; and how many were dropped."""
-    texts = {i["id"]: i["text"] for i in items}
-    kept, used = [], set()
-    for q in questions or []:
-        about = str(q.get("about") or "").strip().upper()
-        question = " ".join(str(q.get("question") or "").split())
-        if about in texts and about not in used and question and len(kept) < MAX_QUESTIONS:
-            used.add(about)
-            kept.append({"about": about, "open_item": texts[about], "question": question})
-    return kept, len(questions or []) - len(kept)
+# ── what the first call should settle (owner, 2027-01-02, decision 0021) ──
+_RANK = {PURSUE: 4, MONITOR: 3, QUALIFY: 2, INSUFFICIENT: 1, DO_NOT_PURSUE: 0}
+
+
+def _item_kind(ids: list[str], text: str) -> str:
+    item = ids[0] if ids else ""
+    if item in ("size", "regulation", "distress"):
+        return item
+    if item.startswith("timing:"):
+        return "timing"
+    if item[:1] in ("N", "R") and item[1:].isdigit():
+        return "need" if item[0] == "N" else "requirement"
+    low = text.casefold()
+    return "size" if "headcount" in low else "distress" if "distress" in low else "no_timing"
+
+
+def question_items(outcome: dict, matrix: dict | None, client_rejected=frozenset()) -> list[dict]:
+    """What to ask about on the first call, 1 to MAX_QUESTIONS, in the order the items block
+    the outcome: {id, kind, about, outcome, facts}. `outcome` is the best one the rules
+    stored for settling that item, or None. With no proven need, the need itself comes
+    first; with nothing open, the next step is asked about."""
+    o, m = outcome or {}, matrix or {}
+    now = _RANK.get(o.get("outcome"), 0)
+    changes: dict[str | None, list[str]] = {}
+    for c in o.get("could_change") or []:
+        if _RANK.get(c.get("outcome"), -1) > now:
+            changes.setdefault(c.get("item"), []).append(c["outcome"])
+    needs = {n.get("id"): n for n in m.get("needs") or []}
+    disputed = set(o.get("disputed") or [])
+    rows = []
+    if not [n for n in needs.values() if not n.get("unconfirmed")]:
+        rows.append({"kind": "no_need", "about": None, "outcome": None,
+                     "facts": ["No need of the company is proven yet."]})  # fmt: skip
+    for i in _ranked_items(o, m, client_rejected):
+        ids = i["items"]
+        kind = _item_kind(ids, i["text"])
+        about = "; ".join(t for t in (subject(m, x) for x in ids) if t) or None
+        facts = [about] if about and kind in ("need", "requirement", "timing") else []
+        if kind == "need":
+            label = ((needs.get(ids[0]) or {}).get("match") or {}).get("label")
+            facts.append(
+                "The evidence on how well the seller's product fits this need is disputed."
+                if ids[0] in disputed
+                else {"Partial": "The seller covers only part of this need, as far as is known.",
+                      "Direct": "This is not confirmed as a priority yet."}.get(
+                          label, "It is not known whether the seller covers this need.")
+            )  # fmt: skip
+        elif kind == "requirement":
+            facts.append(
+                "It is not clear whether the company requires this of its suppliers."
+                if ids[0] in client_rejected
+                else "The seller's documents do not settle whether it meets this supplier rule."
+            )
+        elif kind == "timing":
+            facts.append("This has no confirmed date.")
+        else:
+            facts.append({
+                "size": "The number of employees is not known.",
+                "regulation": "It is not known which regulations apply.",
+                "distress": "The company's financial health is not settled.",
+                "no_timing": "No dated project, purchase or expansion is known.",
+            }[kind])  # fmt: skip
+        found = changes.get(ids[0]) if ids else changes.get(None)
+        best = max(found, key=_RANK.get) if found else None
+        rows.append({"kind": kind, "about": about, "outcome": best, "facts": facts})
+    if not rows:
+        rows.append({"kind": "next", "about": None, "outcome": None,
+                     "facts": ["Nothing is left open; the next step is a first conversation."]})  # fmt: skip
+    return [{"id": f"Q{n}", **r} for n, r in enumerate(rows[:MAX_QUESTIONS], 1)]
 
 
 # ── the code check on a drafted outreach (owner, 2026-12-26, live run f10b479e) ──
@@ -331,10 +391,9 @@ def _evidence_problems(role, email: dict, evidence: dict) -> list[str]:
     return out
 
 
-def outreach_problems(report: dict, items: list[dict], evidence: dict | None = None) -> list[str]:
+def outreach_problems(report: dict, evidence: dict | None = None) -> list[str]:
     """What makes a drafted outreach unusable; empty when it may be shown. Placeholder or
-    empty text, no decision-maker, an email too short or naming an invented person, or
-    open items without a single first-call question about one of them. With the run's
+    empty text, no decision-maker, or an email too short or naming an invented person. With the run's
     evidence (outreach_evidence), also an email without item ids or with unknown ones, a
     disputed match used as a selling point, an unmentioned offer or a guess about the
     reader."""
@@ -369,8 +428,4 @@ def outreach_problems(report: dict, items: list[dict], evidence: dict | None = N
                     break
             if evidence is not None:
                 problems.extend(_evidence_problems(role, e, evidence))
-    if items:
-        kept, _ = keep_questions(r.get("first_call_questions") or [], items)
-        if not kept:
-            problems.append("no first-call question about any listed open item")
     return list(dict.fromkeys(problems))

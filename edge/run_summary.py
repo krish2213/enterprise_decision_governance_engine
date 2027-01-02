@@ -14,6 +14,10 @@ STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cross-check", ("cross_check",)),
     ("research", ("researcher", "researcher_check")),
     ("report", ("reporter",)),
+    (
+        "writers",
+        ("writer_headline", "writer_answers", "writer_questions", "writer_story", "writer_reasons"),
+    ),
     ("outreach", ("outreach_strategist",)),
 )
 

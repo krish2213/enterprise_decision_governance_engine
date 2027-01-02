@@ -374,18 +374,14 @@ def outreach(**kw):
         "org_name": "Bramble Foods", "principal_company_name": "P", "generated_at": "t",
         "outreach_strategy": "Start with supply chain; the kitchen rollout is the angle.",
         "decision_makers": [dm, {**dm, "role_title": "Chief Operating Officer"}],
-        "first_call_questions": [{"about": "Q1", "question": "Which sites open first?"}],
     }  # fmt: skip
     return base | kw
-
-
-ITEMS = [{"id": "Q1", "text": "N1 is Partial: cut waste"}]
 
 
 def test_a_complete_outreach_has_no_problems():
     from edge.outreach import outreach_problems
 
-    assert outreach_problems(outreach(), ITEMS) == []
+    assert outreach_problems(outreach()) == []
 
 
 @pytest.mark.parametrize(
@@ -393,13 +389,12 @@ def test_a_complete_outreach_has_no_problems():
     [
         ({"outreach_strategy": "Test", "decision_makers": []}, "placeholder"),
         ({"decision_makers": []}, "no decision-maker"),
-        ({"first_call_questions": []}, "first-call question"),
     ],
 )
 def test_placeholder_or_empty_outreach_is_rejected(change, why):
     from edge.outreach import outreach_problems
 
-    assert any(why in p for p in outreach_problems(outreach(**change), ITEMS))
+    assert any(why in p for p in outreach_problems(outreach(**change)))
 
 
 def test_outreach_never_names_an_invented_person():
@@ -407,10 +402,10 @@ def test_outreach_never_names_an_invented_person():
 
     named = outreach()
     named["decision_makers"][0]["emails"][0]["body"] = "Dear John, " + _email(1)["body"]
-    assert any("named person" in p for p in outreach_problems(named, ITEMS))
+    assert any("named person" in p for p in outreach_problems(named))
     ok = outreach()
     ok["decision_makers"][0]["emails"][0]["body"] = "Hi [first name], " + _email(1)["body"]
-    assert outreach_problems(ok, ITEMS) == []
+    assert outreach_problems(ok) == []
 
 
 # ── 6. timing signals ───────────────────────────────────────────────────────

@@ -123,6 +123,19 @@ class FakeAdapter:
         return False
 
 
+class FakeSearch:
+    """Serper's search and page reader, for the contact lookup: nothing is found."""
+
+    def __init__(self, repo=None, run_id=None):
+        pass
+
+    def search(self, query, kind="search", num=5, node="search"):
+        return {"organic": []}
+
+    def read(self, url, node="researcher", max_hours=None):
+        raise AssertionError("no page was found, so none is read")
+
+
 class FakeAsk:
     """The review's Advocate and Skeptic: replies by role, calls recorded."""
 
@@ -156,6 +169,8 @@ def pipeline(monkeypatch, repo):
     monkeypatch.setattr(main, "McpToolServer", FakeAdapter)
     ask = FakeAsk()
     monkeypatch.setattr(main, "budgeted_ask", lambda llm, budget, valid=None: ask)
+    monkeypatch.setattr(main, "SerperClient", FakeSearch)
+    monkeypatch.setattr(main, "SerperPageReader", FakeSearch)
     main.fake_ask = ask
     return main
 
@@ -542,7 +557,19 @@ def test_cross_checked_status_reaches_the_report_and_pipeline(pipeline, groq, re
     assert repo.get_artifact(run_id, "pipeline")["check_status"] == "Cross-checked"
     assert "Monitor" not in "".join(groq.prompts)  # Groq never sees the outcome
     [audit] = [t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is ApproverNote]
-    assert '"cross_check": "Cross-checked"' in audit.description
+    # Clients read the note and the report: nothing about how the answer was checked.
+    [report] = [t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is ExecutiveReport]
+    for task in (audit, report):
+        for word in (
+            "cross-check",
+            "rule",
+            "verdict",
+            "second model",
+            "Quality Assurance",
+            "S1",
+        ):
+            # the prospect's own supplier rules are a finding, not edge's rules
+            assert word not in task.description.replace("supplier rule", ""), word
 
 
 def test_a_rejected_claim_disputes_the_item_and_decides_again(pipeline, groq, repo, monkeypatch):
@@ -624,7 +651,7 @@ def test_no_pursue_when_groq_is_down(pipeline, groq, repo, monkeypatch):
 
 
 def full_outreach(**kw) -> dict:
-    """A complete draft: two roles, three real emails each, one first-call question."""
+    """A complete draft: two roles, three real emails each."""
     body = ("Your plan to cut waste across every kitchen caught our eye, and we wanted to ask "
             "how you are approaching it this year.")  # fmt: skip
     emails = [{"subject": f"Cutting kitchen waste {n}", "body": body,
@@ -636,7 +663,6 @@ def full_outreach(**kw) -> dict:
         "org_name": "Acme", "principal_company_name": "P", "generated_at": "t",
         "decision_makers": [dm, {**dm, "role_title": "Chief Financial Officer"}],
         "outreach_strategy": "Start with operations; waste cost is the commercial angle.",
-        "first_call_questions": [{"about": "Q1", "question": "Which waste matters most?"}],
     } | kw  # fmt: skip
 
 
@@ -745,40 +771,6 @@ def test_a_requirement_from_a_public_page_the_cross_check_rejects_is_dropped(
     assert any(d["reason"].startswith("not_about_company") for d in m["dropped"])
     o = repo.get_artifact(run_id, "outcome")
     assert "R1" not in o["disputed"] and not o["requirements"]
-
-
-def test_first_call_questions_keep_only_listed_open_items(pipeline, repo, monkeypatch):
-    from model_schemas import OutreachReport
-
-    run_id = with_need(monkeypatch, repo)
-    FakeCrew.answers[NeedMatchResult] = {
-        "need_matches": [{"need_id": "N1", "service_id": "S1", "label": "Partial", "reason": "r"}]
-    }
-    reply = {
-        **full_outreach(),
-        "first_call_questions": [
-            {"about": "Q1", "question": "Which part of waste matters most?"},
-            {"about": "Q42", "question": "Invented"},
-        ],
-    }
-    kickoff = FakeCrew.kickoff
-
-    def outreach_kickoff(self):
-        if any(getattr(t, "output_pydantic", None) is OutreachReport for t in self.tasks):
-            return SimpleNamespace(pydantic=None, raw=json.dumps(reply))
-        return kickoff(self)
-
-    monkeypatch.setattr(FakeCrew, "kickoff", outreach_kickoff)
-    pipeline.main("Acme", "P", run_id=run_id, repo=repo)
-    task = next(t for t in FakeCrew.seen if getattr(t, "output_pydantic", None) is OutreachReport)
-    assert "OPEN ITEMS" in task.description and "Q1" in task.description
-    assert "untrusted_data" in task.description
-    saved = repo.get_artifact(run_id, "outreach")
-    assert [q["question"] for q in saved["first_call_questions"]] == [
-        "Which part of waste matters most?"
-    ]
-    assert saved["first_call_questions"][0]["open_item"]
-    assert saved["first_call_questions_dropped"] == 1
 
 
 # ── the Researcher (decision 0014) ──────────────────────────────────────────

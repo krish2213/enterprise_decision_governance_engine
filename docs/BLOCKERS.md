@@ -136,3 +136,10 @@ Each entry: what is blocked, why, and the default applied. Entries are kept as a
 - The code tells a daily limit from a per-minute one by the quota id in Google's 429 (`QuotaFailure.violations[].quotaId` containing `PerDay`) and reads `RetryInfo.retryDelay`. Tests use the real `google.genai` error class with a body written from memory; no live 429 was seen and the docs were not opened this session.
 - If the id is missing or named differently, a daily limit is treated as busy: 5 tries over 75 s, then `ai_busy`.
 - Check on the first real 429: the `detail_json` of its `api_usage` row holds the quota id. If it differs, only `ai_problem` in `edge/failures.py` changes.
+
+## B21 — The writers' Groq model not seen live (added 2027-01-02, decision 0021)
+The model name `qwen/qwen3.8-27b`, `reasoning_effort` `none` and strict JSON schema replies for
+it come from the owner's plan; they were not checked against Groq's docs or a live call.
+Until then: a model Groq does not know (404) or a limit goes straight to Gemini, a refused
+request is tried once more first, and a part no service can write shows a plain line made by
+code. To settle: read the `writer_*` rows of `api_usage` after the first live analysis.

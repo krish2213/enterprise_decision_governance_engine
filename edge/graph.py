@@ -137,6 +137,7 @@ def _score_and_verdict(repo, run_id: str) -> tuple[float | None, str | None]:
 def build_lead(repo, run_id: str, org_name: str):
     """The CRM lead for a run, from its stored outcome (or rubric-v1 review), report and
     pipeline."""
+    from edge import result_view
     from edge.crm import Lead, build_description, build_v1_description
 
     report = repo.get_artifact(run_id, "report") or {}
@@ -158,7 +159,7 @@ def build_lead(repo, run_id: str, org_name: str):
             run_id=run_id,
             matrix=repo.get_artifact(run_id, "need_matrix"),
             cross_check=repo.get_artifact(run_id, "cross_check"),
-            questions=(repo.get_artifact(run_id, "outreach") or {}).get("first_call_questions"),
+            questions=result_view.first_call(repo, run) if run else None,
             decision=decision,
             override=override,
         )
