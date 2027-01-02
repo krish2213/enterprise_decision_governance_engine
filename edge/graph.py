@@ -280,12 +280,12 @@ class Workflow:
         if previous.get("status") == "failed":
             status = "failed"
             message = (
-                f"CRM push failed: {previous.get('error', 'unknown error')}. "
-                "Connect Zoho CRM again to retry."
+                f"Zoho sync failed: {previous.get('error', 'unknown error')}. "
+                "Sign in to Zoho again to retry."
             )
         else:
             status = "awaiting_crm_login"
-            message = "Approved. Connect Zoho CRM (India) to push the lead."
+            message = "Approved. Sign in to Zoho CRM to sync the lead."
         self._set_crm_status(run_id, {"status": status, "ui_message": message})
         self.repo.update_run(run_id, status=APPROVED, current_stage="awaiting_crm_login")
         return interrupt({"run_id": run_id, "awaiting": "crm_login"})
@@ -336,7 +336,7 @@ class Workflow:
             self._set_crm_status(
                 run_id,
                 {"status": NOT_SENT, "error": None,
-                 "ui_message": "Approved. Finished without sending to Zoho CRM."},
+                 "ui_message": "Approved. Finished without syncing to Zoho CRM."},
             )  # fmt: skip
             self.repo.add_audit(run_id, "crm_not_sent", actor, {"reason": result.get("reason")})
             self.repo.update_run(run_id, status="completed", current_stage="complete")
@@ -347,7 +347,7 @@ class Workflow:
                 run_id,
                 {
                     "status": "off",
-                    "ui_message": "Approved. CRM push is turned off (EDGE_CRM_MODE=off).",
+                    "ui_message": "Approved. Zoho sync is turned off (EDGE_CRM_MODE=off).",
                 },
             )
             self.repo.add_audit(run_id, "crm_skipped", typed_actor, {"reason": "crm_mode_off"})
@@ -364,9 +364,9 @@ class Workflow:
                 "lead_id": result.get("zoho_lead_id"),
                 "error": result.get("error"),
                 "ui_message": (
-                    "Lead created in Zoho CRM after approval."
+                    "The lead is in Zoho CRM."
                     if ok
-                    else f"CRM push failed: {result.get('error', 'unknown error')}"
+                    else f"Zoho sync failed: {result.get('error', 'unknown error')}"
                 ),
             },
         )
@@ -377,7 +377,10 @@ class Workflow:
             {
                 "status": result.get("status"),
                 "lead_id": result.get("zoho_lead_id"),
+                "action": result.get("action"),
                 "error": result.get("error"),
+                "code": result.get("code"),
+                "http_status": result.get("http_status"),
                 # The Zoho account that logged in is the verified approver; the typed
                 # name on the decision is self-declared.
                 "zoho_user": approver or None,
@@ -428,7 +431,10 @@ class Workflow:
 
     def settle(self) -> int:
         """Finish what a stopped server left half done: a decision saved without its next
-        step, and an approved outcome that is never sent to Zoho. Returns how many."""
+        step, a lead that is in Zoho, and an approved outcome that is never sent there.
+        Returns how many."""
+        from edge.crm import saved_lead
+
         done = 0
         for head in self.repo.list_run_heads(None):
             run_id, status = head["run_id"], head["status"]
@@ -439,6 +445,8 @@ class Workflow:
                 resume = {k: decision[k] for k in ("decision", "actor", "reason")}
             elif status == APPROVED and not self.syncs(run_id) and self.waiting_for_crm(run_id):
                 resume = {"status": NOT_PROCEEDED}
+            elif status == APPROVED and saved_lead(zoho := self.repo.get_artifact(run_id, "zoho")):
+                resume = zoho
             else:
                 continue
             self.graph.invoke(Command(resume=resume), self._config(run_id), durability="exit")

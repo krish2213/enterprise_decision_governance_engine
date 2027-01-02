@@ -2,7 +2,7 @@ import { ArrowRight, Files, FileText, Plus, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 
-import Dialog from '../components/Dialog'
+import Dialog, { DialogHead } from '../components/Dialog'
 import Edge from '../components/Edge'
 import { ErrorState, StateBlock } from '../components/States'
 import Status from '../components/Status'
@@ -195,12 +195,7 @@ function Handling({ settings, onClose }) {
   const { data, error, reload } = settings
   return (
     <>
-      <div className="docs-h">
-        <h2 id="hd-t">How documents are handled</h2>
-        <button type="button" className="rm" aria-label="Close" onClick={onClose}>
-          <X size={20} />
-        </button>
-      </div>
+      <DialogHead id="hd-t" title="How documents are handled" onClose={onClose} />
       {error ? (
         <ErrorState error={error} onRetry={reload} />
       ) : !data ? (

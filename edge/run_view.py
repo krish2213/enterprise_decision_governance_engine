@@ -15,13 +15,16 @@ AUDIT_SOURCES = {
     "stopped": PERSON,
     "approved": PERSON,
     "rejected": PERSON,
-    "crm_not_sent": PERSON,  # "Finished without sending", chosen by a person
+    "crm_not_sent": PERSON,  # "Finish without syncing", chosen by a person
+    "crm_report_skipped": PERSON,
     "first_outcome": SYSTEM,  # code applies the six rules
     "final_outcome": SYSTEM,
     "cross_check_summary": SYSTEM,  # a code step that asks a second model (Groq)
     "crm_skipped": SYSTEM,  # Zoho sending is off on this server
     "research_summary": AGENT,  # the Researcher
     "crm_push": ZOHO,
+    "crm_report": ZOHO,
+    "crm_sync_started": ZOHO,
     "crm_login_failed": ZOHO,
 }
 

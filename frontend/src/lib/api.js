@@ -102,6 +102,7 @@ function errorKind(status, body) {
   if (status === 429) return 'quota'
   if (status === 401 || status === 403) return /disabled/i.test(text) ? 'uploads_off' : 'needs_code'
   if (status === 503 && /no access code configured/i.test(text)) return 'read_only_server'
+  if (status === 503 && /zoho crm is not configured/i.test(text)) return 'no_zoho'
   if (status === 502 || status === 503 || status === 504) return 'unreachable'
   if (status === 404) return 'not_found'
   if (status === 409) return 'conflict'

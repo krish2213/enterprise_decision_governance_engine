@@ -7,12 +7,11 @@ from datetime import timedelta
 
 import pytest
 
-from edge import crm, graph
+from edge import crm, graph, sync
 from tests.fakes import stage
-from tests.test_api_crm import _callback, _state
+from tests.test_api_crm import _callback, _state, _wait
 from tests.test_api_crm import setup as crm_setup  # noqa: F401
 from tests.test_api_public import CODE, H, client  # noqa: F401
-from tests.test_crm import ENV, FakeHttp
 from tests.test_graph import Fakes
 from tests.test_pipeline_offline import pipeline, with_need  # noqa: F401
 from tests.test_ui_data import CC, T0, at
@@ -53,7 +52,7 @@ def test_finish_without_sending_ends_an_approved_run(crm_setup, repo):  # noqa: 
         _callback(web, _state(url)).headers["Location"]
         == f"/runs/{run_id}/decision?crm=not_waiting"
     )
-    assert not http.urls("/Leads/upsert")
+    assert not http.calls
     assert web.post(f"/api/runs/{run_id}/crm/connect").status_code == 409
     assert web.post(f"/api/runs/{run_id}/crm/skip", json={"actor": "P"}).status_code == 409
 
@@ -67,13 +66,12 @@ def test_finish_without_sending_needs_a_name_and_an_approved_run(crm_setup):  # 
 
 
 def test_finish_without_sending_never_runs_during_a_push(crm_setup):  # noqa: F811
-    import api
-
     web, run_id, _ = crm_setup
     _approve(web, run_id)
-    with api._crm_lock:  # a push holds it
-        r = web.post(f"/api/runs/{run_id}/crm/skip", json={"actor": "P"})
-    assert r.status_code == 409 and "in progress" in r.get_json()["error"]
+    assert sync.claim(run_id)  # as a job does
+    r = web.post(f"/api/runs/{run_id}/crm/skip", json={"actor": "P"})
+    sync.release(run_id)
+    assert r.status_code == 409 and "going on" in r.get_json()["error"]
 
 
 def test_with_zoho_off_approval_already_finished_without_sending(repo, db_url, monkeypatch):
@@ -259,10 +257,13 @@ def test_final_shows_the_override_and_the_pushed_lead(crm_setup, repo):  # noqa:
     url = _approve(web, run_id, override_outcome="Pursue",
                    override_reason="Signed letter of intent")  # fmt: skip
     _callback(web, _state(url))
+    _wait()
     final = web.get(f"/api/runs/{run_id}").get_json()["final"]
     assert final["outcome"] == {"original": {"outcome": "Monitor", "rule": 5}, "final": "Pursue",
                                 "changed": True, "override_reason": "Signed letter of intent"}  # fmt: skip
-    assert final["crm"]["result"] == "sent" and final["crm"]["lead"]["lead_id"] == "123"
+    assert (
+        final["crm"]["result"] == "sent" and final["crm"]["lead"]["lead_id"] == "5725767000000123"
+    )
 
 
 # ── 7. audit events and their source ──
@@ -399,31 +400,15 @@ def test_the_run_view_returns_reasons_and_agent_results(client, repo):  # noqa: 
 # ── 10. the lead Zoho will receive ──
 
 
-def test_the_preview_is_exactly_what_the_push_sends(crm_setup, repo, monkeypatch):  # noqa: F811
-    web, run_id, http = crm_setup
-    _approve(web, run_id)
-    preview = web.get(f"/api/runs/{run_id}/crm/preview").get_json()["lead"]
-    assert preview["module"] == "Leads" and preview["operation"] == "upsert"
-    assert preview["duplicate_check_fields"] == ["Company"]
-    url = web.post(f"/api/runs/{run_id}/crm/connect").get_json()["authorize_url"]
-    _callback(web, _state(url))
-    [(_, _, sent)] = [c for c in http.calls if c[1].endswith("/Leads/upsert")]
-    assert sent["json"]["data"] == [preview["fields"]]
-    assert sent["json"]["duplicate_check_fields"] == preview["duplicate_check_fields"]
-
-
 def test_preview_with_custom_fields_and_before_the_analysis(client, repo, monkeypatch):  # noqa: F811
     run_id = repo.create_run("Acme")
     assert client.get(f"/api/runs/{run_id}/crm/preview", headers=H).status_code == 409
     lead = crm.Lead("Acme", run_id, "Pursue", "Cross-checked", {})
     monkeypatch.setenv("ZOHO_CUSTOM_FIELDS", "on")
-    fields = crm.lead_preview(lead)["fields"]
+    preview = crm.lead_preview(lead)
+    assert preview["module"] == "Leads" and preview["duplicate_check_fields"] == ["Company"]
+    fields = preview["fields"]
     assert fields["EDGE_Verdict"] == "Pursue" and fields["EDGE_Run_ID"] == run_id
-    assert (
-        crm.ZohoCrmAdapter("t", "https://x", http=FakeHttp(), custom_fields=True)._record(lead)
-        == fields
-    )
-    assert ENV  # the fake Zoho settings stay test-only
 
 
 # ── fixes after the review of live run e749db64 (owner, 2026-12-27) ──

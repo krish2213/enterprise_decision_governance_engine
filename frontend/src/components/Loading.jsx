@@ -106,12 +106,11 @@ function Points({ of: [head, points] }) {
   )
 }
 
-function Found({ run, found }) {
+function Found({ run, found, process }) {
   return (
     <div className="pts">
       <p className="ld-head">
-        {withEdge('What {edge} found about ')}
-        {run.org_name}
+        {process === 'zoho' ? 'What the lead is built on' : withEdge(`What {edge} found about ${run.org_name}`)}
       </p>
       <p className="ld-quote">
         <span className="sweep">{found.quote}</span>
@@ -121,7 +120,8 @@ function Found({ run, found }) {
   )
 }
 
-function Waiting({ title, text, starting, run }) {
+function Waiting({ title, text, process, run }) {
+  const starting = process === 'start'
   const phase = usePhase(BOB_MS)
   const found = starting ? null : confirmedQuote(run)
   return (
@@ -132,7 +132,7 @@ function Waiting({ title, text, starting, run }) {
         <h1>{title}</h1>
         <p>{text}</p>
       </div>
-      <div className="ld-right">{found ? <Found run={run} found={found} /> : <Points of={starting ? NEXT : HELPS} />}</div>
+      <div className="ld-right">{found ? <Found run={run} found={found} process={process} /> : <Points of={starting ? NEXT : HELPS} />}</div>
     </div>
   )
 }
@@ -150,7 +150,7 @@ export function LoadingScreen() {
   const heading = withEdge((!wake && words.title) || title)
   return (
     <div ref={ref} popover="manual" className={`ld-screen${phase === 'out' ? ' out' : ''}`}>
-      {words.process === 'wake' ? <Waking title={heading} /> : <Waiting title={heading} text={(!wake && words.sub) || text} starting={words.process === 'start'} run={words.run} />}
+      {words.process === 'wake' ? <Waking title={heading} /> : <Waiting title={heading} text={(!wake && words.sub) || text} process={wake ? 'wake' : words.process} run={words.run} />}
     </div>
   )
 }

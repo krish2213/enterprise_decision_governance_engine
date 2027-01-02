@@ -426,28 +426,15 @@ def test_evidence_strength_is_returned_and_never_used_by_the_outcome(client, rep
 # ── 9. the Zoho lead ──
 
 
-def test_a_pushed_lead_returns_its_real_id_and_no_link_until_the_format_is_confirmed(client, repo):  # noqa: F811
-    import edge.crm
-
+def test_a_synced_lead_returns_its_real_id_and_link(client, repo):  # noqa: F811
     run_id = repo.create_run("Acme")
     repo.save_artifact(run_id, "zoho", {"status": "success", "zoho_lead_id": "5725767000000123",
                                         "adapter": "zoho", "approver": {"email": "a@b.c"}})  # fmt: skip
     lead = client.get(f"/api/runs/{run_id}", headers=H).get_json()["crm_lead"]
-    assert edge.crm.ZOHO_LEAD_URL is None  # not confirmed by a real push yet
-    assert lead == {"status": "success", "lead_id": "5725767000000123", "link": None,
-                    "link_reason": "The Zoho lead link format is not confirmed yet."}  # fmt: skip
-
-
-def test_a_confirmed_link_format_gives_a_link(client, repo, monkeypatch):  # noqa: F811
-    import edge.crm
-
-    monkeypatch.setattr(edge.crm, "ZOHO_LEAD_URL", "https://crm.example/lead/{lead_id}")
-    run_id = repo.create_run("Acme")
-    repo.save_artifact(
-        run_id, "zoho", {"status": "success", "zoho_lead_id": "77", "adapter": "zoho"}
+    assert lead["lead_id"] == "5725767000000123"
+    assert lead["link"] == (
+        "https://crm.zoho.in/crm/EntityInfo.do?module=Leads&id=5725767000000123"
     )
-    lead = client.get(f"/api/runs/{run_id}", headers=H).get_json()["crm_lead"]
-    assert lead["link"] == "https://crm.example/lead/77" and lead["link_reason"] is None
 
 
 @pytest.mark.parametrize(

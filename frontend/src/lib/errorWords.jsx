@@ -27,6 +27,8 @@ export function errorWords(err) {
       return { mark: 'info', title: 'Changes are switched off', text: 'This server is read-only.' }
     case 'uploads_off':
       return { mark: 'info', title: 'Uploads are switched off', text: 'This server takes no documents.' }
+    case 'no_zoho':
+      return { mark: 'info', title: 'Zoho sync isn\u2019t set up on the server', text: 'Nothing was sent.' }
     case 'network':
       if (err.offline) return { mark: 'notConfirmed', title: 'You\u2019re offline', text: 'Check your internet connection, then try again.' }
     // falls through: no answer while online means the server

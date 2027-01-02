@@ -185,6 +185,14 @@ def redact_status(payload: dict) -> dict:
         out["override"] = _hide_actors(dict(out["override"]))
     if out.get("final") and out["final"].get("decision"):
         out["final"] = {**out["final"], "decision": _hide_actors(dict(out["final"]["decision"]))}
+    for key in ("final", "pipeline_output"):  # Zoho's own words are not for visitors
+        if (out.get(key) or {}).get("crm"):
+            crm = {
+                k: v
+                for k, v in out[key]["crm"].items()
+                if k not in ("error", "message", "ui_message")
+            }
+            out[key] = {**out[key], "crm": crm}
     from edge.finished import for_visitors
 
     out["finished"] = for_visitors(out.get("finished"))
@@ -192,6 +200,7 @@ def redact_status(payload: dict) -> dict:
     for key in ("errors", "recovered_errors"):
         out[key] = [
             {k: v for k, v in e.items() if k not in ("context", "error_id")}
+            | ({"error_message": "The sync with Zoho failed."} if e.get("stage") == "crm" else {})
             for e in out.get(key) or []
         ]
     if out.get("stopped_by"):
@@ -246,6 +255,8 @@ def redact_audit(entries: list[dict]) -> list[dict]:
     for entry in entries or []:
         entry = dict(entry)
         detail = dict(entry.get("detail") or {})
+        if str(entry.get("event")).startswith("crm_"):
+            detail = {k: v for k, v in detail.items() if k not in ("error", "code", "http_status")}
         if entry.get("event") == "run_started":
             # The person's name and the document names stay private: counts only.
             for k in ("client_documents", "seller_documents"):

@@ -1,6 +1,6 @@
 # 0010 — Zoho CRM push through a per-push OAuth login (India)
 
-**Date:** 2026-12-22 (Phase D, `zoho-oauth-india`).
+**Date:** 2026-12-22 (Phase D, `zoho-oauth-india`). The push itself, its scopes and the mock adapter were replaced by decision 0023.
 
 **Decision.** After a human approves a run, with `EDGE_CRM_MODE=zoho` the workflow waits at a `crm` step (a second LangGraph interrupt) and the run is `approved`. The API returns a Zoho login link (`accounts.zoho.in`, `access_type=online`). The callback consumes a single-use state, refuses non-India logins, exchanges the code for one access token, reads the Zoho user (the verified approver), upserts the lead by company, revokes the token, and resumes the workflow with the result only. `EDGE_CRM_MODE=off` (default) records approvals and pushes nothing.
 

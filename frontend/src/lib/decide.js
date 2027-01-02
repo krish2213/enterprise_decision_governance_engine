@@ -10,10 +10,10 @@ const AGAIN_MS = 1000
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// Resolves with the analysis as it is now, once it has left the status it had.
-export async function saveOnce(run, action, body) {
+// Resolves with the analysis as it is now. `done(now)`: whether that step is behind it.
+export async function saveOnce(run, action, body, done = (now) => now.status !== run.status) {
   const path = `/api/runs/${encodeURIComponent(run.run_id)}`
-  const moved = (now) => now && now.status !== run.status
+  const moved = (now) => now && done(now)
   try {
     return (await api(`${path}/${action}`, { method: 'POST', body, timeout: SAVE_MS })).run
   } catch (error) {

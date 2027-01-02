@@ -1,26 +1,25 @@
-"""CRM: Zoho CRM (India data centre) through a per-push OAuth login.
+"""CRM: Zoho CRM through one OAuth sign-in per sync.
 
 EDGE_CRM_MODE selects the behaviour after a human approves a run:
-- `off` (default): the decision is recorded; nothing is pushed.
-- `zoho`: the approver logs in to Zoho (online access, no refresh token), the lead is
-  upserted with that one access token, and the token is revoked. No token is stored
-  anywhere: not in the database, the workflow checkpoint, the logs or the response.
+- `off` (default): the decision is recorded; nothing is sent.
+- `zoho`: the approver signs in to Zoho (online access, no refresh token); edge/sync.py
+  creates or updates one lead with that access token, attaches the final report and revokes
+  the token. The token lives in memory only: never in the database, the workflow checkpoint,
+  the logs or a response.
 
-The mock adapter is a test fake only. Endpoints, scopes and response fields marked
-VERIFY are checked on the first real push (docs/BLOCKERS.md B6).
+What is known from Zoho's docs but not yet seen in a real sync is marked VERIFY
+(docs/BLOCKERS.md B6).
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
-import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Protocol
-from urllib.parse import urlencode, urlparse
+from datetime import datetime
+from urllib.parse import quote, urlencode, urlparse
 
+from edge.errors import safe_message
 from edge.lead_text import description_text
 
 logger = logging.getLogger("edge")
@@ -35,15 +34,30 @@ FIELD_VERDICT = "EDGE_Verdict"  # single line: the outcome
 FIELD_CHECK_STATUS = "EDGE_Check_Status"  # Cross-checked | Partly cross-checked | Not cross-checked
 FIELD_RUN_ID = "EDGE_Run_ID"  # single line
 
-# India data centre only in this release. One place to change for another region.
-ZOHO_DC = "in"
-ACCOUNTS_HOST = f"accounts.zoho.{ZOHO_DC}"
-API_HOST = f"www.zohoapis.{ZOHO_DC}"
-AUTH_URL = f"https://{ACCOUNTS_HOST}/oauth/v2/auth"
-TOKEN_URL = f"https://{ACCOUNTS_HOST}/oauth/v2/token"
-REVOKE_URL = f"https://{ACCOUNTS_HOST}/oauth/v2/token/revoke"  # VERIFY for access tokens
-# VERIFY: minimal scopes for Leads upsert (create + update) and reading the current user.
-SCOPES = "ZohoCRM.modules.leads.CREATE,ZohoCRM.modules.leads.UPDATE,ZohoCRM.users.READ"
+# The Zoho regions edge works with, in one place: the sign-in, the API and the CRM pages of
+# each. The page lists their names; a sign-in from any other region is refused.
+ZOHO_REGIONS = {
+    "in": {
+        "name": "India",
+        "accounts": "accounts.zoho.in",
+        "api": "www.zohoapis.in",
+        "crm": "https://crm.zoho.in",
+    },
+}
+HOME = "in"  # where the sign-in starts
+# A lead's own page, without an organisation number.
+ZOHO_LEAD_URL = "{crm}/crm/EntityInfo.do?module=Leads&id={lead_id}"
+# VERIFY: exactly what a sync needs, nothing wider.
+SCOPES = ",".join(
+    (
+        "ZohoCRM.modules.leads.CREATE",
+        "ZohoCRM.modules.leads.UPDATE",
+        "ZohoCRM.modules.leads.READ",
+        "ZohoCRM.modules.attachments.CREATE",
+        "ZohoSearch.securesearch.READ",
+        "ZohoCRM.users.READ",
+    )
+)
 
 
 class CrmConfigError(RuntimeError):
@@ -51,7 +65,17 @@ class CrmConfigError(RuntimeError):
 
 
 class CrmLoginRefused(RuntimeError):
-    """The Zoho login cannot be used (wrong data centre, denied, bad response)."""
+    """The Zoho account belongs to a region edge does not work with."""
+
+
+class ZohoProblem(RuntimeError):
+    """Zoho refused a request or did not answer: its own message and code and the HTTP
+    status, already cleaned. `no_answer`: nobody knows whether Zoho did it."""
+
+    def __init__(self, message: str, code=None, http_status=None, no_answer: bool = False):
+        super().__init__(message)
+        self.message, self.code, self.http_status = message, code, http_status
+        self.no_answer = no_answer
 
 
 def crm_mode() -> str:
@@ -61,52 +85,47 @@ def crm_mode() -> str:
     return mode
 
 
-# The link to a lead in Zoho CRM (India), with {lead_id}. None until a real push confirms
-# the format (docs/BLOCKERS.md B6); until then only the lead id is returned, never a link.
-ZOHO_LEAD_URL: str | None = None
+def lead_url(lead_id: str, region: str | None = None) -> str:
+    crm = ZOHO_REGIONS.get(region or HOME, ZOHO_REGIONS[HOME])["crm"]
+    return ZOHO_LEAD_URL.format(crm=crm, lead_id=quote(str(lead_id), safe=""))
+
+
+def saved_lead(zoho: dict | None) -> str | None:
+    """The real Zoho lead id of a saved sync, or None. Nothing is made up."""
+    z = zoho or {}
+    real = z.get("adapter") == "zoho" and z.get("status") == "success"
+    return str(z["zoho_lead_id"]) if real and z.get("zoho_lead_id") else None
 
 
 def crm_lead(zoho: dict | None) -> dict:
-    """The pushed lead for the UI: its status, the real Zoho lead id, and a link only when
-    the link format is confirmed. A test fake's lead (adapter "mock"), a failed push or a
-    push without an id gives no id: nothing is made up."""
-    z = zoho or {}
-    real = z.get("adapter") == "zoho" and z.get("status") == "success" and z.get("zoho_lead_id")
-    lead_id = str(z["zoho_lead_id"]) if real else None
-    link = ZOHO_LEAD_URL.format(lead_id=lead_id) if lead_id and ZOHO_LEAD_URL else None
-    if link:
-        reason = None
-    elif lead_id:
-        reason = "The Zoho lead link format is not confirmed yet."
-    else:
-        reason = "No lead has been pushed to Zoho CRM."
-    return {"status": z.get("status"), "lead_id": lead_id, "link": link, "link_reason": reason}
+    """The synced lead for the page: its status, its Zoho id and the link to it."""
+    lead_id = saved_lead(zoho)
+    return {
+        "status": (zoho or {}).get("status"),
+        "lead_id": lead_id,
+        "link": lead_url(lead_id, zoho.get("region")) if lead_id else None,
+    }
 
 
 def crm_status() -> dict:
-    """What approving a run will do, for the Approval screen (owner, 2026-12-26): the
-    mode, whether a lead is really sent, and a plain message. No setting values beyond
-    the mode name. A mode the server does not know is shown as invalid, never as off."""
+    """What approving a run can lead to, for the Decide page: the mode, whether a lead can be
+    sent, the regions, and a plain message. No setting value beyond the mode's name. A mode
+    the server does not know is shown as invalid, never as off."""
     try:
         mode = crm_mode()
     except CrmConfigError:
-        return {
-            "mode": "invalid",
-            "sends": False,
-            "message": "The CRM setting (EDGE_CRM_MODE) is not valid; approving will fail "
-            "until it is fixed.",
-        }
-    if mode == "zoho":
-        return {
-            "mode": "zoho",
-            "sends": True,
-            "message": "Approving asks the approver to log in to Zoho CRM (India), then "
-            "sends this lead to Zoho.",
-        }
+        mode, message = "invalid", "The CRM setting (EDGE_CRM_MODE) is not valid."
+    else:
+        message = (
+            "After an approval, the approver can sign in to Zoho CRM and sync this lead."
+            if mode == "zoho"
+            else "Zoho sync is off: a decision is recorded and nothing is sent."
+        )
     return {
-        "mode": "off",
-        "sends": False,
-        "message": "CRM push is off: approving records the decision and sends nothing.",
+        "mode": mode,
+        "sends": mode == "zoho",
+        "regions": [r["name"] for r in ZOHO_REGIONS.values()],
+        "message": message,
     }
 
 
@@ -147,49 +166,15 @@ def lead_status(outcome: str) -> str:
 
 
 def sent_record(lead: Lead, fields: dict) -> dict:
-    """What is saved with the result of a lead that was sent."""
-    return {
-        "fields": fields,
-        "parts": lead.parts,
-        "sent_at": datetime.now(timezone.utc).isoformat(),
-    }
-
-
-class CrmAdapter(Protocol):
-    def push_lead(self, lead: Lead) -> dict: ...
-
-
-class MockCrmAdapter:
-    """In-memory CRM with an upsert keyed by company name. Test fake only."""
-
-    def __init__(self):
-        self._leads: dict[str, dict] = {}
-        self._lock = threading.Lock()
-
-    def push_lead(self, lead: Lead) -> dict:
-        key = lead.org_name.strip().casefold()
-        with self._lock:
-            action = "updated" if key in self._leads else "created"
-            lead_id = "mock-" + hashlib.sha256(key.encode()).hexdigest()[:12]
-            self._leads[key] = {"id": lead_id, "lead": lead}
-        return {
-            "status": "success",
-            "zoho_lead_id": lead_id,
-            "action": action,
-            "org_name": lead.org_name,
-            "lead_status": lead_status(lead.outcome),
-            "outcome": lead.outcome,
-            "adapter": "mock",
-        } | sent_record(lead, lead_record(lead, False))
-
-
-def _http_default():
-    import requests
-
-    return requests.Session()
+    """What is saved about the lead that was sent."""
+    return {"fields": fields, "parts": lead.parts}
 
 
 DUPLICATE_CHECK = ["Company"]  # an existing lead with the same company is updated
+
+
+# An existing lead keeps its own: the sales team may have changed them.
+KEPT = ("Last_Name", "Lead_Status", "Lead_Source")
 
 
 def lead_record(lead: Lead, custom_fields: bool) -> dict:
@@ -215,8 +200,8 @@ def lead_record(lead: Lead, custom_fields: bool) -> dict:
 
 
 def lead_preview(lead: Lead) -> dict:
-    """What a push would send now: the module, how duplicates are handled and the fields,
-    from the same code as the push. Nothing is sent."""
+    """What a sync would send now: the module, how duplicates are handled and the fields,
+    from the same code as the sync. Nothing is sent."""
     custom = custom_fields_enabled()
     return {
         "module": "Leads",
@@ -227,46 +212,140 @@ def lead_preview(lead: Lead) -> dict:
     }
 
 
-class ZohoCrmAdapter:
-    """Zoho CRM v2 Leads upsert with one caller-supplied access token."""
+def _http_default():
+    import requests
 
-    def __init__(self, access_token: str, api_domain: str, http=None, custom_fields=False):
-        self._token = access_token
-        self.api_base = api_domain.rstrip("/") + "/crm/v2"
+    return requests.Session()
+
+
+NO_ANSWER = "Zoho did not answer in time."
+
+
+def _call(http, method: str, url: str, secrets: tuple = (), **kw) -> tuple[dict, int]:
+    """One request to Zoho: (its JSON, the HTTP status). Every refusal and every missing
+    answer becomes a ZohoProblem whose text holds none of `secrets`."""
+    import requests
+
+    kw.setdefault("timeout", 15)
+    try:
+        resp = getattr(http, method)(url, **kw)
+    except requests.RequestException:  # its text can hold the address; not kept
+        raise ZohoProblem(NO_ANSWER, no_answer=True) from None
+    status = resp.status_code
+    if status == 204:  # a search without a result
+        return {}, status
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise ZohoProblem("Zoho's answer could not be read.", None, status)
+    rows = body.get("data")
+    item = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else body
+    if status >= 400 or item.get("status") == "error" or body.get("error"):
+
+        def clean(x):
+            for s in secrets:
+                x = str(x or "").replace(s, "[REDACTED]")
+            return safe_message(x)[:300] if x else None
+
+        said = item.get("message") or body.get("error_description") or body.get("error")
+        code = item.get("code") or body.get("error")
+        raise ZohoProblem(clean(said) or "Zoho gave no message.", clean(code), status)
+    return body, status
+
+
+def _key(name) -> str:
+    """A whole company name, for comparing: case and spaces do not count."""
+    return "".join(str(name or "").split()).casefold()
+
+
+def _when(text) -> float:
+    try:
+        return datetime.fromisoformat(str(text)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+SEARCH_PAGES = 5  # of 200 leads each
+
+
+class ZohoCrm:
+    """Zoho CRM v2 with one access token. VERIFY: every address and field name."""
+
+    def __init__(self, token: str, api_domain: str, http=None, region: str = HOME):
+        self._secrets = (token,)
+        self._headers = {"Authorization": f"Zoho-oauthtoken {token}"}
+        self._base = api_domain.rstrip("/") + "/crm/v2"
         self._http = http or _http_default()
-        self._custom = custom_fields
+        self.region = region
 
-    def _record(self, lead: Lead) -> dict:
-        return lead_record(lead, self._custom)
+    def _ask(self, method: str, path: str, **kw) -> dict:
+        url = self._base + path
+        return _call(self._http, method, url, self._secrets, headers=self._headers, **kw)[0]
 
-    def push_lead(self, lead: Lead) -> dict:
-        # VERIFY: Zoho CRM v2 upsert with duplicate_check_fields.
-        record = self._record(lead)
-        resp = self._http.post(
-            f"{self.api_base}/Leads/upsert",
-            headers={"Authorization": f"Zoho-oauthtoken {self._token}"},
-            json={"data": [record], "duplicate_check_fields": DUPLICATE_CHECK},
-            timeout=15,
-        )
-        resp.raise_for_status()
-        item = (resp.json().get("data") or [{}])[0]
-        if item.get("status") != "success":
-            raise RuntimeError(f"Zoho upsert not successful: code={item.get('code')}")
+    def user(self) -> dict:
+        """{'email', 'name'} of the Zoho user who signed in."""
+        users = self._ask("get", "/users", params={"type": "CurrentUser"}).get("users") or [{}]
+        return {"email": users[0].get("email"), "name": users[0].get("full_name")}
+
+    def find(self, company: str) -> dict | None:
+        """The last changed lead of this very company. Zoho's "equals" also returns names
+        that only contain the words, so the whole name is compared here."""
+        safe = "".join(f"\\{c}" if c in "\\(),:" else c for c in company)
+        found = []
+        for page in range(1, SEARCH_PAGES + 1):
+            params = {"criteria": f"(Company:equals:{safe})", "page": page, "per_page": 200}
+            body = self._ask("get", "/Leads/search", params=params)
+            rows = body.get("data") or []
+            found += [r for r in rows if r.get("id") and _key(r.get("Company")) == _key(company)]
+            if not (body.get("info") or {}).get("more_records"):
+                break
+        return max(found, key=lambda r: _when(r.get("Modified_Time")), default=None)
+
+    def sync(self, lead: Lead) -> dict:
+        """Update the company's lead, or create one; the result to save, without a token."""
+        record = lead_record(lead, custom_fields_enabled())
+        status = record["Lead_Status"]
+        if there := self.find(lead.org_name):
+            record = {k: v for k, v in record.items() if k not in KEPT}
+            status = there.get("Lead_Status")
+            body = self._ask("put", f"/Leads/{there['id']}", json={"data": [record]})
+            updated = True
+        else:
+            body = self._ask(
+                "post",
+                "/Leads/upsert",
+                json={"data": [record], "duplicate_check_fields": DUPLICATE_CHECK},
+            )
+            updated = (body.get("data") or [{}])[0].get("action") == "update"
+        details = (body.get("data") or [{}])[0].get("details") or {}
+        lead_id = details.get("id") or (there or {}).get("id")
+        if not lead_id:
+            raise ZohoProblem("Zoho returned no lead ID.", no_answer=True)
+        by = details.get("Modified_By" if updated else "Created_By") or {}
         return {
             "status": "success",
-            "zoho_lead_id": (item.get("details") or {}).get("id"),
-            "action": "updated" if item.get("action") == "update" else "created",
-            "org_name": lead.org_name,
-            "lead_status": lead_status(lead.outcome),
-            "outcome": lead.outcome,
             "adapter": "zoho",
+            "region": self.region,
+            "zoho_lead_id": str(lead_id),
+            "action": "updated" if updated else "created",
+            "org_name": lead.org_name,
+            "outcome": lead.outcome,
+            "lead_status": status,
+            "sent_at": details.get("Modified_Time" if updated else "Created_Time"),
+            "approver": {"name": by.get("name"), "email": None},
         } | sent_record(lead, record)
+
+    def attach(self, lead_id: str, name: str, pdf: bytes) -> None:
+        files = {"file": (name, pdf, "application/pdf")}
+        self._ask("post", f"/Leads/{lead_id}/Attachments", files=files, timeout=30)
 
 
 class ZohoOAuth:
-    """Zoho accounts (India): authorize URL, code exchange, current user, revoke."""
+    """Zoho accounts: the sign-in address, the code exchange and the revocation."""
 
-    def __init__(self, env=None, http=None):
+    def __init__(self, env=None, http=None, region: str = HOME):
         env = os.environ if env is None else env
         missing = [
             k
@@ -278,39 +357,36 @@ class ZohoOAuth:
         self._client_id = env["ZOHO_CLIENT_ID"].strip()
         self._client_secret = env["ZOHO_CLIENT_SECRET"].strip()
         self.redirect_uri = env["ZOHO_REDIRECT_URI"].strip()
-        self._http = http or _http_default()
+        self.region = region
+        self._hosts = ZOHO_REGIONS[region]
+        self._oauth = f"https://{self._hosts['accounts']}/oauth/v2"
+        self.http = http or _http_default()
 
     def authorize_url(self, state: str) -> str:
-        return (
-            AUTH_URL
-            + "?"
-            + urlencode(
-                {
-                    "scope": SCOPES,
-                    "client_id": self._client_id,
-                    "response_type": "code",
-                    "access_type": "online",  # no refresh token is issued
-                    "redirect_uri": self.redirect_uri,
-                    "state": state,
-                    "prompt": "consent",
-                }
-            )
-        )
+        asked = {
+            "scope": SCOPES,
+            "client_id": self._client_id,
+            "response_type": "code",
+            "access_type": "online",  # no refresh token is issued
+            "redirect_uri": self.redirect_uri,
+            "state": state,
+            "prompt": "consent",
+        }
+        return f"{self._oauth}/auth?{urlencode(asked)}"
 
-    @staticmethod
-    def check_data_centre(location: str | None, accounts_server: str | None) -> None:
-        """Refuse a login from any data centre other than India."""
+    def check_region(self, location: str | None, accounts_server: str | None) -> None:
+        """Refuse a sign-in from any region but this one."""
         host = urlparse(accounts_server or "").hostname or ""
-        if (location or "").strip().lower() != ZOHO_DC or host != ACCOUNTS_HOST:
-            raise CrmLoginRefused(
-                "India accounts only: log in with a Zoho account in the India data centre "
-                "(accounts.zoho.in)."
-            )
+        if (location or "").strip().lower() != self.region or host != self._hosts["accounts"]:
+            raise CrmLoginRefused("This Zoho account is from another region.")
 
     def exchange(self, code: str) -> tuple[str, str]:
-        """Authorization code -> (access_token, api_domain). Never logs the token."""
-        resp = self._http.post(
-            TOKEN_URL,
+        """Authorization code -> (access token, API address). Never logs either."""
+        body, status = _call(
+            self.http,
+            "post",
+            f"{self._oauth}/token",
+            (code, self._client_secret),
             data={
                 "grant_type": "authorization_code",
                 "client_id": self._client_id,
@@ -320,66 +396,26 @@ class ZohoOAuth:
             },
             timeout=10,
         )
-        resp.raise_for_status()
-        body = resp.json()
         token = body.get("access_token")
         if not token:
-            raise CrmLoginRefused(f"Zoho token exchange failed: {body.get('error', 'no token')}")
-        api_domain = body.get("api_domain") or f"https://{API_HOST}"
-        if urlparse(api_domain).hostname != API_HOST:
-            # The token must only ever be sent to the India API host.
-            self.revoke(token)
-            raise CrmLoginRefused("India accounts only: Zoho returned a non-India API domain.")
+            raise ZohoProblem("Zoho gave no access.", None, status)
+        api_domain = body.get("api_domain") or f"https://{self._hosts['api']}"
+        if urlparse(api_domain).hostname != self._hosts["api"]:
+            self.revoke(token)  # it must only ever be sent to this region's API
+            raise CrmLoginRefused("This Zoho account is from another region.")
         return token, api_domain
 
-    def current_user(self, token: str, api_domain: str) -> dict:
-        """{'email', 'name'} of the Zoho user who logged in (the approver)."""
-        resp = self._http.get(
-            api_domain.rstrip("/") + "/crm/v2/users",
-            params={"type": "CurrentUser"},
-            headers={"Authorization": f"Zoho-oauthtoken {token}"},
-            timeout=10,
-        )
-        resp.raise_for_status()
-        users = resp.json().get("users") or [{}]
-        return {"email": users[0].get("email"), "name": users[0].get("full_name")}
-
     def revoke(self, token: str) -> bool:
-        try:
-            resp = self._http.post(REVOKE_URL, params={"token": token}, timeout=10)
-            return 200 <= resp.status_code < 300
-        except Exception:
-            logger.warning("Zoho token revoke failed", exc_info=True)
-            return False
-
-
-def push_with_code(oauth: ZohoOAuth, code: str, lead: Lead, http=None) -> dict:
-    """Exchange the code, read the approver, upsert the lead, revoke the token.
-    Never raises; the result holds no token."""
-    token = None
-    approver: dict = {}
-    try:
-        token, api_domain = oauth.exchange(code)
-        try:
-            approver = oauth.current_user(token, api_domain)
-        except Exception:
-            logger.warning("Zoho current user lookup failed", exc_info=True)
-        adapter = ZohoCrmAdapter(
-            token, api_domain, http=http or oauth._http, custom_fields=custom_fields_enabled()
-        )
-        result = adapter.push_lead(lead)
-    except Exception as e:
-        from error_handler import log_error
-
-        log_error("crm", "zoho_push", e, {"org_name": lead.org_name, "run_id": lead.run_id})
-        result = {
-            "status": "failed",
-            "org_name": lead.org_name,
-            "error": f"{type(e).__name__}: {e}",
-            "adapter": "zoho",
-        }
-    finally:
-        revoked = oauth.revoke(token) if token else False
-    result["approver"] = approver
-    result["token_revoked"] = revoked
-    return result
+        """End the token's life, with one more try. VERIFY for access tokens."""
+        for _ in range(2):
+            try:
+                resp = self.http.post(
+                    f"{self._oauth}/token/revoke", params={"token": token}, timeout=10
+                )
+                if 200 <= resp.status_code < 300:
+                    return True
+                reason = f"HTTP {resp.status_code}"
+            except Exception as e:  # its text holds the token: only the type is logged
+                reason = type(e).__name__
+            logger.warning("revoking the Zoho token did not work: %s", reason)
+        return False

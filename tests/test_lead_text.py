@@ -9,7 +9,7 @@ import pytest
 from edge import crm, graph, result_view
 from edge.client_words import client_text
 from edge.lead_text import cut_at_word, description_text, lead_parts
-from tests.test_crm import FakeHttp, oauth
+from tests.fake_zoho import TOKEN, FakeZoho
 from tests.test_ui_flow import E749_CC, E749_MATRIX, E749_OUTCOME
 
 DECISION = {"decision": "approve", "actor": "Sam Approver", "created_at": "2026-12-29T20:15:00Z"}
@@ -205,9 +205,9 @@ def test_preview_send_and_saved_record_are_the_same(repo):
                   "contact_url": "https://jollibee.example/contact"},
     )  # fmt: skip
     lead = graph.build_lead(repo, run_id, "Jollibee")
-    http = FakeHttp()
-    out = crm.push_with_code(oauth(http), "CODE", lead)
-    [sent] = [kw["json"]["data"][0] for m, u, kw in http.calls if m == "POST" and "Leads" in u]
+    zoho = FakeZoho()
+    out = crm.ZohoCrm(TOKEN, zoho.api_domain, http=zoho).sync(lead)
+    [sent] = zoho.sent("create")[0]["json"]["data"]
     assert sent == crm.lead_preview(lead)["fields"] == out["fields"]
     assert out["parts"] == lead.parts and description_text(out["parts"]) == sent["Description"]
     assert out["sent_at"] and out["action"] and out["approver"]

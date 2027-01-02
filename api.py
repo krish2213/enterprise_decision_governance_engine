@@ -906,7 +906,7 @@ def _result(repo, run: dict, times: list[dict], links: list[dict]) -> dict | Non
 def _decided(repo, run: dict) -> dict:
     """The final decision, any changed outcome and the Zoho result, together; what a person
     may decide; the lead that would be sent now; and the Finished page."""
-    from edge import decision_words, finished
+    from edge import decision_words, finished, sync
     from edge.run_view import final_result
 
     run_id = run["run_id"]
@@ -916,10 +916,14 @@ def _decided(repo, run: dict) -> dict:
     words = decision_words.load(repo, run, decision, a)
     final = final_result(run, decision, **a, words=words)
     a["outreach"] = repo.get_artifact(run_id, "outreach")
+    syncing = sync.view(repo, run_id)
+    # The Sync page stays under the box until the report is there or left out.
+    on_sync = run["status"] == "approved" or (syncing or {}).get("state") in sync.OPEN
     return {
         "final": final,
         "deciding": finished.RULES if run["status"] == "awaiting_approval" else None,
-        "lead": _lead_now(repo, run) if run["status"] == "approved" else None,
+        "lead": _lead_now(repo, run) if on_sync else None,
+        "sync": syncing,
         "finished": finished.view(
             run, decision, a, words, decision_words.sent_time(repo, run_id, a["zoho"])
         ),
@@ -1098,24 +1102,21 @@ def _crm_login_link(run_id: str) -> str:
     return oauth.authorize_url(_repo().create_oauth_state(run_id))
 
 
-# Where Zoho's sign-in returns the browser, with ?crm=<result>: the run's Decide screen,
-# which shows the result (owner, 2026-12-27). One place, so the callback never changes.
+# Where Zoho's sign-in returns the browser, with ?crm=<result>: the run's Decide and Sync
+# page (owner, 2026-12-27). One place, so the callback never changes.
 CRM_RETURN_PATH = "/runs/{run_id}/decision"
-
-# A push and "finish without sending" never run at the same time (one process serves the
-# API, so a lock is enough; each also re-checks that the run is still waiting).
-_crm_lock = threading.Lock()
 NEVER_SENT = "This outcome isn\u2019t synced to Zoho CRM."
-CRM_BUSY = "Sending to Zoho is in progress for a run; try again in a moment."
+CRM_BUSY = "The sync with Zoho is going on; try again in a moment."
 
 
 @app.route("/api/runs/<run_id>/crm/skip", methods=["POST"])
 @require_access
 def crm_skip(run_id):
-    """Finish an approved run without sending it to Zoho. Body {"actor", "reason"?}.
-    Works whatever the Zoho setting; when Zoho sending is off, approval already finished
-    the run without sending, and that is returned as it is."""
-    from edge.graph import DecisionConflict, DecisionRefused, RunNotFound
+    """Finish without syncing, or, when the lead is there and its report is not, without the
+    report. Body {"actor", "reason"?}. Works whatever the Zoho setting; when Zoho sync is off,
+    approval already finished the run, and that is returned as it is."""
+    from edge import sync
+    from edge.graph import MAX_ACTOR_LEN, DecisionConflict, DecisionRefused, RunNotFound
 
     data = request.get_json(silent=True) or {}
     actor, reason = data.get("actor", ""), data.get("reason", "")
@@ -1129,18 +1130,24 @@ def crm_skip(run_id):
     if run["status"] == "completed" and crm.get("status") == "off":
         return jsonify({"success": True, "run_id": run_id, "status": "completed",
                         "already_finished": True, "run": _run_payload(run_id)})  # fmt: skip
-    if not _crm_lock.acquire(blocking=False):
-        return jsonify({"success": False, "error": CRM_BUSY}), 409
+    if not sync.claim(run_id):
+        return jsonify({"success": False, "error": CRM_BUSY, "run": _run_payload(run_id)}), 409
     try:
-        result = _workflow().finish_without_sending(run_id, actor, reason)
+        if sync.waits_for_report(repo, run_id, mine=True):
+            if not actor.strip() or len(actor.strip()) > MAX_ACTOR_LEN:
+                raise DecisionRefused(f"Say who decides (1 to {MAX_ACTOR_LEN} characters).")
+            sync.finish_without_report(repo, run_id, actor.strip())
+            result = {"run_id": run_id, "status": run["status"]}
+        else:
+            result = _workflow().finish_without_sending(run_id, actor, reason)
     except RunNotFound:
         return _run_not_found()
     except DecisionConflict as e:
-        return jsonify({"success": False, "error": str(e)}), 409
+        return jsonify({"success": False, "error": str(e), "run": _run_payload(run_id)}), 409
     except DecisionRefused as e:
         return jsonify({"success": False, "error": str(e)}), 400
     finally:
-        _crm_lock.release()
+        sync.release(run_id)
     return jsonify({"success": True, **result, "run": _run_payload(run_id)})
 
 
@@ -1163,15 +1170,33 @@ def crm_preview(run_id):
     return jsonify({"run_id": run_id, "crm_mode": crm_mode(), "lead": lead})
 
 
+@app.route("/api/runs/<run_id>/crm/sync", methods=["GET"])
+@require_access
+def crm_sync(run_id):
+    """Where the sync stands; the page asks every second. Once it has ended, the answer
+    carries the run as it is now, so nothing is asked twice."""
+    from edge import sync
+
+    repo = _repo()
+    if not repo.get_run(run_id):
+        return _run_not_found()
+    state = sync.view(repo, run_id)
+    ended = not state or state["state"] != sync.RUNNING
+    return jsonify({"sync": state, "run": _run_payload(run_id) if ended else None})
+
+
 @app.route("/api/runs/<run_id>/crm/connect", methods=["POST"])
 @require_access
 def crm_connect(run_id):
-    """A fresh Zoho login link for an approved run (after expiry, cancel or failure)."""
+    """A fresh Zoho sign-in link: to sync an approved run, or to attach the report to a lead
+    that is already there."""
+    from edge import sync
     from edge.crm import CrmConfigError
 
-    if not _repo().get_run(run_id):
+    repo = _repo()
+    if not repo.get_run(run_id):
         return jsonify({"success": False, "error": "Run not found."}), 404
-    if not _workflow().may_sync(run_id):
+    if not sync.may_start(repo, _workflow(), run_id):
         error = "This run is not waiting for a Zoho login."
         return jsonify({"success": False, "error": error, "run": _run_payload(run_id)}), 409
     try:
@@ -1184,13 +1209,13 @@ def crm_connect(run_id):
 
 @app.route("/api/crm/zoho/callback", methods=["GET"])
 def zoho_callback():
-    """Zoho redirects here after login. The single-use state names the run; the code
-    is exchanged for one access token, the lead is pushed, and the token is revoked.
-    Redirects (relative, same origin) to the run page with the outcome."""
+    """Zoho redirects here after the sign-in. The single-use state names the run; the code is
+    exchanged for one access token, and the sync starts in the background (edge/sync.py).
+    Redirects at once (relative, same origin) to the run's page, with what happened."""
     from flask import redirect
 
-    from edge.crm import CrmConfigError, CrmLoginRefused, push_with_code
-    from edge.graph import build_lead
+    from edge import sync
+    from edge.crm import CrmConfigError, CrmLoginRefused
 
     repo = _repo()
     state = request.args.get("state", "")
@@ -1199,43 +1224,58 @@ def zoho_callback():
         # An expired sign-in goes back to its own run; an unknown or reused one goes home.
         info = repo.oauth_state_info(state)
         if info and info["expired"] and not info["used"]:
+            repo.add_audit(info["run_id"], "crm_login_failed", "", {"reason": "expired"})
             return redirect(CRM_RETURN_PATH.format(run_id=info["run_id"]) + "?crm=expired")
         return redirect("/?crm=invalid_state")
 
-    def back(outcome: str):
-        return redirect(CRM_RETURN_PATH.format(run_id=run_id) + f"?crm={outcome}")
+    def back(result: str):
+        return redirect(CRM_RETURN_PATH.format(run_id=run_id) + f"?crm={result}")
 
-    def login_failed(reason: str):
+    def failed(reason: str):
         repo.add_audit(run_id, "crm_login_failed", "", {"reason": reason})
+        return back(reason)
 
     wf = _workflow()
-    if not wf.may_sync(run_id):
-        return back("not_waiting")
-    if request.args.get("error"):
-        login_failed("cancelled")
-        return back("cancelled")
+    if not sync.claim(run_id):  # a job is going on already: show that one
+        return back("started")
+    started = False
     try:
-        oauth = _zoho_oauth()
-    except CrmConfigError as e:
-        logger.error("Zoho login unavailable: %s", e)
-        login_failed("not_configured")
-        return back("failed")
-    try:
-        oauth.check_data_centre(request.args.get("location"), request.args.get("accounts-server"))
-    except CrmLoginRefused:
-        login_failed("india_only")
-        return back("india_only")
-    code = request.args.get("code", "")
-    if not code or len(code) > 1000:
-        login_failed("missing_code")
-        return back("failed")
-    with _crm_lock:  # waits for a "finish without sending" in progress, then re-checks
-        if not wf.may_sync(run_id):
+        if not sync.may_start(repo, wf, run_id, mine=True):
             return back("not_waiting")
-        run = repo.get_run(run_id)
-        result = push_with_code(oauth, code, build_lead(repo, run_id, run["org_name"]))
-        wf.complete_crm(run_id, result)
-    return back("pushed" if result.get("status") == "success" else "failed")
+        if request.args.get("error"):
+            return failed("cancelled")
+        code = request.args.get("code", "")
+        if not code or len(code) > 1000:
+            return failed("missing_code")
+        oauth = None
+
+        def sign_in():
+            nonlocal oauth
+            oauth = _zoho_oauth()
+            oauth.check_region(request.args.get("location"), request.args.get("accounts-server"))
+            return oauth.exchange(code)
+
+        given, error = sync.attempt(sign_in)
+        if isinstance(error, CrmLoginRefused):
+            return failed("other_region")
+        if error:
+            sync.log(repo, run_id, "sign_in", error)
+            if isinstance(error, CrmConfigError):
+                return failed("not_configured")
+            sync.fail_sign_in(repo, run_id, error)
+            return failed("no_access")
+        token, api_domain = given
+        try:
+            repo.add_audit(run_id, "crm_sync_started", "", {})
+            sync.start(repo, wf, run_id, oauth, token, api_domain)
+            started = True
+        finally:
+            if not started:
+                oauth.revoke(token)
+        return back("started")
+    finally:
+        if not started:
+            sync.release(run_id)
 
 
 @app.route("/api/runs/<run_id>/approve", methods=["POST"])

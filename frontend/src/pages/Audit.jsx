@@ -35,6 +35,9 @@ const n = (x, one, many) => `${x ?? 0} ${plural(x ?? 0, one, many)}`
 
 const LOGIN_FAILED = {
   cancelled: 'The Zoho sign-in was cancelled. Nothing was sent.',
+  other_region: 'The Zoho account was from another region. Nothing was sent.',
+  expired: 'The Zoho sign-in ran out. Nothing was sent.',
+  no_access: 'Zoho did not accept the sign-in. Nothing was sent.',
   india_only: 'The Zoho account was not in the India data centre. Nothing was sent.',
   not_configured: 'Zoho is not set up on the server. Nothing was sent.',
   missing_code: 'Zoho returned no sign-in code. Nothing was sent.',
@@ -87,8 +90,16 @@ export function describe(e, run) {
       return [X, 'Not synced to Zoho', d.reason === 'outcome_not_synced' ? 'This outcome isn\u2019t synced to Zoho CRM.' : 'Zoho sync is off on this server.', <Edge />, '']
     case 'crm_push':
       return d.status === 'success'
-        ? [ArrowRight, 'Lead created in Zoho CRM', d.lead_id ? `Lead ID ${d.lead_id}.` : 'Zoho returned no lead ID.', 'Zoho CRM', 'zoho']
-        : [TriangleExclamationPoint, 'Zoho didn\u2019t accept the lead', d.error ? String(d.error) : 'No reason was recorded.', 'Zoho CRM', 'zoho']
+        ? [ArrowRight, d.action === 'updated' ? 'Lead updated in Zoho CRM' : 'Lead created in Zoho CRM', d.lead_id ? `Lead ID ${d.lead_id}.` : 'Zoho returned no lead ID.', 'Zoho CRM', 'zoho']
+        : [TriangleExclamationPoint, 'Zoho didn\u2019t accept the lead', 'Nothing was created.', 'Zoho CRM', 'zoho']
+    case 'crm_sync_started':
+      return [ArrowRight, 'Signed in to Zoho', 'The sync started.', 'Zoho CRM', 'zoho']
+    case 'crm_report':
+      return d.status === 'attached'
+        ? [FileText, 'Final report attached', d.token_revoked ? 'Zoho access was ended.' : 'Zoho access could not be ended; it runs out within an hour.', 'Zoho CRM', 'zoho']
+        : [TriangleExclamationPoint, 'The final report wasn\u2019t attached', 'The lead is safe.', 'Zoho CRM', 'zoho']
+    case 'crm_report_skipped':
+      return [X, 'Finished without the report', 'The lead stays in Zoho without it.', who || 'Not recorded', 'person']
     case 'crm_login_failed':
       return [TriangleExclamationPoint, 'Zoho sign-in did not finish', LOGIN_FAILED[d.reason] || 'Nothing was sent.', 'Zoho CRM', 'zoho']
     case 'visibility':
