@@ -206,7 +206,7 @@ def test_an_error_on_a_runs_page_names_the_run_to_a_signed_in_person(client, rep
         raise KeyError("secret detail")
 
     repo.set_public_sample(run_id := repo.create_run("Acme"), True)
-    monkeypatch.setattr(api, "_visible", broken)
+    monkeypatch.setattr(api, "_run_payload", broken)
     monkeypatch.setitem(api.app.config, "TESTING", False)
     owner = client.get(f"/api/runs/{run_id}")
     assert owner.status_code == 500

@@ -5,9 +5,18 @@ import { safeUrl, siteName } from '../lib/format'
 import { mailto } from '../lib/mailto'
 import Edge from './Edge'
 import SidePanel from './SidePanel'
+import { ErrorState } from './States'
+import { Late } from './Wait'
 
 // The email drafts of one analysis and where to send them (design: 05e, 05f, 05g). edge
-// never sends an email: a person copies a draft or opens it in their own email app.
+// never sends an email: a person copies a draft or opens it in their own email app. The
+// panel opens at once and says inside it when the drafts are still loading.
+
+// The roles that have drafts, from the saved answer.
+export const draftRoles = (data) => (data?.decision_makers || []).filter((d) => d.emails?.length)
+
+// Why there are none.
+export const noDrafts = (data) => (data?.status === 'not_generated' ? 'The drafts didn\u2019t pass every check, so they aren\u2019t shown.' : 'None were saved with this analysis.')
 
 const COPIED_MS = 1800
 const TYPES = { intro: 'Introduction', follow_up: 'Follow-up', soft_close: 'Closing note' }
@@ -158,7 +167,11 @@ function Roles({ roles, at, onPick }) {
   )
 }
 
-export default function EmailDrafts({ open, onClose, org, roles, contacts }) {
+// `outreach`: what useApi gives for /outreach.
+export default function EmailDrafts({ open, onClose, org, outreach }) {
+  const { data, error, reload } = outreach
+  const roles = draftRoles(data)
+  const contacts = data?.contacts
   const [at, setAt] = useState(0)
   const [shown, setShown] = useState(0) // the one open email, or null
   const role = roles[at]
@@ -174,25 +187,35 @@ export default function EmailDrafts({ open, onClose, org, roles, contacts }) {
         </>
       }
       top={
-        <Roles
-          roles={roles}
-          at={at}
-          onPick={(i) => {
-            setAt(i)
-            setShown(0)
-          }}
-        />
+        role && (
+          <Roles
+            roles={roles}
+            at={at}
+            onPick={(i) => {
+              setAt(i)
+              setShown(0)
+            }}
+          />
+        )
       }
     >
-      <div role="tabpanel" id="role-panel" aria-labelledby={`role-${at}`}>
-        {role.role_rationale && <p className="mails-why wrap-any">{role.role_rationale}</p>}
-        <SendTo contacts={contacts} />
-        <ul className="maill">
-          {role.emails.map((e, i) => (
-            <Draft key={`${at}-${i}`} id={`mail-${at}-${i}`} email={e} address={contacts?.email} open={shown === i} onToggle={() => setShown(shown === i ? null : i)} />
-          ))}
-        </ul>
-      </div>
+      {role ? (
+        <div role="tabpanel" id="role-panel" aria-labelledby={`role-${at}`}>
+          {role.role_rationale && <p className="mails-why wrap-any">{role.role_rationale}</p>}
+          <SendTo contacts={contacts} />
+          <ul className="maill">
+            {role.emails.map((e, i) => (
+              <Draft key={`${at}-${i}`} id={`mail-${at}-${i}`} email={e} address={contacts?.email} open={shown === i} onToggle={() => setShown(shown === i ? null : i)} />
+            ))}
+          </ul>
+        </div>
+      ) : data || error?.status === 404 ? (
+        <p className="muted">{noDrafts(data)}</p>
+      ) : error ? (
+        <ErrorState error={error} onRetry={reload} />
+      ) : (
+        <Late on label="Loading the email drafts" />
+      )}
     </SidePanel>
   )
 }

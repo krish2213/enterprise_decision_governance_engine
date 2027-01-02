@@ -64,7 +64,8 @@ select {
 button {
   cursor: pointer;
 }
-button:disabled {
+button:disabled,
+button[aria-disabled='true'] {
   cursor: not-allowed;
 }
 :focus-visible {
@@ -201,6 +202,40 @@ svg {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+/* the turning mark in the place that waits (components/Wait.jsx) */
+.late {
+  display: inline-flex;
+  flex: none;
+  vertical-align: middle;
+  color: var(--muted);
+}
+
+/* a search field with the mark at its end */
+.q-in {
+  position: relative;
+}
+.q-in .late {
+  position: absolute;
+  top: 50%;
+  right: 42px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+/* a filter's count gives its place to the mark */
+.chip-n {
+  position: relative;
+}
+.chip-n.wait > span:first-child {
+  visibility: hidden;
+}
+.chip-n .late {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: -8px 0 0 -8px;
+  color: inherit;
 }
 
 /* ── fields ── */
@@ -409,8 +444,14 @@ svg {
   }
 }
 .bp-h {
-  padding: 13px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 7px 3px 18px;
   font-weight: 600;
+}
+.bp-h p {
+  margin: 0;
 }
 .bp-none {
   padding: 12px 18px;
@@ -472,7 +513,7 @@ svg {
     width: 100%;
   }
 }
-/* the thin line under the header while an analysis opens; at the top once scrolled */
+/* the thin line under the header while a page opens; at the top once scrolled */
 .line-at {
   position: sticky;
   top: 0;
@@ -484,7 +525,6 @@ svg {
   height: 3px;
   overflow: hidden;
   background: var(--panel-2);
-  animation: line-in 0.15s 0.15s backwards;
 }
 .line::after {
   content: '';
@@ -493,11 +533,6 @@ svg {
   width: 30%;
   background: var(--orange);
   animation: line 1.2s ease-in-out infinite;
-}
-@keyframes line-in {
-  from {
-    opacity: 0;
-  }
 }
 @keyframes line {
   from {
@@ -785,7 +820,7 @@ svg {
 }
 
 /* ── loading (design: 00) ── */
-/* Covers the window, so every loading step sits in the same place. */
+/* Covers the window, so it always sits in the same place. */
 .ld-screen {
   position: fixed;
   inset: 0;
@@ -793,6 +828,21 @@ svg {
   min-height: 100vh;
   overflow: auto;
   background: #fff;
+  animation: page-in 0.25s ease-out;
+  /* it is a popover: without the browser's own box */
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+}
+.ld-screen.out {
+  opacity: 0;
+  transition: opacity 0.25s ease-in;
+}
+.ld-screen > div {
+  position: relative;
+  min-height: 100vh;
 }
 .ld-wake {
   padding: 24px;
@@ -1240,10 +1290,6 @@ svg {
 .rc .chips {
   margin-bottom: 5px;
 }
-.skel {
-  background: var(--panel);
-  border-radius: 4px;
-}
 @media (max-width: 900px) {
   .trio {
     grid-template-columns: minmax(0, 1fr);
@@ -1512,7 +1558,8 @@ svg {
   background: #fff;
   color: var(--ink);
 }
-.btn-start:disabled {
+.btn-start:disabled,
+.btn-start[aria-disabled='true'] {
   background: #8d8a9c;
   color: var(--ink);
   opacity: 1;

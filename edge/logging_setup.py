@@ -24,7 +24,8 @@ _PATTERNS = [
         r"\1[REDACTED]",
     ),
 ]
-_EXTRA_FIELDS = ("run_id", "event", "method", "path", "status", "duration_ms")
+_EXTRA_FIELDS = ("run_id", "event", "method", "path", "status", "duration_ms",
+                 "route", "db_calls")  # fmt: skip
 
 
 def redact(text: str) -> str:

@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { signOut } from '../lib/api'
 import { useBackend, useOnline, useSession } from '../lib/backend'
 import { useOpening } from '../lib/opening'
+import { useCover } from '../lib/waits'
 import Bell from './Bell'
 import Loading from './Loading'
 import { useMenu } from './Menu'
@@ -61,7 +62,7 @@ function Account() {
 
 export function Header() {
   const { signedIn } = useSession()
-  const { opening } = useOpening()
+  const { line } = useCover()
   return (
     <>
       <a className="skip" href="#main">
@@ -80,9 +81,9 @@ export function Header() {
         <Account />
       </header>
       <div className="line-at" role="status">
-        {opening && (
+        {line && (
           <div className="line">
-            <span className="sr-only">Opening the analysis</span>
+            <span className="sr-only">Loading</span>
           </div>
         )}
       </div>
@@ -93,18 +94,21 @@ export function Header() {
 const OFFLINE = { kind: 'network', offline: true }
 
 // Every page but sign in: the header, then the page once the server answers. While it
-// wakes, the waking screen; after 3 minutes, "edge isn't answering", still trying.
+// wakes, the waiting; after 3 minutes, "edge isn't answering", still trying.
 export default function Shell() {
   const { state, retry } = useBackend()
   const { forget } = useOpening()
   const online = useOnline()
   const { pathname } = useLocation()
   if (state !== 'ready') {
-    if (online && state !== 'unreachable') return <Loading process="wake" />
     return (
       <>
         <Header />
-        {online ? (
+        {online && state !== 'unreachable' ? (
+          <main id="main">
+            <Loading process="wake" />
+          </main>
+        ) : online ? (
           <main id="main" className="pad state-page">
             <StateBlock mark="notConfirmed" title={'{edge} isn\u2019t answering'} text="It may be restarting. This page tries again on its own." action={<TryAgain onClick={retry} />} />
           </main>

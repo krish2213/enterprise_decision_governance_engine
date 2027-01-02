@@ -1,16 +1,20 @@
 import { ArrowRight, Check, CheckCheck, CircleStop, Download, FileText, Flag, Play, Search, TriangleExclamationPoint, UserRound, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
 import Edge from '../components/Edge'
+import Loading from '../components/Loading'
 import PageFailure from '../components/PageFailure'
 import SidePanel from '../components/SidePanel'
 import { ErrorState, StateBlock } from '../components/States'
+import { BusyButton, Late, Turning } from '../components/Wait'
 import { clock, plural, sentence, shortDate } from '../lib/format'
 import { capital, checkWords, plainText } from '../lib/plain'
 import { useApi } from '../lib/useApi'
 import { useMedia } from '../lib/useMedia'
 import { usePaged } from '../lib/usePaged'
+import { useSearchBox } from '../lib/useSearchBox'
+import { useLate } from '../lib/waits'
 
 const PAGE = 20
 const PANEL_FROM = 5 // on phones, a list this long opens in the side panel
@@ -107,10 +111,13 @@ function runLine(r) {
   return 'Finished'
 }
 
-function Chain({ run, filter }) {
-  const { data, error, loading, reload } = run
-  if (loading && !data) return <p className="muted">Loading the events.</p>
+// The events of the run before stay for a moment, so a quick answer changes them at once.
+function Chain({ run, chosen, filter }) {
+  const { data, error, reload } = run
+  const other = data?.run_id !== chosen
+  const late = useLate(other && !error)
   if (error) return <ErrorState error={error} onRetry={reload} />
+  if (!data || (other && late)) return <Turning on={late} label="Loading the events" />
   const all = data?.audit || []
   const shown = all.filter((e) => inFilter(filter, e.source))
   const partial = all.length && !all.some((e) => e.event === 'run_started' || e.event === 'final_outcome')
@@ -160,10 +167,13 @@ function RunPicker({ text, onText, list, chosen, onChoose }) {
         <label className="label" htmlFor="aq">
           Search by company name
         </label>
-        <input id="aq" className="field" type="search" autoComplete="off" value={text} onChange={(e) => onText(e.target.value)} />
+        <div className="q-in">
+          <input id="aq" className="field" type="search" autoComplete="off" value={text} onChange={(e) => onText(e.target.value)} />
+          <Late on={list.loading} label="Searching" />
+        </div>
       </div>
-      {list.loading && !list.head && <p className="muted">Loading runs.</p>}
-      {list.head && !runs.length && <p className="muted">No company name contains that.</p>}
+      {list.error && <ErrorState error={list.error} onRetry={list.reload} />}
+      {!runs.length && <p className="muted">No company name contains that.</p>}
       <ul>
         {runs.map((r) => {
           const on = r.run_id === chosen
@@ -184,9 +194,9 @@ function RunPicker({ text, onText, list, chosen, onChoose }) {
         </p>
       )}
       {list.hasMore && (
-        <button type="button" className="btn btn-sm au-more" onClick={list.more} disabled={list.loadingMore}>
-          {list.loadingMore ? 'Loading' : 'Show more'}
-        </button>
+        <BusyButton small className="btn btn-sm au-more" onClick={list.more} busy={list.loadingMore} disabled={list.loading}>
+          Show more
+        </BusyButton>
       )}
     </>
   )
@@ -196,10 +206,13 @@ export default function Audit() {
   const [params, setParams] = useSearchParams()
   const q = params.get('q') || ''
   const list = usePaged(`/api/runs?by=run${q ? `&q=${encodeURIComponent(q)}` : ''}`, { first: PAGE, step: PAGE })
-  const first = list.head?.runs?.[0]?.run_id
+  // The newest run, until the person chooses one; a search never changes the events on show.
+  const [first, setFirst] = useState(null)
+  const newest = list.head?.runs?.[0]?.run_id
+  if (!first && newest) setFirst(newest)
   const chosen = params.get('run') || first
   const chosenRun = useApi(chosen ? `/api/runs/${encodeURIComponent(chosen)}` : null, { skip: !chosen })
-  const run = chosenRun.data
+  const run = chosenRun.data?.run_id === chosen ? chosenRun.data : null
   const [filter, setFilter] = useState('all')
   const phone = useMedia('(max-width: 900px)')
   const [picking, setPicking] = useState(false)
@@ -208,18 +221,12 @@ export default function Audit() {
   const readOnly = list.head?.read_only
   const none = list.head && (list.head.total_runs ?? 0) === 0
 
-  const [text, setText] = useState(q)
-  useEffect(() => setText(q), [q])
-  useEffect(() => {
-    if (text.trim() === q) return undefined
-    const t = setTimeout(() => {
-      const next = new URLSearchParams(params)
-      if (text.trim()) next.set('q', text.trim())
-      else next.delete('q')
-      setParams(next, { replace: true })
-    }, 300)
-    return () => clearTimeout(t)
-  }, [text]) // keep the address in step with the box
+  const [text, setText] = useSearchBox(q, (words) => {
+    const next = new URLSearchParams(params)
+    if (words) next.set('q', words)
+    else next.delete('q')
+    setParams(next, { replace: true })
+  })
 
   const choose = (id) => {
     const next = new URLSearchParams(params)
@@ -229,10 +236,14 @@ export default function Audit() {
   }
   const picker = <RunPicker text={text} onText={setText} list={list} chosen={chosen} onChoose={choose} />
 
-  if (list.error) {
+  if (!list.head) {
+    return <main id="main">{list.error ? <PageFailure error={list.error} onRetry={list.reload} /> : <Loading process="audit" />}</main>
+  }
+  // The first run's events belong to the same wait.
+  if (chosen && !chosenRun.data && !chosenRun.error) {
     return (
       <main id="main">
-        <PageFailure error={list.error} onRetry={list.reload} />
+        <Loading process="audit" />
       </main>
     )
   }
@@ -252,7 +263,6 @@ export default function Audit() {
           Public samples only, with names hidden. <Link to="/signin">Sign in</Link> to see every run.
         </p>
       )}
-      {list.loading && !list.head && <p className="muted">Loading runs.</p>}
       {none && (
         <div style={{ marginTop: 32 }}>
           <StateBlock
@@ -267,7 +277,7 @@ export default function Audit() {
           />
         </div>
       )}
-      {list.head && !none && (
+      {!none && (
         <div className="au-grid">
           {inPanel ? (
             <div className="au-pick no-print">
@@ -297,7 +307,7 @@ export default function Audit() {
                 </button>
               ))}
             </div>
-            {chosen ? <Chain key={chosen} run={chosenRun} filter={filter} /> : <p className="muted">Choose a run to see its events.</p>}
+            {chosen ? <Chain run={chosenRun} chosen={chosen} filter={filter} /> : <p className="muted">Choose a run to see its events.</p>}
           </section>
         </div>
       )}

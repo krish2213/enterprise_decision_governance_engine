@@ -4,19 +4,22 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 import Dialog from '../components/Dialog'
 import Edge from '../components/Edge'
-import Loading from '../components/Loading'
 import { ErrorState, StateBlock } from '../components/States'
 import Status from '../components/Status'
+import { BusyButton, Late } from '../components/Wait'
 import { api, personName } from '../lib/api'
 import { useSession } from '../lib/backend'
 import { errorWords } from '../lib/errorWords'
 import { plural } from '../lib/format'
+import { startAnalysis } from '../lib/start'
 import { useApi } from '../lib/useApi'
+import { useLate, useWait } from '../lib/waits'
 
 // Refusals whose own title says more than "The analysis did not start".
 const TITLED = ['active_run', 'run_cap', 'quota', 'files_gone']
 const ACCEPT = '.pdf,.txt,application/pdf,text/plain'
 const READING = 'Reading uploaded documents'
+const UPLOAD_MS = 120_000
 
 // The same file has the same content, whatever its name.
 async function fileKey(file) {
@@ -48,6 +51,7 @@ function Docs({ side, files, setFiles, busy, setBusy, maxMb, labelId, note }) {
   const waiting = useRef(0)
   const [over, setOver] = useState(false)
   const [refused, setRefused] = useState([])
+  const reading = useLate(busy, true) // a quick file is added without the reading view
   const noteId = `${side}-note`
   const now = useRef(files)
   now.current = files
@@ -61,7 +65,7 @@ function Docs({ side, files, setFiles, busy, setBusy, maxMb, labelId, note }) {
       const form = new FormData()
       form.append('side', side)
       form.append('file', file)
-      const r = await api('/api/upload', { method: 'POST', form })
+      const r = await api('/api/upload', { method: 'POST', form, timeout: UPLOAD_MS })
       const added = { key, id: r.upload_id, name: file.name, pages: r.read?.pages }
       setFiles((prev) => (prev.some((f) => f.key === key) ? prev : [...prev, added]))
       now.current = [...now.current, added] // the next file may come before a new render
@@ -119,7 +123,7 @@ function Docs({ side, files, setFiles, busy, setBusy, maxMb, labelId, note }) {
             e.target.value = ''
           }}
         />
-        {busy ? (
+        {reading ? (
           <div className="reading" role="status">
             <span className="scan">
               <FileText size={44} />
@@ -200,8 +204,8 @@ function Handling({ settings, onClose }) {
       {error ? (
         <ErrorState error={error} onRetry={reload} />
       ) : !data ? (
-        <div aria-busy="true" aria-label="Loading">
-          <div className="skel" style={{ height: 300, marginBottom: 14 }} />
+        <div style={{ minHeight: 300 }}>
+          <Late on label="Loading how documents are handled" />
         </div>
       ) : (
         <dl className="docs-l">
@@ -252,6 +256,7 @@ export default function New() {
   const [starting, setStarting] = useState(false)
   const [fail, setFail] = useState(again ? { kind: 'files_gone' } : null)
   const [help, setHelp] = useState(false)
+  useWait(starting, { process: 'start', sub: `Handing ${prospect.trim()} to the agents.`, line: false })
 
   // A file dropped beside a box must not replace the page, and what was typed, with it.
   useEffect(() => {
@@ -280,7 +285,6 @@ export default function New() {
       </main>
     )
   }
-  if (starting) return <Loading process="start" sub={`Handing ${prospect.trim()} to the agents.`} />
 
   const a = company.trim()
   const b = prospect.trim()
@@ -296,11 +300,8 @@ export default function New() {
     setStarting(true)
     setFail(null)
     try {
-      const r = await api('/api/run', {
-        method: 'POST',
-        body: { org_name: b, principal_company_name: a, upload_ids: [...companyFiles, ...files].map((f) => f.id), actor: personName() },
-      })
-      navigate(`/runs/${encodeURIComponent(r.run_id)}`)
+      const id = await startAnalysis({ org_name: b, principal_company_name: a, upload_ids: [...companyFiles, ...files].map((f) => f.id), actor: personName() }, b)
+      navigate(`/runs/${encodeURIComponent(id)}`) // the button stays off until it opens
     } catch (e) {
       if (e.kind === 'files_gone') {
         setCompanyFiles([])
@@ -395,10 +396,9 @@ export default function New() {
           <button type="button" className="linkbtn" aria-haspopup="dialog" onClick={() => setHelp(true)}>
             How documents are handled
           </button>
-          <button type="button" className="btn btn-start" disabled={!ready} onClick={start}>
+          <BusyButton className="btn btn-start" disabled={!ready} busy={starting} after={ArrowRight} onClick={start}>
             Start analysis
-            <ArrowRight size={20} />
-          </button>
+          </BusyButton>
         </div>
       </div>
       <Dialog open={help} onClose={() => setHelp(false)} labelledBy="hd-t" className="docs-dlg">

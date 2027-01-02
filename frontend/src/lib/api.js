@@ -109,6 +109,9 @@ function errorKind(status, body) {
   return 'error'
 }
 
+// Nothing came back, so what was asked for may or may not have been done.
+export const noAnswer = (error) => error?.kind === 'network' || error?.kind === 'unreachable'
+
 // A PDF the server sent: { blob, name }. Anything else, or an empty file, is an error.
 async function pdfOf(res) {
   const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(res.headers.get('Content-Disposition'))?.[1] || '')
@@ -123,10 +126,12 @@ async function pdfOf(res) {
   return { blob, name: name || plain || 'edge report.pdf' }
 }
 
+const SIGN_IN_MS = 90_000 // the first request may have to wake the server
+
 // `timeout` (ms): no answer by then counts as no answer at all. `pdf`: the answer is a file.
-export async function api(path, { method = 'GET', body, signal, form, timeout, pdf } = {}) {
+// `code`: the access code to send instead of the one this tab keeps.
+export async function api(path, { method = 'GET', body, signal, form, timeout, pdf, code = accessCode() } = {}) {
   const headers = { Accept: 'application/json' }
-  const code = accessCode()
   if (code) headers['X-Edge-Access'] = code
   let payload
   if (form) payload = form
@@ -160,22 +165,4 @@ export async function api(path, { method = 'GET', body, signal, form, timeout, p
 }
 
 // Checks a code with the server before keeping it (wrong codes count against the IP).
-export async function verifyCode(code) {
-  let res
-  try {
-    res = await fetch('/api/access/verify', {
-      method: 'POST',
-      headers: { Accept: 'application/json', 'X-Edge-Access': code },
-    })
-  } catch {
-    throw new ApiError(0, 'Network error', null)
-  }
-  let data = null
-  try {
-    data = await res.json()
-  } catch {
-    data = null
-  }
-  if (!res.ok) throw new ApiError(res.status, data?.error || `HTTP ${res.status}`, data)
-  return true
-}
+export const verifyCode = (code) => api('/api/access/verify', { method: 'POST', code, timeout: SIGN_IN_MS })

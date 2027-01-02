@@ -7,12 +7,15 @@ import { withEdge } from '../components/Edge'
 import EdgeMark from '../components/EdgeMark'
 import PageFailure from '../components/PageFailure'
 import Status from '../components/Status'
+import { BusyButton } from '../components/Wait'
 import { AGENT_ICONS, AGENT_NAMES, NODES, eventWords, stageHeading } from '../lib/agents'
 import { api, failureText, personName } from '../lib/api'
 import { useOnline, useSession } from '../lib/backend'
 import { friendlyMessage } from '../lib/errorWords'
 import { clock, minutesSeconds } from '../lib/format'
+import { startAnalysis } from '../lib/start'
 import { usePoll } from '../lib/useApi'
+import { useWait } from '../lib/waits'
 
 // An analysis while it runs, and for good when it failed or was stopped (design: 04, 04b,
 // 04c, 04d, 04f). What it shows comes from the saved status alone: running, stopping,
@@ -268,9 +271,9 @@ function StopDialog({ open, onClose, org, path, onAsked, onLate }) {
         </p>
       )}
       <div className="band-btns">
-        <button type="button" className="btn btn-dark" disabled={sending} onClick={stop}>
+        <BusyButton className="btn btn-dark" busy={sending} onClick={stop}>
           Stop analysis
-        </button>
+        </BusyButton>
         <button type="button" className="btn" onClick={onClose}>
           Keep going
         </button>
@@ -284,14 +287,15 @@ function FailedButtons({ runId, run, failure }) {
   const [starting, setStarting] = useState(false)
   const [refusal, setRefusal] = useState(null)
   const busy = useRef(false)
+  useWait(starting, { process: 'start', sub: `Handing ${run.org_name} to the agents.`, line: false })
   async function again() {
     if (busy.current) return
     busy.current = true
     setStarting(true)
     setRefusal(null)
     try {
-      const r = await api('/api/run', { method: 'POST', body: { again_from: runId, actor: personName() } })
-      navigate(`/runs/${encodeURIComponent(r.run_id)}`) // the button stays off until it opens
+      const id = await startAnalysis({ again_from: runId, actor: personName() }, run.org_name)
+      navigate(`/runs/${encodeURIComponent(id)}`) // the button stays off until it opens
     } catch (e) {
       if (e.kind === 'files_gone') {
         navigate('/new', { state: { again: { company: e.body.principal_company_name || run.principal_name, prospect: e.body.org_name || run.org_name } } })
@@ -306,10 +310,9 @@ function FailedButtons({ runId, run, failure }) {
   return (
     <>
       <div className="band-btns">
-        <button type="button" className="btn btn-orange" disabled={starting} onClick={again}>
-          <RotateCw size={19} />
+        <BusyButton className="btn btn-orange" busy={starting} icon={RotateCw} size={19} onClick={again}>
           Start again
-        </button>
+        </BusyButton>
         {failure?.error_id != null && (
           <Link to={`/runs/${encodeURIComponent(runId)}/errors`} className="btn btn-band">
             <ScrollText size={19} />
@@ -326,7 +329,7 @@ function FailedButtons({ runId, run, failure }) {
   )
 }
 
-export default function Running({ runId, run, first, onFinished }) {
+export default function Running({ runId, run, first, opening, onFinished }) {
   const id = encodeURIComponent(runId)
   const { signedIn } = useSession()
   const online = useOnline()
@@ -408,10 +411,9 @@ export default function Running({ runId, run, first, onFinished }) {
             )}
             <div className="band-act">
               {state === 'finished' && (
-                <button type="button" className="btn btn-light" onClick={onFinished}>
+                <BusyButton className="btn btn-light" busy={opening} after={ArrowRight} onClick={onFinished}>
                   Open the result
-                  <ArrowRight size={20} />
-                </button>
+                </BusyButton>
               )}
               {canStop && (
                 <button type="button" className="btn btn-band" aria-haspopup="dialog" onClick={() => setAsking(true)}>

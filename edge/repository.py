@@ -11,6 +11,8 @@ import logging
 import secrets
 import threading
 import uuid
+from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
@@ -94,6 +96,8 @@ class RunRepository(Protocol):
     def list_steps(self, run_id: str) -> list[dict]: ...
     def save_artifact(self, run_id: str, kind: str, data: Any) -> None: ...
     def get_artifact(self, run_id: str, kind: str) -> Any | None: ...
+    def change_artifact(self, run_id: str, kind: str, change: Any) -> Any | None: ...
+    def reading(self, run_id: str) -> Any: ...
     def add_tool_log(self, run_id: str, entry: dict) -> None: ...
     def list_tool_logs(self, run_id: str) -> list[dict]: ...
     def add_error(self, run_id: str | None, entry: dict) -> int: ...
@@ -134,6 +138,46 @@ class SqlRunRepository:
         self._sessions = sessionmaker(bind=engine, expire_on_commit=False, future=True)
 
     # ── helpers ─────────────────────────────────────────────────────────────
+    @contextmanager
+    def reading(self, run_id: str):
+        """A RunReads of this run, for the length of one answer."""
+        with self.engine.connect() as conn, conn.begin():
+            reader = SqlRunRepository(self.engine)
+            reader._sessions = sessionmaker(bind=conn, expire_on_commit=False, future=True)
+            yield RunReads(reader, run_id)
+
+    def run_row(self, run_id: str) -> tuple[dict | None, str, dict | None]:
+        """The run, its state (JSON text) and its decision, in one statement."""
+        with self._session() as s:
+            row = s.execute(
+                select(Run, Decision)
+                .outerjoin(Decision, Decision.run_id == Run.id)
+                .where(Run.id == run_id)
+            ).first()
+            if row is None:
+                return None, "{}", None
+            run, decision = row
+            return self._run_dict(run), run.state_json or "{}", self._decision_dict(decision)
+
+    def artifact_texts(self, run_id: str) -> dict[str, str]:
+        """Every artifact of a run as its JSON text, by kind."""
+        with self._session() as s:
+            return dict(
+                s.execute(
+                    select(RunArtifact.kind, RunArtifact.data_json).where(
+                        RunArtifact.run_id == run_id
+                    )
+                )
+                .tuples()
+                .all()
+            )
+
+    def source_rows(self, run_id: str) -> list[tuple[str, str, str]]:
+        """(source_id, kind, text) of every source of a run."""
+        with self._session() as s:
+            q = select(RunSource.source_id, RunSource.kind, RunSource.text)
+            return [tuple(r) for r in s.execute(q.where(RunSource.run_id == run_id))]
+
     def _session(self) -> Session:
         return self._sessions()
 
@@ -437,6 +481,19 @@ class SqlRunRepository:
             else:
                 s.add(RunArtifact(run_id=run_id, kind=kind, data_json=_dumps(data)))
 
+    def change_artifact(self, run_id: str, kind: str, change: Any) -> Any | None:
+        """Save what `change(data)` returns for a stored artifact, in one transaction. None,
+        and nothing saved, when there is no such artifact."""
+        with self._session() as s, s.begin():
+            row = s.scalars(
+                select(RunArtifact).where(RunArtifact.run_id == run_id, RunArtifact.kind == kind)
+            ).first()
+            if row is None:
+                return None
+            data = change(json.loads(row.data_json))
+            row.data_json = _dumps(data)
+            return data
+
     def get_artifact(self, run_id: str, kind: str) -> Any | None:
         with self._session() as s:
             row = s.scalars(
@@ -646,10 +703,19 @@ class SqlRunRepository:
         reason: str = "",
         score: float | None = None,
         verdict: str | None = None,
+        override: dict | None = None,
+        audit: tuple[str, dict] | None = None,
     ) -> bool:
-        """Store the run's one decision. False if the run already has one."""
+        """Store the run's one decision, with the changed outcome and the audit entry (event,
+        detail) that belong to it: all of it or nothing. False if the run already has one."""
         try:
             with self._session() as s, s.begin():
+                if override:
+                    s.add(RunArtifact(run_id=run_id, kind="override", data_json=_dumps(override)))
+                if audit:
+                    event, detail = audit
+                    s.add(AuditEntry(run_id=run_id, event=event, actor=actor,
+                                     detail_json=_dumps(detail)))  # fmt: skip
                 s.add(
                     Decision(
                         run_id=run_id,
@@ -667,16 +733,20 @@ class SqlRunRepository:
     def get_decision(self, run_id: str) -> dict | None:
         with self._session() as s:
             d = s.scalars(select(Decision).where(Decision.run_id == run_id)).first()
-            if d is None:
-                return None
-            return {
-                "decision": d.decision,
-                "actor": d.actor,
-                "reason": d.reason,
-                "score": d.score,
-                "verdict": d.verdict,
-                "created_at": _iso(d.created_at),
-            }
+            return self._decision_dict(d)
+
+    @staticmethod
+    def _decision_dict(d: Decision | None) -> dict | None:
+        if d is None:
+            return None
+        return {
+            "decision": d.decision,
+            "actor": d.actor,
+            "reason": d.reason,
+            "score": d.score,
+            "verdict": d.verdict,
+            "created_at": _iso(d.created_at),
+        }
 
     def add_audit(
         self, run_id: str, event: str, actor: str = "", detail: dict | None = None
@@ -1035,6 +1105,78 @@ class SqlRunRepository:
                 .values(deleted_at=utcnow())
             )
             return res.rowcount or 0
+
+
+class RunReads:
+    """One run's saved data, for one answer: a single database connection, and every table
+    asked at most once (all artifacts together). Only reads. Anything about another run goes
+    to the database as usual. Artifacts are parsed again for each caller, so nobody sees
+    another caller's changes."""
+
+    _ONCE = frozenset({"list_steps", "list_errors", "list_audit", "usage_summary"})
+    _READS = _ONCE | {"artifacts_for", "get_artifact", "list_run_heads", "public_run_ids"}
+
+    def __init__(self, repo: SqlRunRepository, run_id: str):
+        self._repo, self._run_id, self._kept = repo, run_id, {}
+
+    def _keep(self, name: str, read):
+        if name not in self._kept:
+            self._kept[name] = read()
+        return self._kept[name]
+
+    def _row(self, run_id: str) -> tuple:
+        if run_id != self._run_id:
+            return self._repo.run_row(run_id)
+        return self._keep("row", lambda: self._repo.run_row(run_id))
+
+    def get_run(self, run_id: str) -> dict | None:
+        return self._row(run_id)[0]
+
+    def get_state(self, run_id: str) -> dict:
+        return json.loads(self._row(run_id)[1])
+
+    def get_decision(self, run_id: str) -> dict | None:
+        return self._row(run_id)[2]
+
+    def _texts(self) -> dict[str, str]:
+        return self._keep("artifacts", lambda: self._repo.artifact_texts(self._run_id))
+
+    def get_artifact(self, run_id: str, kind: str) -> Any | None:
+        if run_id != self._run_id:
+            return self._repo.get_artifact(run_id, kind)
+        text = self._texts().get(kind)
+        return None if text is None else json.loads(text)
+
+    def artifacts_for(self, run_ids: list[str], kinds: tuple[str, ...]) -> dict:
+        if list(run_ids) != [self._run_id]:
+            return self._repo.artifacts_for(run_ids, kinds)
+        return {self._run_id: {k: json.loads(t) for k, t in self._texts().items() if k in kinds}}
+
+    def is_public_sample(self, run_id: str) -> bool:
+        return (self.get_artifact(run_id, VISIBILITY) or {}).get("public_sample") is True
+
+    def _sources(self) -> list[tuple[str, str, str]]:
+        return self._keep("sources", lambda: self._repo.source_rows(self._run_id))
+
+    def list_sources(self, run_id: str) -> dict[str, str]:
+        if run_id != self._run_id:
+            return self._repo.list_sources(run_id)
+        return {source_id: text for source_id, _, text in self._sources()}
+
+    def source_counts(self, run_id: str) -> dict[str, int]:
+        if run_id != self._run_id:
+            return self._repo.source_counts(run_id)
+        return dict(Counter(kind for _, kind, _ in self._sources()))
+
+    def __getattr__(self, name: str):
+        if name not in self._READS:
+            raise AttributeError(f"{name} is not a read of one run")
+        read = getattr(self._repo, name)
+        if name not in self._ONCE:
+            return read
+        return lambda run_id: (
+            self._keep(name, lambda: read(run_id)) if run_id == self._run_id else read(run_id)
+        )
 
 
 class LiveRun:

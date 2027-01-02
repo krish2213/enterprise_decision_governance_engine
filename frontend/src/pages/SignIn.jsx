@@ -4,10 +4,11 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 import Edge from '../components/Edge'
 import EdgeMark from '../components/EdgeMark'
-import Loading from '../components/Loading'
+import { BusyButton } from '../components/Wait'
 import { signIn, verifyCode } from '../lib/api'
 import { useBackend } from '../lib/backend'
 import { friendlyMessage } from '../lib/errorWords'
+import { useWait } from '../lib/waits'
 
 // Whether any analysis was made public: the link to them shows only then.
 function useSamples(ready) {
@@ -35,6 +36,7 @@ export default function SignIn() {
   const location = useLocation()
   const samples = useSamples(ready)
   const next = location.state?.from || '/runs'
+  useWait(busy, { process: ready ? 'signin' : 'wake', line: false })
 
   async function submit(e) {
     e.preventDefault()
@@ -55,9 +57,6 @@ export default function SignIn() {
       setBusy(false)
     }
   }
-
-  if (busy && !ready) return <Loading process="wake" />
-  if (busy) return <Loading process="signin" />
 
   return (
     <main style={{ position: 'relative', minHeight: '100vh', overflow: 'hidden' }}>
@@ -121,9 +120,9 @@ export default function SignIn() {
             </p>
           )}
           <div style={{ marginTop: 26, display: 'flex', alignItems: 'center', gap: 20, flexWrap: 'wrap' }}>
-            <button type="submit" className="btn btn-dark" style={{ minHeight: 52 }}>
+            <BusyButton type="submit" className="btn btn-dark" style={{ minHeight: 52 }} busy={busy}>
               Sign in
-            </button>
+            </BusyButton>
             {samples && <Link to="/runs">View sample analyses</Link>}
           </div>
           {!ready && state !== 'unreachable' && (

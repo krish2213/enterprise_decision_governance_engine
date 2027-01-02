@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { api } from './api'
-import { PAGE_MS, useLoaded } from './opening'
+import { useLoaded } from './opening'
+import { ANSWER_MS } from './waits'
 
 // GET a path once (and again on reload()). Aborts on unmount or path change. What was
-// already loaded while the page was opening is used, not requested twice.
+// already loaded while the page was opening is used, not requested twice. What is on show
+// stays until the new answer is there, also when that answer fails. set(data) shows what
+// another answer already carried.
 export function useApi(path, { skip = false } = {}) {
   const given = useLoaded(skip ? null : path)
   const [first] = useState(given ? path : null)
@@ -14,15 +17,16 @@ export function useApi(path, { skip = false } = {}) {
     if (skip || !path || (n === 0 && path === first)) return undefined
     const ctrl = new AbortController()
     setState((s) => ({ ...s, loading: true, error: null }))
-    api(path, { signal: ctrl.signal, timeout: PAGE_MS })
+    api(path, { signal: ctrl.signal, timeout: ANSWER_MS })
       .then((data) => setState({ data, error: null, loading: false }))
       .catch((error) => {
-        if (error?.name !== 'AbortError') setState({ data: null, error, loading: false })
+        if (error?.name !== 'AbortError') setState((s) => ({ ...s, error, loading: false }))
       })
     return () => ctrl.abort()
   }, [path, skip, n, first])
   const reload = useCallback(() => setN((x) => x + 1), [])
-  return { ...state, reload }
+  const set = useCallback((data) => setState({ data, error: null, loading: false }), [])
+  return { ...state, reload, set }
 }
 
 // Calls `fn` every `ms` while `active`; paused while the tab is hidden, and at once when the

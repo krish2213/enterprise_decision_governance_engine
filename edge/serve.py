@@ -20,7 +20,7 @@ def port() -> int:
 
 def main(serve=None) -> int:
     import config
-    from api import app, startup
+    from api import app, startup, warm_up_in_background
     from edge.console import force_utf8
     from edge.logging_setup import configure_logging
 
@@ -31,6 +31,7 @@ def main(serve=None) -> int:
     except config.ConfigError as e:
         print(f"EDGE did not start: {e}", file=sys.stderr)
         return 2
+    warm_up_in_background()
     if serve is None:
         from waitress import serve
     serve(app, host="0.0.0.0", port=port(), threads=THREADS)

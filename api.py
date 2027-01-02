@@ -31,6 +31,7 @@ from edge import files as edge_files  # noqa: E402
 from edge import stop  # noqa: E402
 from edge.access import is_owner, proxy_info, require_access  # noqa: E402
 from edge.crm import crm_status  # noqa: E402
+from edge.db import db_calls  # noqa: E402
 from edge.endings import (  # noqa: E402
     end_failed,
     end_interrupted,
@@ -80,6 +81,8 @@ def _start_request():
     g.request_id = rid if _REQUEST_ID.match(rid) else uuid.uuid4().hex
     g.request_token = request_id_var.set(g.request_id)
     g.started = time.perf_counter()
+    g.db_calls = [0]
+    g.db_token = db_calls.set(g.db_calls)
 
 
 @app.after_request
@@ -100,7 +103,27 @@ def _finish_request(resp):
                 "duration_ms": round((time.perf_counter() - g.started) * 1000, 1),
             },
         )
+        _log_slow_request()
     return resp
+
+
+SLOW_REQUEST_S = 2
+
+
+def _log_slow_request() -> None:
+    """The address pattern, the time and the number of database calls; nothing else."""
+    took = time.perf_counter() - g.started
+    if took <= SLOW_REQUEST_S:
+        return
+    request_logger.warning(
+        "slow request",
+        extra={
+            "event": "slow_request",
+            "route": request.url_rule.rule if request.url_rule else "unknown",
+            "duration_ms": round(took * 1000),
+            "db_calls": g.db_calls[0],
+        },
+    )
 
 
 @app.teardown_request
@@ -108,6 +131,7 @@ def _reset_request_id(_exc):
     token = getattr(g, "request_token", None)
     if token is not None:
         request_id_var.reset(token)
+        db_calls.reset(g.db_token)
 
 
 @app.after_request
@@ -516,8 +540,8 @@ def _ending(run: dict) -> dict:
     }
 
 
-def _status_payload(run: dict) -> dict:
-    repo = view_of(_repo(), run)
+def _status_payload(run: dict, repo=None) -> dict:
+    repo = repo or view_of(_repo(), run)
     run_id = run["run_id"]
     state = repo.get_state(run_id)
     pipeline = repo.get_artifact(run_id, "pipeline")
@@ -795,14 +819,25 @@ def get_run(run_id):
     """One run: status, timeline, scores, evidence with excerpts, review, decision,
     audit and CRM result. With the code, any run; without it, a public sample only,
     redacted."""
+    payload = _run_payload(run_id)
+    return jsonify(payload) if payload else _run_not_found()
+
+
+def _run_payload(run_id: str) -> dict | None:
+    """The whole answer about one run, read over one database connection. None when there
+    is no such run or the viewer may not see it. A decision answers with the same."""
+    with _repo().reading(run_id) as saved:
+        run = saved.get_run(run_id)
+        if not run or not (_owner() or saved.is_public_sample(run_id)):
+            return None
+        return _viewer_payload(_full_run(view_of(saved, run), run))
+
+
+def _full_run(repo, run: dict) -> dict:
     from edge.public_view import evidence, scoring
 
-    repo = _repo()
-    run = repo.get_run(run_id)
-    if not _visible(run):
-        return _run_not_found()
-    repo = view_of(repo, run)
-    payload = _status_payload(run)
+    run_id = run["run_id"]
+    payload = _status_payload(run, repo)
     payload["org_name"] = run["org_name"]
     payload["principal_name"] = run["principal_name"]
     payload["evidence"] = evidence(repo, run_id)
@@ -820,8 +855,7 @@ def get_run(run_id):
     # What approving will do: whether anything is really sent to the CRM.
     payload["crm"] = crm_status()
     payload["public_sample"] = repo.is_public_sample(run_id)
-    payload |= _run_extras(repo, run_id, payload)
-    return jsonify(_viewer_payload(payload))
+    return payload | _run_extras(repo, run_id, payload)
 
 
 def _run_extras(repo, run_id: str, payload: dict) -> dict:
@@ -857,7 +891,7 @@ def _result(repo, run: dict, times: list[dict], links: list[dict]) -> dict | Non
     if run_list.kind(run["status"]) not in ("waiting", "decided"):
         return None
     key = run_list.prospect_key(run["org_name"], run["principal_name"])
-    heads, _ = _visible_heads(_repo())
+    heads = repo.list_run_heads(None if _owner() else repo.public_run_ids())
     latest = run_list.latest_finished(
         [h for h in heads if run_list.prospect_key(h["org_name"], h["principal_name"]) == key]
     )
@@ -1034,7 +1068,7 @@ def _decide(run_id: str, decision: str):
         except CrmConfigError as e:
             logger.error("Zoho login unavailable: %s", e)
             result["crm"]["error"] = "Zoho CRM is not configured on this server."
-    return jsonify({"success": True, **result, "final": _final(_repo(), _repo().get_run(run_id))})
+    return jsonify({"success": True, **result, "run": _run_payload(run_id)})
 
 
 # ── Zoho CRM login (India), one token per push ──────────────────────────────
@@ -1079,7 +1113,7 @@ def crm_skip(run_id):
     crm = (repo.get_artifact(run_id, "pipeline") or {}).get("crm") or {}
     if run["status"] == "completed" and crm.get("status") == "off":
         return jsonify({"success": True, "run_id": run_id, "status": "completed",
-                        "already_finished": True, "final": _final(repo, run)})  # fmt: skip
+                        "already_finished": True, "run": _run_payload(run_id)})  # fmt: skip
     if not _crm_lock.acquire(blocking=False):
         return jsonify({"success": False, "error": CRM_BUSY}), 409
     try:
@@ -1092,7 +1126,7 @@ def crm_skip(run_id):
         return jsonify({"success": False, "error": str(e)}), 400
     finally:
         _crm_lock.release()
-    return jsonify({"success": True, **result, "final": _final(repo, repo.get_run(run_id))})
+    return jsonify({"success": True, **result, "run": _run_payload(run_id)})
 
 
 @app.route("/api/runs/<run_id>/crm/preview", methods=["GET"])
@@ -1356,6 +1390,22 @@ def startup() -> None:
     edge_files.clean_up(repo, _retention_days())
 
 
+def warm_up() -> None:
+    """Load what the first decision and the first report need, in the background, so nobody
+    waits for it: the workflow engine with its checkpointer, and the PDF module."""
+    try:
+        _workflow()
+        import edge.report_pdf  # noqa: F401
+
+        logger.info("the workflow engine and the PDF module are loaded")
+    except Exception:  # the request that needs it loads it again and reports what fails
+        logger.exception("loading ahead did not work")
+
+
+def warm_up_in_background() -> None:
+    threading.Thread(target=warm_up, name="warm-up", daemon=True).start()
+
+
 if __name__ == "__main__":
     import config
     from edge.console import force_utf8
@@ -1366,4 +1416,5 @@ if __name__ == "__main__":
         startup()
     except config.ConfigError as e:
         raise SystemExit(f"EDGE did not start: {e}") from None
+    warm_up_in_background()
     app.run(debug=False, port=5000, threaded=True)

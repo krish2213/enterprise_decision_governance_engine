@@ -1,4 +1,4 @@
-import { Bell as BellIcon, ChevronRight } from 'lucide-react'
+import { Bell as BellIcon, ChevronRight, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 
@@ -6,30 +6,32 @@ import { api } from '../lib/api'
 import { useBackend } from '../lib/backend'
 import { sentence, shortDate } from '../lib/format'
 import { useMenu } from './Menu'
+import { Late } from './Wait'
 
 const DECIDED = 'edge-decided'
 // Called right after a decision, so the number is right at once.
 export const decisionMade = () => window.dispatchEvent(new Event(DECIDED))
 
 // The prospects waiting for a decision: read on each page change, when the tab is shown
-// again and right after a decision. No timer.
+// again and right after a decision. No timer. The last answer stays until the next one.
 function useWaiting() {
   const { ready } = useBackend()
   const { pathname } = useLocation()
-  const [state, setState] = useState({ rows: [], count: null })
+  const [state, setState] = useState({ rows: [], count: null, failed: false })
   const current = useRef(null)
   const load = useCallback(async () => {
     current.current?.abort()
     const ctrl = new AbortController()
     current.current = ctrl
+    setState((s) => (s.failed ? { ...s, failed: false } : s))
     try {
       const d = await api('/api/runs?filter=waiting&limit=100', { signal: ctrl.signal })
       if (d.read_only) throw new Error('the code is not accepted any more')
       const runs = new Map(d.runs.map((r) => [r.run_id, r]))
       const rows = d.prospects.filter((p) => !p.pinned).map((p) => runs.get(p.latest_run_id))
-      if (!ctrl.signal.aborted) setState({ rows: rows.filter(Boolean), count: d.counts.waiting })
+      if (!ctrl.signal.aborted) setState({ rows: rows.filter(Boolean), count: d.counts.waiting, failed: false })
     } catch {
-      if (!ctrl.signal.aborted) setState({ rows: [], count: null }) // the bell shows no number
+      if (!ctrl.signal.aborted) setState({ rows: [], count: null, failed: true }) // the bell shows no number
     }
   }, [])
   useEffect(() => {
@@ -58,8 +60,8 @@ function bellName(row, rows) {
 }
 
 export default function Bell() {
-  const { rows, count, load } = useWaiting()
-  const { open, box, button, toggle, close } = useMenu()
+  const { rows, count, failed, load } = useWaiting()
+  const { open, box, button, toggle, close, shut } = useMenu()
   const label = count > 0 ? `Notifications, ${count} waiting` : 'Notifications'
   return (
     <div className="bell" ref={box}>
@@ -73,8 +75,17 @@ export default function Bell() {
       </button>
       {open && (
         <div className="bp" id="bell-panel" role="region" aria-label="Waiting for you">
-          <p className="bp-h">Waiting for you</p>
-          {count == null ? (
+          <div className="bp-h">
+            <p>Waiting for you</p>
+            <button type="button" className="rm" aria-label="Close" onClick={shut}>
+              <X size={20} />
+            </button>
+          </div>
+          {count == null && !failed ? (
+            <p className="bp-none">
+              <Late on label="Loading what is waiting for you" />
+            </p>
+          ) : failed ? (
             <p className="bp-none">
               This couldn&rsquo;t load.{' '}
               <button type="button" className="linkbtn" onClick={load}>

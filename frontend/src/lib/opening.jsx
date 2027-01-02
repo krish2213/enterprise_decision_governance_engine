@@ -2,14 +2,13 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { matchPath, useLocation, useNavigationType } from 'react-router-dom'
 
 import { api } from './api'
+import { ANSWER_MS, useWait } from './waits'
 
 // Moving between pages. Opening an analysis from inside edge keeps the current page, with
 // a thin line under the header, until its data is there; the page then opens with that
 // data. Any other page opens at once. An address opened directly loads on the page itself.
 
-export const PAGE_MS = 30_000 // no answer by then: the server is asleep
-
-const OpeningContext = createContext({ loaded: {}, opening: false, hold: () => {}, forget: () => {} })
+const OpeningContext = createContext({ loaded: {}, forget: () => {} })
 
 // What an analysis page reads first.
 function firstPaths(pathname) {
@@ -27,10 +26,10 @@ export function OpeningProvider({ ready, children }) {
   const location = useLocation()
   const type = useNavigationType()
   const [view, setView] = useState({ location, type, loaded: {} })
-  const [holds, setHolds] = useState(0)
   const moved = location.key !== view.location.key || location.pathname !== view.location.pathname || location.search !== view.location.search
   const samePage = location.pathname === view.location.pathname
   const waits = moved && ready && !samePage && firstPaths(location.pathname).length > 0
+  useWait(waits, { process: location.pathname.endsWith('/errors') ? 'errors' : 'open' })
   if (moved && !waits) setView({ location, type, loaded: samePage ? view.loaded : {} })
 
   useEffect(() => {
@@ -38,7 +37,7 @@ export function OpeningProvider({ ready, children }) {
     const ctrl = new AbortController()
     const paths = firstPaths(location.pathname)
     const get = (p) =>
-      api(p, { signal: ctrl.signal, timeout: PAGE_MS }).then(
+      api(p, { signal: ctrl.signal, timeout: ANSWER_MS }).then(
         (data) => ({ data }),
         (error) => ({ error }),
       )
@@ -55,25 +54,13 @@ export function OpeningProvider({ ready, children }) {
     if (!ready) forget()
   }, [ready, forget])
   usePageScroll(view)
-  const hold = useCallback((by) => setHolds((n) => n + by), [])
-  const opening = waits || holds > 0
-  const value = useMemo(() => ({ loaded: view.loaded, opening, hold, forget }), [view.loaded, opening, hold, forget])
+  const value = useMemo(() => ({ loaded: view.loaded, forget }), [view.loaded, forget])
   return <OpeningContext.Provider value={value}>{children(view.location)}</OpeningContext.Provider>
 }
 
 export const useOpening = () => useContext(OpeningContext)
 // { data } or { error } read while the page was opening, or undefined.
 export const useLoaded = (path) => useContext(OpeningContext).loaded[path]
-
-// Shows the thin line while `on`, for a page that opens its own next view.
-export function useLineWhile(on) {
-  const { hold } = useOpening()
-  useEffect(() => {
-    if (!on) return undefined
-    hold(1)
-    return () => hold(-1)
-  }, [on, hold])
-}
 
 // ── scroll ── a new page starts at the top; Back returns to where the person was, once
 // the page is tall enough again.

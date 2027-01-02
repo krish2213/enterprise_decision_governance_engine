@@ -1,13 +1,15 @@
-import { ArrowDown, ArrowRight, Info } from 'lucide-react'
+import { ArrowDown, ArrowRight, Info, LoaderCircle } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 
 import SidePanel from './SidePanel'
 import { ErrorState } from './States'
 import Status from './Status'
+import { BusyButton, Late } from './Wait'
 import { percent, sentence, shortDate } from '../lib/format'
 import { ACTIVE, DECIDED, NOT_RECORDED, whyWords } from '../lib/runWords'
 import { usePaged } from '../lib/usePaged'
+import { useLate } from '../lib/waits'
 
 const STEP = 20
 const MOVE_MS = 320
@@ -149,9 +151,9 @@ export default function PastAnalyses({ name, seller, signedIn, onClose }) {
   const list = usePaged(`/api/prospect-runs?name=${encodeURIComponent(name)}&for=${encodeURIComponent(seller)}&order=${order}`, {
     first: Math.max(STEP, Math.min(100, saved?.count || 0)),
     step: STEP,
-    keep: true,
   })
   const head = list.head
+  const sorting = useLate(list.loading && Boolean(head))
   const runs = list.bodies.flatMap((b) => b.runs)
   const restored = useRef(false)
   useMoves(cards, head?.order)
@@ -193,7 +195,7 @@ export default function PastAnalyses({ name, seller, signedIn, onClose }) {
       action={
         total > 1 && (
           <button type="button" className={`srt${order === 'oldest' ? ' up' : ''}`} aria-label={`Sorted ${sorted.toLowerCase()}. Change the order`} onClick={() => setOrder(order === 'newest' ? 'oldest' : 'newest')}>
-            <ArrowDown size={17} />
+            {sorting ? <LoaderCircle size={17} className="spin" /> : <ArrowDown size={17} />}
             <span aria-live="polite">{sorted}</span>
           </button>
         )
@@ -202,11 +204,9 @@ export default function PastAnalyses({ name, seller, signedIn, onClose }) {
       bodyRef={body}
     >
       {list.loading && !head && (
-        <div aria-busy="true" aria-label="Loading analyses" className="pcs">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="pc" style={{ height: 150 }} />
-          ))}
-        </div>
+        <p>
+          <Late on label="Loading analyses" />
+        </p>
       )}
       {list.error && <ErrorState error={list.error} onRetry={list.reload} />}
       <ul className="pcs" ref={cards}>
@@ -220,9 +220,9 @@ export default function PastAnalyses({ name, seller, signedIn, onClose }) {
         </p>
       )}
       {list.hasMore && (
-        <button type="button" className="btn btn-sm past-more" onClick={list.more} disabled={list.loadingMore || list.loading}>
-          {list.loadingMore ? 'Loading' : 'Show more'}
-        </button>
+        <BusyButton small className="btn btn-sm past-more" onClick={list.more} busy={list.loadingMore} disabled={list.loading}>
+          Show more
+        </BusyButton>
       )}
     </SidePanel>
   )

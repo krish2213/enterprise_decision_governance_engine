@@ -61,7 +61,7 @@ export default function ErrorLogPage({ runId }) {
     if (log.error) log.reload()
   }
   if (error) return <PageFailure error={error} onRetry={again} />
-  if (!run.data || !log.data) return <Loading process="report" title="Preparing the error log" sub="Setting out what went wrong, without any code or keys." run={run.data} />
+  if (!run.data || !log.data) return <Loading process="errors" run={run.data} />
   const r = run.data
   const footer = `Error log: ${r.org_name}, run ${String(r.run_id).slice(0, 8)}`
   return (

@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 
 import Loading from '../components/Loading'
 import PageFailure from '../components/PageFailure'
-import { useLineWhile } from '../lib/opening'
 import { useApi } from '../lib/useApi'
+import { useWait } from '../lib/waits'
 import Result from './Result'
 import Running from './Running'
 
@@ -18,7 +18,7 @@ export default function Run({ runId }) {
   const [wanted, setWanted] = useState(false) // the person asked for the result
   const opening = wanted && loading
   const showResult = wanted && !loading
-  useLineWhile(opening && Boolean(run))
+  useWait(opening, { process: 'open', run, line: false })
 
   // The live view stays until the result is here.
   const openResult = useCallback(() => {
@@ -34,7 +34,7 @@ export default function Run({ runId }) {
   if (LIVE.includes(run.status) && !showResult) {
     if (progress.error) return <PageFailure error={progress.error} onRetry={progress.reload} />
     if (!progress.data) return <Loading process="open" run={run} />
-    return <Running runId={runId} run={run} first={progress.data} onFinished={openResult} />
+    return <Running runId={runId} run={run} first={progress.data} opening={opening} onFinished={openResult} />
   }
   return (
     <div className={wanted ? 'page-in' : undefined}>

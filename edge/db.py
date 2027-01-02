@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import os
 from datetime import datetime, timezone
 
@@ -22,6 +23,10 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATABASE_URL = "sqlite:///edge.db"
+
+
+# How many statements the current request has sent, in a list of one number (api.py).
+db_calls: contextvars.ContextVar = contextvars.ContextVar("edge_db_calls", default=None)
 
 
 def utcnow() -> datetime:
@@ -285,6 +290,13 @@ def make_engine(url: str | None = None) -> Engine:
         # use and replace connections older than 5 minutes. Keep the pool small.
         kwargs.update(pool_pre_ping=True, pool_recycle=300, pool_size=3, max_overflow=2)
     engine = create_engine(url, future=True, **kwargs)
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _count(*_args):
+        count = db_calls.get()
+        if count is not None:
+            count[0] += 1
+
     if url.startswith("sqlite"):
 
         @event.listens_for(engine, "connect")

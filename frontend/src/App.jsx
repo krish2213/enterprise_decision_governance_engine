@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom'
 
+import { LoadingScreen } from './components/Loading'
 import PageFailure from './components/PageFailure'
 import Shell from './components/Shell'
 import { BackendProvider, useBackend, useSession } from './lib/backend'
@@ -77,6 +78,7 @@ function Pages() {
 export default function App() {
   return (
     <BackendProvider>
+      <LoadingScreen />
       <BrowserRouter>
         <Pages />
       </BrowserRouter>

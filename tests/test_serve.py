@@ -9,6 +9,7 @@ def test_starts_up_then_serves_on_the_host_port(monkeypatch):
 
     calls = []
     monkeypatch.setattr(api, "startup", lambda: calls.append("startup"))
+    monkeypatch.setattr(api, "warm_up_in_background", lambda: calls.append("warm up"))
     monkeypatch.setenv("PORT", "10000")
     got = {}
 
@@ -17,7 +18,7 @@ def test_starts_up_then_serves_on_the_host_port(monkeypatch):
         got.update(kw, app=app)
 
     assert serve.main(serve=fake_serve) == 0
-    assert calls == ["startup", "serve"]
+    assert calls == ["startup", "warm up", "serve"]
     assert got["app"] is api.app
     assert got["port"] == 10000 and got["host"] == "0.0.0.0" and got["threads"] == serve.THREADS
 

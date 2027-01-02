@@ -11,6 +11,7 @@ import PastBanner from '../components/PastBanner'
 import { ErrorState, StateBlock, TryAgain } from '../components/States'
 import Status from '../components/Status'
 import { api, personName } from '../lib/api'
+import { useWait } from '../lib/waits'
 import { useSession } from '../lib/backend'
 import { friendlyMessage } from '../lib/errorWords'
 import { OUTCOMES, sentence } from '../lib/format'
@@ -139,6 +140,7 @@ export function Decide({ run, onDone }) {
   const [error, setError] = useState(null)
   const lock = useRef(false)
   const name = personName() || 'you'
+  useWait(busy, { process: 'save', line: false })
   const current = run.outcome?.outcome
   const others = OUTCOMES.filter((o) => o !== current)
   const org = run.org_name
@@ -155,8 +157,8 @@ export function Decide({ run, onDone }) {
     const body = { actor: personName() || '', reason: why.trim() }
     if (ask === 'change') Object.assign(body, { override_outcome: to, override_reason: why.trim() })
     try {
-      await api(`/api/runs/${encodeURIComponent(run.run_id)}/${ask === 'reject' ? 'reject' : 'approve'}`, { method: 'POST', body })
-      onDone()
+      const r = await api(`/api/runs/${encodeURIComponent(run.run_id)}/${ask === 'reject' ? 'reject' : 'approve'}`, { method: 'POST', body })
+      onDone(r.run)
     } catch (e) {
       setError(e)
       lock.current = false
@@ -270,10 +272,10 @@ export function Send({ run, crmResult, onDone }) {
   const [preview, setPreview] = useState(null)
   const [pError, setPError] = useState(null)
   const [open, setOpen] = useState(false)
-  const [going, setGoing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const lock = useRef(false)
+  useWait(busy, { process: open ? 'zoho' : 'save', run, line: false })
 
   const loadPreview = useCallback(() => {
     setPError(null)
@@ -294,7 +296,6 @@ export function Send({ run, crmResult, onDone }) {
       const r = await api(`/api/runs/${id}/crm/connect`, { method: 'POST' })
       const url = r?.authorize_url
       if (!url || !/^https:\/\/accounts\.zoho\.in\//.test(url)) throw new Error('The Zoho sign-in link was not valid.')
-      setGoing(true)
       window.location.assign(url)
     } catch (e) {
       setError(e)
@@ -308,8 +309,8 @@ export function Send({ run, crmResult, onDone }) {
     setBusy(true)
     setError(null)
     try {
-      await api(`/api/runs/${id}/crm/skip`, { method: 'POST', body: { actor: personName() || '' } })
-      onDone()
+      const r = await api(`/api/runs/${id}/crm/skip`, { method: 'POST', body: { actor: personName() || '' } })
+      onDone(r.run)
     } catch (e) {
       setError(e)
       lock.current = false
@@ -317,7 +318,6 @@ export function Send({ run, crmResult, onDone }) {
     }
   }
 
-  if (going) return <Loading process="zoho" run={run} />
   const fields = preview?.lead?.fields || {}
   const keys = [...FIELD_ORDER.filter((k) => k in fields), ...Object.keys(fields).filter((k) => !FIELD_ORDER.includes(k))]
   const state = RESULT_STATES[crmResult]
@@ -545,17 +545,18 @@ export default function Decision({ runId }) {
   const location = useLocation()
   const navigate = useNavigate()
   const crmResult = new URLSearchParams(location.search).get('crm')
-  const { data: run, error, loading, reload } = useApi(`/api/runs/${encodeURIComponent(runId)}`)
+  const { data: run, error, reload, set } = useApi(`/api/runs/${encodeURIComponent(runId)}`)
 
-  const refresh = useCallback(() => {
-    // After a decision or "finish without sending": drop any ?crm= and read the run again.
+  // After a decision or "finish without sending": the answer carried the analysis as it is
+  // now. Any ?crm= has done its work.
+  const refresh = useCallback((now) => {
     decisionMade()
     if (crmResult) navigate(location.pathname, { replace: true })
-    reload()
-  }, [crmResult, location.pathname, navigate, reload])
+    set(now)
+  }, [crmResult, location.pathname, navigate, set])
 
   if (error) return <PageFailure error={error} onRetry={reload} />
-  if (!run || loading) return <Loading process={crmResult ? 'back' : 'open'} run={run} />
+  if (!run) return <Loading process={crmResult ? 'back' : 'open'} run={run} />
   if (['queued', 'running', 'failed', 'stopped'].includes(run.status)) return <Navigate to={`/runs/${encodeURIComponent(runId)}`} replace />
 
   const readOnlyNote = !signedIn && (

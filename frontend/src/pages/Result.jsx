@@ -3,11 +3,12 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import Edge from '../components/Edge'
-import EmailDrafts from '../components/EmailDrafts'
+import EmailDrafts, { draftRoles, noDrafts } from '../components/EmailDrafts'
 import { useMenu } from '../components/Menu'
 import PastBanner from '../components/PastBanner'
 import { ErrorState } from '../components/States'
 import Status from '../components/Status'
+import { Late } from '../components/Wait'
 import { useSession } from '../lib/backend'
 import { OUTCOMES, fullDate, longDate, plural, safeUrl, sentence } from '../lib/format'
 import { useApi } from '../lib/useApi'
@@ -179,19 +180,20 @@ function FirstCall({ org, questions }) {
 const DRAFTED = ['Pursue', 'Qualify Further']
 
 function Conversation({ run }) {
-  const { data, error, loading, reload } = useApi(`/api/runs/${encodeURIComponent(run.run_id)}/outreach`)
+  const outreach = useApi(`/api/runs/${encodeURIComponent(run.run_id)}/outreach`)
+  const { data, error, loading, reload } = outreach
   const [open, setOpen] = useState(false)
   if (error?.status === 404) return null // an analysis from before drafts were saved
-  const roles = (data?.decision_makers || []).filter((d) => d.emails?.length)
+  const roles = draftRoles(data)
   const count = roles.reduce((n, d) => n + d.emails.length, 0)
-  let title = 'Loading the email drafts'
+  let title = 'Email drafts'
   let text = null
   if (count) {
     title = `${count} email ${plural(count, 'draft')} for ${roles.length} ${plural(roles.length, 'role')}`
     text = 'Written from the confirmed findings, ready for you to edit.'
   } else if (data) {
     title = 'No email drafts for this prospect'
-    text = data.status === 'not_generated' ? 'The drafts didn\u2019t pass every check, so they aren\u2019t shown.' : 'None were saved with this analysis.'
+    text = noDrafts(data)
   }
   return (
     <section className="res-sec">
@@ -205,6 +207,7 @@ function Conversation({ run }) {
             <p className="mailrow-t">{title}</p>
             {text && <p className="mailrow-d">{text}</p>}
           </div>
+          {!data && <Late on label="Loading the email drafts" />}
           {count > 0 && (
             <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}>
               View email drafts
@@ -212,7 +215,7 @@ function Conversation({ run }) {
           )}
         </div>
       )}
-      {count > 0 && <EmailDrafts open={open} onClose={() => setOpen(false)} org={run.org_name} roles={roles} contacts={data.contacts} />}
+      {count > 0 && <EmailDrafts open={open} onClose={() => setOpen(false)} org={run.org_name} outreach={outreach} />}
     </section>
   )
 }

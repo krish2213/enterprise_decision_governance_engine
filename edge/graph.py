@@ -121,14 +121,16 @@ def default_analyse(org_name: str, principal_name: str, run_id: str, repo) -> No
     main(org_name, principal_name, run_id=run_id, repo=repo)
 
 
-def _score_and_verdict(repo, run_id: str) -> tuple[float | None, str | None]:
+DECIDED_ON = ("outcome", "pipeline", "review")  # the artifacts a decision reads
+
+
+def _score_and_verdict(a: dict) -> tuple[float | None, str | None]:
     """What the decision record stores: the outcome (no score) for runs after decision
-    0012; the reviewed score and classification for runs scored with rubric v1."""
-    outcome = repo.get_artifact(run_id, "outcome")
-    if outcome:
-        return None, outcome.get("outcome")
-    review = repo.get_artifact(run_id, "review") or {}
-    pipeline = repo.get_artifact(run_id, "pipeline") or {}
+    0012; the reviewed score and classification for runs scored with rubric v1. `a`: the
+    run's artifacts by name (DECIDED_ON)."""
+    if a.get("outcome"):
+        return None, a["outcome"].get("outcome")
+    review, pipeline = a.get("review") or {}, a.get("pipeline") or {}
     score = review.get("reviewed_score", (pipeline.get("scores") or {}).get("reviewed_score"))
     verdict = review.get("classification", pipeline.get("classification"))
     return score, verdict
@@ -145,7 +147,10 @@ def build_lead(repo, run_id: str, org_name: str):
     outcome = repo.get_artifact(run_id, "outcome") or {}
     override = repo.get_artifact(run_id, "override")
     contacts = repo.get_artifact(run_id, "contacts") or {}
-    score, verdict = (None, None) if outcome else _score_and_verdict(repo, run_id)
+    score, verdict = (None, None)
+    if not outcome:  # rubric v1
+        review = repo.get_artifact(run_id, "review")
+        score, verdict = _score_and_verdict({"pipeline": pipeline, "review": review})
     run = repo.get_run(run_id)
     view = result_view.load(repo, run, links=[])
     parts = lead_parts(
@@ -252,11 +257,9 @@ class Workflow:
         return {"decision": decision}
 
     def _set_crm_status(self, run_id: str, crm: dict) -> None:
-        pipeline = self.repo.get_artifact(run_id, "pipeline")
-        if not isinstance(pipeline, dict):
-            return
-        pipeline["crm"] = {**(pipeline.get("crm") or {}), **crm}
-        self.repo.save_artifact(run_id, "pipeline", pipeline)
+        self.repo.change_artifact(
+            run_id, "pipeline", lambda p: {**p, "crm": {**(p.get("crm") or {}), **crm}}
+        )
 
     def _wait_for_login(self, state: RunState) -> dict:
         run_id = state["run_id"]
@@ -438,40 +441,37 @@ class Workflow:
         run = self.repo.get_run(run_id)
         if run is None:
             raise RunNotFound("Run not found.")
-        if run["status"] != AWAITING or self.repo.get_decision(run_id) is not None:
+        if run["status"] != AWAITING:
             raise DecisionConflict("This run is not awaiting approval.")
         if not self.is_waiting(run_id):
             raise DecisionConflict(
                 "This run is not awaiting approval: its workflow checkpoint is missing."
             )
 
-        score, verdict = _score_and_verdict(self.repo, run_id)
-        override = self._override(run_id, decision, verdict, override_outcome, override_reason)
-        check = (self.repo.get_artifact(run_id, "pipeline") or {}).get("check_status")
+        saved = self.repo.artifacts_for([run_id], DECIDED_ON).get(run_id, {})
+        score, verdict = _score_and_verdict(saved)
+        override = self._override(saved, decision, verdict, override_outcome, override_reason)
+        check = (saved.get("pipeline") or {}).get("check_status")
         final = override["outcome"] if override else verdict
-        if not self.repo.record_decision(run_id, decision, actor, reason, score, final):
-            raise DecisionConflict("This run is not awaiting approval: it was already decided.")
         detail = {"reason": reason, "score": score, "verdict": final, "check_status": check}
         if override:
             override |= {"actor": actor, "check_status": check}
-            self.repo.save_artifact(run_id, "override", override)
             detail["override"] = {k: override[k] for k in ("original", "outcome", "reason")}
-        self.repo.add_audit(
-            run_id, "approved" if decision == "approve" else "rejected", actor, detail
-        )
+        event = "approved" if decision == "approve" else "rejected"
+        if not self.repo.record_decision(
+            run_id, decision, actor, reason, score, final, override, (event, detail)
+        ):
+            raise DecisionConflict("This run is not awaiting approval: it was already decided.")
         payload = {"decision": decision, "actor": actor, "reason": reason}
-        final = self.graph.invoke(Command(resume=payload), self._config(run_id))
-        crm = final.get("crm") or {}
-        if self.waiting_for_crm(run_id):
-            crm = {"status": "awaiting_crm_login"}
-        return {
-            "run_id": run_id,
-            "decision": decision,
-            "status": (self.repo.get_run(run_id) or {}).get("status"),
-            "crm": crm,
-        }
+        # "exit": one checkpoint at the next stop, not one per step (fewer database calls).
+        after = self.graph.invoke(Command(resume=payload), self._config(run_id), durability="exit")
+        if after.get("__interrupt__"):  # it stopped again, at the Zoho sign-in
+            status, crm = APPROVED, {"status": "awaiting_crm_login"}
+        else:
+            status, crm = after.get("status"), after.get("crm") or {}
+        return {"run_id": run_id, "decision": decision, "status": status, "crm": crm}
 
-    def _override(self, run_id, decision, verdict, to, reason) -> dict | None:
+    def _override(self, saved, decision, verdict, to, reason) -> dict | None:
         """The checked override, or None when the approver keeps the outcome."""
         from edge.outcome import OUTCOMES
 
@@ -481,7 +481,7 @@ class Workflow:
             return None
         if decision != "approve":
             raise DecisionRefused("Only an approval can override the outcome.")
-        if self.repo.get_artifact(run_id, "outcome") is None:
+        if not saved.get("outcome"):
             raise DecisionRefused("Runs scored with rubric v1 have no outcome to override.")
         if to not in OUTCOMES:
             raise DecisionRefused(f"The override must be one of: {', '.join(OUTCOMES)}.")

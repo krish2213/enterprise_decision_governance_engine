@@ -1,17 +1,21 @@
 import { ArrowRight, Plus, RotateCcwClock } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
 import Edge from '../components/Edge'
+import Loading from '../components/Loading'
 import PageFailure from '../components/PageFailure'
 import PastAnalyses, { pastLinkId } from '../components/PastAnalyses'
-import { StateBlock } from '../components/States'
+import { ErrorState, StateBlock } from '../components/States'
 import Status from '../components/Status'
+import { BusyButton, Late, Turning } from '../components/Wait'
 import { useSession } from '../lib/backend'
 import { percent, sentence, shortDate } from '../lib/format'
 import { checkWords } from '../lib/plain'
 import { ACTIVE, DECIDED, NOT_RECORDED, whyWords } from '../lib/runWords'
 import { usePaged } from '../lib/usePaged'
+import { useSearchBox } from '../lib/useSearchBox'
+import { useLate } from '../lib/waits'
 
 const PAGE = 10
 const CONTROLS_MIN = 6 // fewer prospects than this: no search or filters (the server agrees)
@@ -134,19 +138,28 @@ function prospectsOf(bodies) {
   })
 }
 
-function Controls({ text, onText, filter, counts, onFilter }) {
+// `waiting`: what the next list is for, 'search' or a filter.
+function Controls({ text, onText, filter, counts, onFilter, waiting }) {
+  const late = useLate(Boolean(waiting))
   return (
     <div className="rc">
       <div className="rc-q">
         <label className="label" htmlFor="rq">
           Search by company name
         </label>
-        <input id="rq" className="field" type="search" autoComplete="off" value={text} onChange={(e) => onText(e.target.value)} />
+        <div className="q-in">
+          <input id="rq" className="field" type="search" autoComplete="off" value={text} onChange={(e) => onText(e.target.value)} />
+          <Late on={waiting === 'search'} label="Searching" />
+        </div>
       </div>
       <div className="chips" role="group" aria-label="Show">
         {FILTERS.map(([k, label]) => (
           <button key={k} type="button" className={`chip${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => onFilter(k)}>
-            {label} <span className="num">{counts?.[k] ?? 0}</span>
+            {label}{' '}
+            <span className={`num chip-n${late && waiting === k ? ' wait' : ''}`}>
+              <span>{counts?.[k] ?? 0}</span>
+              {late && waiting === k && <Turning size={16} />}
+            </span>
           </button>
         ))}
       </div>
@@ -164,30 +177,19 @@ export default function Runs() {
   const panel = params.get('panel')
   const panelFor = params.get('for') || ''
   const shown = Math.max(PAGE, Math.min(100, Number(params.get('n')) || PAGE))
-  // keep: the search box and the filters stay put (and focused) while the next list loads.
-  const list = usePaged(`/api/runs?filter=${chosen || 'default'}${q ? `&q=${encodeURIComponent(q)}` : ''}`, { first: shown, step: PAGE, keep: true })
+  const list = usePaged(`/api/runs?filter=${chosen || 'default'}${q ? `&q=${encodeURIComponent(q)}` : ''}`, { first: shown, step: PAGE })
   const head = list.head
   const items = prospectsOf(list.bodies)
   const readOnly = head ? head.read_only : !signedIn
   const badZohoLink = params.get('crm') === 'invalid_state'
   const controls = (head?.overall?.all ?? 0) >= CONTROLS_MIN
 
-  // The search box follows the address (Back), and the address follows the box after a
-  // short pause, without adding a history entry per key.
-  const [text, setText] = useState(q)
-  const sent = useRef(q) // what the box itself put in the address: never typed over
-  useEffect(() => {
-    if (q !== sent.current) setText(q)
-    sent.current = q
-  }, [q])
-  useEffect(() => {
-    if (text.trim() === q) return undefined
-    const t = setTimeout(() => {
-      sent.current = text.trim()
-      update({ q: text.trim() || null, n: null })
-    }, 300)
-    return () => clearTimeout(t)
-  }, [text])
+  const [asked, setAsked] = useState('search') // what the person changed last
+  const [text, setText] = useSearchBox(q, (words) => {
+    setAsked('search')
+    update({ q: words || null, n: null })
+  })
+  const shownQ = new URLSearchParams(list.of?.split('?')[1]).get('q') // the search on show
 
   function update(changes, { push = false, state } = {}) {
     const next = new URLSearchParams(params)
@@ -209,15 +211,11 @@ export default function Runs() {
     else update({ panel: null, for: null })
   }
 
-  const filter = head?.filter || chosen || 'all'
+  const filter = chosen || head?.filter || 'all'
   const empty = head && !items.length
 
-  if (list.error) {
-    return (
-      <main id="main">
-        <PageFailure error={list.error} onRetry={list.reload} />
-      </main>
-    )
+  if (!head) {
+    return <main id="main">{list.error ? <PageFailure error={list.error} onRetry={list.reload} /> : <Loading process="prospects" />}</main>
   }
 
   return (
@@ -237,7 +235,7 @@ export default function Runs() {
           <span>That Zoho sign-in link was not valid or was already used. Nothing was sent. Open the analysis to connect again.</span>
         </p>
       )}
-      {head && readOnly && (
+      {readOnly && (
         <p className="notice">
           <Status is="info" size={24} />
           <span>
@@ -245,21 +243,20 @@ export default function Runs() {
           </span>
         </p>
       )}
-      {controls && <Controls text={text} onText={setText} filter={filter} counts={head?.counts} onFilter={(k) => update({ show: k, n: null })} />}
-      {list.loading && !head && (
-        <div aria-busy="true" aria-label="Loading analyses">
-          {[0, 1].map((i) => (
-            <section key={i} className="pros">
-              <div className="skel" style={{ width: '30%', height: 32 }} />
-              <div className="trio">
-                {[0, 1, 2].map((c) => (
-                  <div key={c} style={{ height: 110 }} />
-                ))}
-              </div>
-            </section>
-          ))}
-        </div>
+      {controls && (
+        <Controls
+          text={text}
+          onText={setText}
+          filter={filter}
+          counts={head.counts}
+          waiting={list.loading ? asked : null}
+          onFilter={(k) => {
+            setAsked(k)
+            update({ show: k, n: null })
+          }}
+        />
       )}
+      {list.error && <ErrorState error={list.error} onRetry={list.reload} />}
       {empty && (head.overall?.all ?? 0) === 0 && (
         <StateBlock
           mark="waiting"
@@ -279,7 +276,7 @@ export default function Runs() {
         <StateBlock
           mark="notConfirmed"
           title="No prospect matches"
-          text={q ? `No company name contains \u201c${q}\u201d here.` : 'No prospect is in this group.'}
+          text={shownQ ? `No company name contains \u201c${shownQ}\u201d here.` : 'No prospect is in this group.'}
           action={
             <button type="button" className="btn btn-sm" onClick={() => update({ q: null, show: 'all', n: null })}>
               Show all prospects
@@ -287,7 +284,7 @@ export default function Runs() {
           }
         />
       )}
-      <div aria-busy={Boolean(head) && list.loading}>
+      <div aria-busy={list.loading}>
         {items.map((i) => (
           <Prospect key={i.prospect.key} {...i} signedIn={signedIn} onPast={openPanel} />
         ))}
@@ -298,9 +295,9 @@ export default function Runs() {
         </p>
       )}
       {list.hasMore && (
-        <button type="button" className="btn" style={{ marginTop: 8 }} onClick={list.more} disabled={list.loadingMore || list.loading}>
-          {list.loadingMore ? 'Loading' : 'Show more prospects'}
-        </button>
+        <BusyButton small style={{ marginTop: 8 }} onClick={list.more} busy={list.loadingMore} disabled={list.loading}>
+          Show more prospects
+        </BusyButton>
       )}
       {panel && <PastAnalyses key={pastLinkId(panel, panelFor)} name={panel} seller={panelFor} signedIn={signedIn} onClose={closePanel} />}
     </main>

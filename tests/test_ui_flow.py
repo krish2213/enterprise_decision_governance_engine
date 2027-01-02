@@ -41,9 +41,9 @@ def test_finish_without_sending_ends_an_approved_run(crm_setup, repo):  # noqa: 
     r = web.post(f"/api/runs/{run_id}/crm/skip", json={"actor": "Priya", "reason": "Later"})
     body = r.get_json()
     assert r.status_code == 200 and body["status"] == "completed"
-    assert body["final"]["crm"]["result"] == "not_sent"
-    assert body["final"]["words"]["zoho"]["line"] == "The team chose not to sync"
-    assert body["final"]["decision"]["actor"] == "Priya" and body["final"]["finished"]
+    assert body["run"]["final"]["crm"]["result"] == "not_sent"
+    assert body["run"]["final"]["words"]["zoho"]["line"] == "The team chose not to sync"
+    assert body["run"]["final"]["decision"]["actor"] == "Priya" and body["run"]["final"]["finished"]
     last = repo.list_audit(run_id)[-1]
     assert last["event"] == "crm_not_sent" and last["actor"] == "Priya"
     # The old sign-in link can no longer send it, and nothing reached Zoho.
@@ -88,7 +88,7 @@ def test_with_zoho_off_approval_already_finished_without_sending(repo, db_url, m
         c.post(f"/api/runs/{run_id}/approve", json={"actor": "Priya"}, headers=H)
         body = c.post(f"/api/runs/{run_id}/crm/skip", json={"actor": "Priya"}, headers=H).get_json()
         assert body["already_finished"] and body["status"] == "completed"
-        assert body["final"]["crm"]["result"] == "not_sent"
+        assert body["run"]["final"]["crm"]["result"] == "not_sent"
     finally:
         api.app.config.pop("EDGE_REPO", None)
         graph.reset_checkpointers()
