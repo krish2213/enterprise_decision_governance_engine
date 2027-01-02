@@ -2306,9 +2306,6 @@ svg {
   top: 50%;
   width: 2px;
   height: 100%;
-  background: var(--ink);
-}
-.started.live li::before {
   background: var(--orange);
 }
 .started-i {

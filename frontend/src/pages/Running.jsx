@@ -89,7 +89,7 @@ function Ring({ small }) {
   )
 }
 
-function Graph({ map: { st, again, returned }, live, stopped }) {
+function Graph({ map: { st, again, returned }, stopped }) {
   const reached = (k) => ['fin', 'run', 'bad', 'cut'].includes(st[k])
   const lines = EDGES.map(([a, b, d]) => {
     const back = a === 'researcher' // the way back is taken only when the claims are checked again
@@ -120,7 +120,7 @@ function Graph({ map: { st, again, returned }, live, stopped }) {
                 {s === 'run' && <Ring />}
                 {(s === 'fin' || s === 'bad') && (
                   <span className="tk node-tick">
-                    <Status is={s === 'bad' ? 'rejected' : 'confirmed'} size={24} tone={s === 'fin' && live ? 'orange' : undefined} />
+                    <Status is={s === 'bad' ? 'rejected' : 'confirmed'} size={24} tone={s === 'fin' ? 'orange' : undefined} />
                   </span>
                 )}
               </div>
@@ -172,13 +172,13 @@ function Feed({ items, live }) {
 }
 
 // One row per agent that started, in the map's order and with its names.
-function Started({ p, st, live }) {
+function Started({ p, st }) {
   const at = Object.fromEntries((p.agent_times || []).map((t) => [t.agent, t.started_at]))
   at.cross_check = (p.stages || []).find((s) => s.key === 'cross_check')?.started_at
   const rows = NODES.filter((n) => at[n.key])
   if (!rows.length) return <p className="muted">No agent has started yet.</p>
   return (
-    <ol className={`started${live ? ' live' : ''}`}>
+    <ol className="started">
       {rows.map((n) => {
         const AgentIcon = AGENT_ICONS[n.key] || FileText
         const s = st[n.key]
@@ -438,7 +438,7 @@ export default function Running({ runId, run, first, onFinished }) {
         </div>
       </section>
       <div className="pad run-body">
-        <Graph map={map} live={running} stopped={state === 'stopped'} />
+        <Graph map={map} stopped={state === 'stopped'} />
         <div className="bot">
           <section aria-labelledby="live-h">
             <div className="feed-h">
@@ -456,7 +456,7 @@ export default function Running({ runId, run, first, onFinished }) {
               <h2 id="started-h">Agents started</h2>
             </div>
             <div className="started-box">
-              <Started p={p} st={map.st} live={running} />
+              <Started p={p} st={map.st} />
             </div>
           </aside>
         </div>

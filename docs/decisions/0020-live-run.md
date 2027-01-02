@@ -23,8 +23,8 @@ analyses, lost connection).
 - **Connection.** Offline, the clock and the halves hold at the last known moment. A server
   that answers with an error is never shown as an analysis still running. The page checks at
   once when the browser is online again or the tab is shown.
-- **After an ending, ticks turn ink.** The pictures show them orange; the written rule
-  (nothing orange except the logo half and the main button) wins.
+- **After an ending, the activity list has no orange.** The ticks on the agent map and the
+  lines between the agents in Agents started stay orange, as in frames 04, 04c and 04d.
 - **Red #D11F2F** marks the failed agent and refused lines on this page, as in the design, as
   an outline or an icon, never a fill.
 
