@@ -1,4 +1,4 @@
-"""frontend/src/index.css: a top-level class or keyframe name is defined once.
+"""frontend/src: one icon set, and in index.css a top-level class or keyframe name is defined once.
 
 Two pages once shared `.big` (the sign-in mark and the board percentage): the sign-in
 rules moved the board's numbers off the board and hid them on phones. A second rule for
@@ -63,3 +63,18 @@ def test_the_check_catches_a_second_definition():
     classes, frames = top_level_names(css)
     assert _twice(classes) == {".big": [3, 4]}  # not the descendant or the media override
     assert list(_twice(frames)) == ["bh"]
+
+
+# The mark's two halves, the live map's lines, and the gauge and charts. Every other icon
+# comes from lucide-react.
+DRAWN = {"components/EdgeMark.jsx", "pages/Running.jsx", "pages/Result.jsx"}
+
+
+def test_no_icon_is_drawn_by_hand():
+    src = CSS.parent
+    found = {
+        f.relative_to(src).as_posix()
+        for f in src.rglob("*.js*")
+        if "<path" in f.read_text(encoding="utf-8")
+    }
+    assert found == DRAWN

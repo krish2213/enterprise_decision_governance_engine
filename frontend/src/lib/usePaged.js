@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { api } from './api'
+import { PAGE_MS } from './opening'
 
 const join = (base, offset, limit) => `${base}${base.includes('?') ? '&' : '?'}offset=${offset}&limit=${limit}`
 
@@ -19,7 +20,7 @@ export function usePaged(base, { first = 20, step = 20, skip = false } = {}) {
     const mine = ++gen.current
     const ctrl = new AbortController()
     setState({ bodies: [], error: null, loading: true, loadingMore: false, moreError: null })
-    api(join(base, 0, firstRef.current), { signal: ctrl.signal })
+    api(join(base, 0, firstRef.current), { signal: ctrl.signal, timeout: PAGE_MS })
       .then((body) => {
         if (mine === gen.current) setState((s) => ({ ...s, bodies: [body], loading: false }))
       })

@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { signOut } from '../lib/api'
-import { useBackend, useSession } from '../lib/backend'
+import { useBackend, useOnline, useSession } from '../lib/backend'
+import { useOpening } from '../lib/opening'
+import Bell from './Bell'
 import Loading from './Loading'
-import { ActionButton, StateBlock } from './States'
+import { useMenu } from './Menu'
+import PageFailure, { PageBoundary } from './PageFailure'
+import { StateBlock, TryAgain } from './States'
 
 export function initials(name) {
   const parts = String(name || '')
@@ -19,21 +22,8 @@ export function initials(name) {
 
 function Account() {
   const { name, signedIn } = useSession()
-  const [open, setOpen] = useState(false)
-  const box = useRef(null)
+  const { open, box, button, toggle, close } = useMenu()
   const navigate = useNavigate()
-  useEffect(() => {
-    if (!open) return undefined
-    const close = (e) => {
-      if (e.key === 'Escape' || (e.type === 'mousedown' && !box.current?.contains(e.target))) setOpen(false)
-    }
-    document.addEventListener('keydown', close)
-    document.addEventListener('mousedown', close)
-    return () => {
-      document.removeEventListener('keydown', close)
-      document.removeEventListener('mousedown', close)
-    }
-  }, [open])
   if (!signedIn) {
     return (
       <p className="acc">
@@ -45,11 +35,11 @@ function Account() {
   }
   return (
     <div className="acc" ref={box}>
-      <button type="button" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((o) => !o)}>
+      <button ref={button} type="button" aria-label={`Account: ${name}`} aria-expanded={open} onClick={toggle}>
         <span className="initials" aria-hidden="true">
           {initials(name)}
         </span>
-        {name}
+        <span className="accn">{name}</span>
       </button>
       {open && (
         <div className="acc-menu">
@@ -57,7 +47,7 @@ function Account() {
             type="button"
             onClick={() => {
               signOut()
-              setOpen(false)
+              close()
               navigate('/signin')
             }}
           >
@@ -70,57 +60,70 @@ function Account() {
 }
 
 export function Header() {
-  return (
-    <header className="top pad">
-      <Link to="/runs" className="logo" aria-label="edge home">
-        <img src="/brand/edge-logo-light.svg" alt="edge" />
-      </Link>
-      <nav className="nav" aria-label="Main">
-        <NavLink to="/runs">Runs</NavLink>
-        <NavLink to="/new">New analysis</NavLink>
-        <NavLink to="/audit">Audit log</NavLink>
-      </nav>
-      <Account />
-    </header>
-  )
-}
-
-// Every page but sign in: the header, then the page once the server answers. While it
-// wakes, the loading screen; after 3 minutes, "The server isn't answering".
-export default function Shell() {
-  const { state, elapsed, retry } = useBackend()
-  if (state !== 'ready') {
-    if (state === 'unreachable') {
-      return (
-        <>
-          <a className="skip" href="#main">
-            Skip to content
-          </a>
-          <Header />
-          <main id="main" className="pad state-page">
-            <StateBlock
-              mark="notProven"
-              title={'The server isn\u2019t answering'}
-              text={`It has been ${Math.max(3, Math.round(elapsed / 60))} minutes. It may be restarting.`}
-              action={
-                <ActionButton icon="replace" onClick={retry}>
-                  Try again
-                </ActionButton>
-              }
-            />
-          </main>
-        </>
-      )
-    }
-    return <Loading process="wake" />
-  }
+  const { signedIn } = useSession()
+  const { opening } = useOpening()
   return (
     <>
       <a className="skip" href="#main">
         Skip to content
       </a>
+      <header className="top pad">
+        <Link to="/runs" className="logo" aria-label="edge home">
+          <img src="/brand/edge-logo-light.svg" alt="edge" />
+        </Link>
+        <nav className="nav" aria-label="Main">
+          <NavLink to="/runs">Prospects</NavLink>
+          <NavLink to="/new">New analysis</NavLink>
+          <NavLink to="/audit">Audit log</NavLink>
+        </nav>
+        {signedIn && <Bell />}
+        <Account />
+      </header>
+      <div className="line-at" role="status">
+        {opening && (
+          <div className="line">
+            <span className="sr-only">Opening the analysis</span>
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+const OFFLINE = { kind: 'network', offline: true }
+
+// Every page but sign in: the header, then the page once the server answers. While it
+// wakes, the waking screen; after 3 minutes, "edge isn't answering", still trying.
+export default function Shell() {
+  const { state, retry } = useBackend()
+  const { forget } = useOpening()
+  const online = useOnline()
+  const { pathname } = useLocation()
+  if (state !== 'ready') {
+    if (online && state !== 'unreachable') return <Loading process="wake" />
+    return (
+      <>
+        <Header />
+        {online ? (
+          <main id="main" className="pad state-page">
+            <StateBlock mark="notConfirmed" title={'{edge} isn\u2019t answering'} text="It may be restarting. This page tries again on its own." action={<TryAgain onClick={retry} />} />
+          </main>
+        ) : (
+          <main id="main">
+            <PageFailure error={OFFLINE} onRetry={retry} />
+          </main>
+        )}
+      </>
+    )
+  }
+  return (
+    <>
       <Header />
-      <Outlet />
+      <PageBoundary key={pathname} onRetry={forget}>
+        <div className="page-in">
+          <Outlet />
+        </div>
+      </PageBoundary>
     </>
   )
 }

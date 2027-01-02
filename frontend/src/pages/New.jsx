@@ -1,14 +1,18 @@
+import { ArrowRight, FileText, Upload, X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
 import Dialog from '../components/Dialog'
-import { Icon, Proven } from '../components/Icon'
 import Loading from '../components/Loading'
 import { StateBlock } from '../components/States'
-import { api, friendlyMessage, personName } from '../lib/api'
+import Status from '../components/Status'
+import { api, personName } from '../lib/api'
 import { useSession } from '../lib/backend'
+import { errorWords } from '../lib/errorWords'
 import { plural } from '../lib/format'
 
+// Refusals whose own title says more than "The analysis did not start".
+const TITLED = ['active_run', 'run_cap', 'quota', 'files_gone']
 const ACCEPT = '.pdf,.txt,application/pdf,text/plain'
 
 function readLine(read) {
@@ -52,7 +56,7 @@ function DropArea({ id, describedBy, busy, busyName, multiple, onFiles, empty, c
       {busy ? (
         <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 16, width: '100%' }} role="status">
           <span className="scan" style={{ position: 'relative', overflow: 'hidden', display: 'block' }}>
-            <Icon name="doc" size={40} width={1.5} />
+            <FileText size={40} />
           </span>
           <div style={{ flex: 1 }}>
             <p style={{ fontWeight: 600 }}>Reading {busyName}</p>
@@ -72,7 +76,7 @@ function Chooser({ pick, describedBy, text = 'Choose a file' }) {
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px 18px' }}>
       <button type="button" className="btn btn-sm" onClick={pick} aria-describedby={describedBy}>
-        <Icon name="upload" />
+        <Upload size={20} />
         {text}
       </button>
       <p className="muted">or drop it here. PDF or text.</p>
@@ -110,7 +114,7 @@ function Docs({ side, id, describedBy, files, setFiles }) {
               <ul>
                 {files.map((f) => (
                   <li key={f.id}>
-                    <Proven size={28} />
+                    <Status is="confirmed" size={28} />
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <p className="wrap-any" style={{ fontWeight: 600 }}>
                         {f.name}
@@ -125,14 +129,14 @@ function Docs({ side, id, describedBy, files, setFiles }) {
                       aria-label={`Remove ${f.name}`}
                       onClick={() => setFiles((prev) => prev.filter((x) => x.id !== f.id))}
                     >
-                      <Icon name="trash" />
+                      <X size={20} />
                       Remove
                     </button>
                   </li>
                 ))}
               </ul>
               <button type="button" className="btn btn-sm" onClick={pick} aria-describedby={describedBy}>
-                <Icon name="upload" />
+                <Upload size={20} />
                 Add another
               </button>
             </div>
@@ -143,11 +147,7 @@ function Docs({ side, id, describedBy, files, setFiles }) {
       </DropArea>
       {fail && (
         <div style={{ marginTop: 12 }}>
-          <StateBlock
-            mark="fail"
-            title={fail.error.kind === 'no_text' ? 'This file has no readable text' : `${fail.name} was not added`}
-            text={friendlyMessage(fail.error)}
-          />
+          <StateBlock {...errorWords(fail.error)} {...(fail.error.kind === 'no_text' ? null : { title: `${fail.name} was not added` })} />
         </div>
       )}
     </>
@@ -185,7 +185,7 @@ export default function New() {
     return (
       <main id="main" className="pad state-page">
         <StateBlock
-          mark="alert"
+          mark="info"
           title="Sign in to start an analysis"
           text="Starting an analysis and uploading documents need the access code."
           action={
@@ -285,17 +285,8 @@ export default function New() {
       {fail && (
         <div className="pad" style={{ position: 'relative', paddingBottom: 24 }}>
           <StateBlock
-            mark={fail.kind === 'active_run' ? 'running' : 'fail'}
-            title={
-              fail.kind === 'active_run'
-                ? 'Another analysis is running'
-                : fail.kind === 'run_cap' || fail.kind === 'quota'
-                  ? 'Today\u2019s free limit is used up'
-                  : fail.kind === 'files_gone'
-                    ? 'Your files are gone'
-                    : 'The analysis did not start'
-            }
-            text={friendlyMessage(fail)}
+            {...errorWords(fail)}
+            {...(TITLED.includes(fail.kind) ? null : { title: 'The analysis did not start' })}
             action={
               fail.kind === 'active_run' && fail.body?.run_id ? (
                 <Link to={`/runs/${encodeURIComponent(fail.body.run_id)}`} className="btn btn-sm">
@@ -316,7 +307,7 @@ export default function New() {
           </button>
           <button type="button" className="btn btn-start" disabled={!ready} onClick={start}>
             Start analysis
-            <Icon name="arrow" />
+            <ArrowRight size={20} />
           </button>
         </div>
       </div>

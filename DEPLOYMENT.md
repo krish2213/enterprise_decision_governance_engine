@@ -39,7 +39,7 @@ The Zoho redirect URI is `https://edge-business-delta.vercel.app/api/crm/zoho/ca
 
 ## 4. Wake-up behaviour
 Render's free service sleeps after about 15 minutes without requests. Measured cold start: **18 s** to a healthy `/healthz`, database included (2026-12-22, one measurement; Render's own notice says 50 s or more). Render holds the first request open while the instance starts, rather than refusing it.
-- The UI renders at once from Vercel, pings `/api/healthz` on first load (this wakes Render early), and shows the loading screen ("Waking up the server") with the elapsed time. After 3 minutes it says "The server isn't answering", with Try again.
+- The UI renders at once from Vercel, pings `/api/healthz` on first load (this wakes Render early), and shows "Getting edge ready". After 3 minutes it says "edge isn't answering", with Try again, and keeps trying every 30 seconds while the page is visible. A phone sees only the phone screen and does not wake Render.
 - While a run is in progress the UI polls every few seconds, which keeps the service awake.
 - For a demo, open the site a minute before you need it.
 - No keep-alive pinger: it would burn free hours for nothing at 2–3 demos a day.

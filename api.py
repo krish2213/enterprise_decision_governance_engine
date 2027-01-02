@@ -129,15 +129,23 @@ SERVER_ERROR = "Something went wrong on our side. Please try again."
 @app.errorhandler(Exception)
 def _unexpected(e):
     """An error nobody planned for: a plain message, and the row in the error log. Only
-    a signed-in user gets the row's id, and only when the row was really saved."""
+    a signed-in user gets the row's id, and only when the row was really saved, with the
+    run in the address when there is such a run."""
     from werkzeug.exceptions import HTTPException
 
     if isinstance(e, HTTPException):
         return e
-    error_id = log_error("request", "api", e, {"path": request.path}, repo=_repo())["error_id"]
+    run_id = (request.view_args or {}).get("run_id")
+    try:
+        known = bool(run_id) and _repo().get_run(run_id) is not None
+    except Exception:  # the database is the problem: the first error is the one to record
+        logger.exception("could not look up the run of a failed request")
+        known = False
+    context = {"path": request.path} | ({"run_id": run_id} if known else {})
+    error_id = log_error("request", "api", e, context, repo=_repo())["error_id"]
     body = {"success": False, "error": SERVER_ERROR}
     if error_id is not None and _owner():
-        body["error_id"] = error_id
+        body |= {"error_id": error_id} | ({"run_id": run_id} if known else {})
     return jsonify(body), 500
 
 

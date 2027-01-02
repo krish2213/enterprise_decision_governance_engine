@@ -1,10 +1,13 @@
+import { Eye, EyeOff } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 
-import { Icon } from '../components/Icon'
+import Edge from '../components/Edge'
+import EdgeMark from '../components/EdgeMark'
 import Loading from '../components/Loading'
-import { friendlyMessage, signIn, verifyCode } from '../lib/api'
+import { signIn, verifyCode } from '../lib/api'
 import { useBackend } from '../lib/backend'
+import { friendlyMessage } from '../lib/errorWords'
 
 // Whether any run was made public: the link to sample runs shows only then.
 function usePublicRuns(ready) {
@@ -60,15 +63,12 @@ export default function SignIn() {
     <main style={{ position: 'relative', minHeight: '100vh', overflow: 'hidden' }}>
       <div className="acut" aria-hidden="true" />
       {/* The two halves of the edge mark, as decoration only. */}
-      <svg className="sign-halves" viewBox="104 48 364 415" aria-hidden="true" focusable="false">
-        <path d="M299 113 A191.5 191.5 0 0 0 138 459 Z" fill="#FFFFFF" />
-        <path className="bh" d="M374 52 A191.5 191.5 0 0 1 212 398 Z" fill="#FF4D2E" />
-      </svg>
+      <EdgeMark box="104 48 364 415" className="sign-halves" dark right={{ className: 'bh' }} />
       <div className="ag">
         <form onSubmit={submit} noValidate style={{ width: '100%', maxWidth: 400 }}>
           <img src="/brand/edge-logo-light.svg" alt="edge" style={{ display: 'block', height: 44, width: 'auto' }} />
           <h1 style={{ margin: '44px 0 0', fontSize: 44, lineHeight: 1.05, letterSpacing: '-0.04em', fontWeight: 600 }}>
-            Sign in to edge
+            Sign in to <Edge />
           </h1>
           <p className="body sign-mb">Know before you pitch.</p>
           <div style={{ height: 30 }} />
@@ -115,7 +115,7 @@ export default function SignIn() {
               onClick={() => setShow((v) => !v)}
             >
               {/* As in the design: the struck-through eye while the code is hidden. */}
-              <Icon name={show ? 'eye' : 'eyeOff'} size={22} width={1.8} />
+              {show ? <Eye size={22} /> : <EyeOff size={22} />}
             </button>
           </div>
           {error && (
@@ -131,12 +131,14 @@ export default function SignIn() {
           </div>
           {!ready && state !== 'unreachable' && (
             <p className="hint" style={{ marginTop: 18 }}>
-              Getting edge ready. You can fill this in meanwhile.
+              Getting <Edge /> ready. You can fill this in meanwhile.
             </p>
           )}
           {state === 'unreachable' && (
             <p className="error-text" style={{ marginTop: 18 }}>
-              {'The server isn\u2019t answering. It may be restarting.'}
+              <span>
+                <Edge /> isn&rsquo;t answering. It may be restarting.
+              </span>
             </p>
           )}
         </form>

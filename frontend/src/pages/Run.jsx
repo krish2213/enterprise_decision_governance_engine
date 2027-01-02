@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import Loading from '../components/Loading'
-import { ErrorState } from '../components/States'
-import { api } from '../lib/api'
+import PageFailure from '../components/PageFailure'
+import { useLineWhile } from '../lib/opening'
+import { useApi } from '../lib/useApi'
 import Result from './Result'
 import Running from './Running'
 
@@ -12,47 +13,27 @@ import Running from './Running'
 const LIVE = ['queued', 'running']
 
 export default function Run({ runId }) {
-  const [run, setRun] = useState(null)
-  const [error, setError] = useState(null)
-  const [showResult, setShowResult] = useState(false)
+  const { data: run, error, loading, reload } = useApi(`/api/runs/${encodeURIComponent(runId)}`)
+  const [wanted, setWanted] = useState(false) // the person asked for the result
+  const opening = wanted && loading
+  const showResult = wanted && !loading
+  useLineWhile(opening && Boolean(run))
 
-  const load = useCallback(
-    async (signal) => {
-      try {
-        const data = await api(`/api/runs/${encodeURIComponent(runId)}`, { signal })
-        setRun(data)
-        setError(null)
-      } catch (e) {
-        if (e?.name !== 'AbortError') setError(e)
-      }
-    },
-    [runId],
-  )
-
+  // The live view stays until the result is here.
+  const openResult = useCallback(() => {
+    setWanted(true)
+    reload()
+  }, [reload])
   useEffect(() => {
-    const ctrl = new AbortController()
-    setRun(null)
-    setShowResult(false)
-    load(ctrl.signal)
-    return () => ctrl.abort()
-  }, [load])
+    if (showResult) window.scrollTo(0, 0)
+  }, [showResult])
 
-  const openResult = useCallback(async () => {
-    setRun(null)
-    await load()
-    setShowResult(true)
-  }, [load])
-
-  if (error && !run) {
-    return (
-      <div className="pad page">
-        <ErrorState error={error} onRetry={() => load()} />
-      </div>
-    )
-  }
+  if (error) return <PageFailure error={error} onRetry={reload} />
   if (!run) return <Loading process="open" />
-  if (LIVE.includes(run.status) && !showResult) {
-    return <Running runId={runId} run={run} onFinished={openResult} />
-  }
-  return <Result run={run} />
+  if (LIVE.includes(run.status) && !showResult) return <Running runId={runId} run={run} onFinished={openResult} />
+  return (
+    <div className={wanted ? 'page-in' : undefined}>
+      <Result run={run} />
+    </div>
+  )
 }

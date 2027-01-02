@@ -1,4 +1,4 @@
-/* edge: the approved design (owner, 2026-12-27). One stylesheet, light theme only.
+/* edge: the approved design (owner, 2027-01-01). One stylesheet, light theme only.
    Ink #14121F on white; orange #FF4D2E only for icons, lines, shapes, focus rings and
    filled buttons with ink text (5.6:1), never white text on orange or small orange text
    on white. Secondary text #565268 (7.4:1), body grey #3D394D, failed #A3243A. */
@@ -7,7 +7,9 @@
 @import '@fontsource/schibsted-grotesk/600.css';
 @import '@fontsource/schibsted-grotesk/700.css';
 @import '@fontsource/newsreader/400.css';
+@import '@fontsource/newsreader/400-italic.css';
 @import '@fontsource/newsreader/500.css';
+@import '@fontsource/outfit/latin-700.css';
 
 :root {
   --ink: #14121f;
@@ -77,6 +79,15 @@ p {
 img,
 svg {
   max-width: 100%;
+}
+.lucide {
+  flex: none;
+}
+/* the product name, at the size and colour of the text around it */
+.eg {
+  font-family: Outfit, var(--font);
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
 .sr-only {
   position: absolute;
@@ -336,14 +347,289 @@ svg {
 .acc-menu button:hover {
   background: var(--panel);
 }
+.accn {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bell {
+  position: relative;
+  margin: 0 -14px 0 auto;
+}
+.bell + .acc {
+  margin-left: 0;
+}
+.bell-b {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+}
+.bell-b:hover,
+.bell-b[aria-expanded='true'] {
+  background: var(--panel);
+}
+.bell-n {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--orange);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 700;
+  text-align: center;
+}
+.bp {
+  position: absolute;
+  top: 50px;
+  right: 0;
+  z-index: 20;
+  width: 320px;
+  max-width: calc(100vw - 48px);
+  background: #fff;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: 0 12px 30px rgba(20, 18, 31, 0.16);
+  animation: bp 0.18s ease-out;
+}
+@keyframes bp {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+.bp-h {
+  padding: 13px 18px;
+  font-weight: 600;
+}
+.bp-none {
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  font-size: 15px;
+  color: var(--muted);
+}
+/* five rows, then it scrolls (the cut sixth shows there is more) */
+.bp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 356px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.bi {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  text-decoration: none;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.bi:hover {
+  color: var(--ink);
+  background: var(--panel);
+}
+.bi:focus-visible {
+  outline-offset: -3px;
+}
+.bi-t {
+  flex: 1;
+  min-width: 0;
+}
+.bi-t strong {
+  display: block;
+  font-weight: 600;
+}
+.bi-t span,
+.bi svg {
+  color: var(--muted);
+}
 @media (max-width: 900px) {
-  .acc {
+  .acc,
+  .bell {
     order: 1;
+  }
+  .accn {
+    display: none;
+  }
+  .bp {
+    right: -56px;
   }
   .top .nav {
     order: 2;
     width: 100%;
   }
+}
+/* the thin line under the header while an analysis opens; at the top once scrolled */
+.line-at {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  height: 0;
+}
+.line {
+  position: relative;
+  height: 3px;
+  overflow: hidden;
+  background: var(--panel-2);
+  animation: line-in 0.15s 0.15s backwards;
+}
+.line::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 30%;
+  background: var(--orange);
+  animation: line 1.2s ease-in-out infinite;
+}
+@keyframes line-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes line {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(334%);
+  }
+}
+.page-in {
+  animation: page-in 0.18s ease-out;
+}
+@keyframes page-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ── when a page can't be shown (design: 05h, 05i, 05j) ── */
+.pf {
+  min-height: calc(100vh - 69px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px 80px;
+  text-align: center;
+}
+.pf > div {
+  max-width: 460px;
+}
+.pf-mark {
+  width: 96px;
+  height: 119px;
+  overflow: visible;
+}
+.pf h1 {
+  margin: 26px 0 0;
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+}
+.pf p {
+  margin: 10px 0 24px;
+  font-size: 17px;
+  color: var(--body);
+  text-wrap: balance;
+}
+.pf-btns {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* ── on a phone: the only thing shown ── */
+.phone {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  padding: 28px 24px 32px;
+  background: var(--ink);
+  color: #fff;
+}
+.phone > img {
+  height: 30px;
+  width: auto;
+  align-self: flex-start;
+}
+.phone-mark {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 0;
+}
+.phone-mark svg {
+  width: 220px;
+  height: 272px;
+  overflow: visible;
+}
+.phone-a {
+  animation: ha 4s ease-in-out infinite alternate;
+}
+.phone-b {
+  animation: hb 4s ease-in-out infinite alternate;
+}
+@keyframes ha {
+  from {
+    transform: translate(-5px, 11px);
+  }
+  to {
+    transform: translate(5px, -11px);
+  }
+}
+@keyframes hb {
+  from {
+    transform: translate(5px, -11px);
+  }
+  to {
+    transform: translate(-5px, 11px);
+  }
+}
+.phone h1 {
+  font-size: 32px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+}
+.phone p {
+  margin: 12px 0 26px;
+  font-size: 17px;
+  color: #d6d3e2;
+}
+.phone button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 54px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--orange);
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+}
+.phone :focus-visible {
+  outline-color: #fff;
 }
 
 /* ── sign in ── */
@@ -433,6 +719,41 @@ svg {
     transform: rotate(360deg);
   }
 }
+/* the status marks (components/Status.jsx) */
+.mk-waiting {
+  color: var(--line-strong);
+}
+.mk-running {
+  color: var(--orange);
+}
+.mk-confirmed {
+  color: #fff;
+}
+.mk-confirmed circle {
+  fill: var(--ink);
+  stroke: var(--ink);
+}
+.mk-orange {
+  color: var(--ink);
+}
+.mk-orange circle {
+  fill: var(--orange);
+  stroke: var(--orange);
+}
+.mk-notConfirmed,
+.mk-skipped {
+  color: #6e6a80;
+}
+.mk-rejected,
+.mk-sentBack {
+  color: #d11f2f;
+}
+.mk-info {
+  color: var(--ink);
+}
+.mk-failed {
+  color: var(--fail);
+}
 .srow {
   list-style: none;
   margin: 0;
@@ -465,26 +786,23 @@ svg {
   max-width: 760px;
 }
 
-/* ── loading (design: signin/loading.html) ── */
-/* Covers the window, so every loading step sits in the same place. Invisible and
-   click-through for its first 300 ms: a quick load never flashes it. */
+/* ── loading (design: 00) ── */
+/* Covers the window, so every loading step sits in the same place. */
 .ld-screen {
   position: fixed;
   inset: 0;
   z-index: 60;
   min-height: 100vh;
-  box-sizing: border-box;
+  overflow: auto;
+  background: #fff;
+}
+.ld-wake {
   padding: 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  pointer-events: none;
-}
-.ld-screen[data-shown] {
-  background: #fff;
-  pointer-events: auto;
 }
 .ld-mark {
   width: clamp(132px, 18vmin, 184px);
@@ -549,7 +867,7 @@ svg {
 }
 .ld-title {
   margin: 44px 0 0;
-  font-size: clamp(28px, 4vw, 38px);
+  font-size: clamp(28px, 4vw, 36px);
   line-height: 1.1;
   letter-spacing: -0.035em;
   font-weight: 600;
@@ -574,12 +892,165 @@ svg {
     transform: translateY(5px);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .ld-turn,
-  .ld-a,
-  .ld-b,
-  .ld-tip span {
-    animation: none;
+/* every other wait: what is happening, the big mark on the cut, and something to read */
+.ld-wait {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px minmax(0, 1fr);
+  align-items: center;
+  padding: 64px;
+}
+.ld-cut {
+  position: absolute;
+  inset: 0;
+  background: var(--panel-2);
+  clip-path: polygon(calc(50% + 23.3vh) 0, 100% 0, 100% 100%, calc(50% - 23.3vh) 100%);
+}
+.ld-big {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 420px;
+  height: 420px;
+  transform: translate(-50%, -50%);
+  overflow: visible;
+}
+.bob-a {
+  animation: bob-a 1.5s ease-in-out infinite alternate;
+}
+.bob-b {
+  animation: bob-b 1.5s ease-in-out infinite alternate;
+}
+@keyframes bob-a {
+  from {
+    transform: translate(-10px, 21px);
+  }
+  to {
+    transform: translate(10px, -21px);
+  }
+}
+@keyframes bob-b {
+  from {
+    transform: translate(10px, -21px);
+  }
+  to {
+    transform: translate(-10px, 21px);
+  }
+}
+.ld-left {
+  position: relative;
+  grid-column: 1;
+}
+.ld-left h1 {
+  font-size: min(72px, 5.6vw); /* 72 as designed; smaller where it would reach the mark */
+  line-height: 0.98;
+  letter-spacing: -0.045em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+.ld-left p {
+  margin: 22px 0 0;
+  max-width: 20em;
+  font-size: 20px;
+  line-height: 1.45;
+  color: var(--body);
+  overflow-wrap: anywhere;
+}
+.ld-right {
+  position: relative;
+  grid-column: 3;
+}
+.pts {
+  animation: pts 0.5s ease-out;
+}
+@keyframes pts {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.ld-head {
+  margin: 0 0 16px;
+  font-size: 18px;
+  font-weight: 500;
+}
+.pts ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pts li {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 16px;
+  padding: 18px 0;
+  border-top: 1px solid #c9cdda;
+  line-height: 1.45;
+  color: var(--body);
+}
+.pts li > svg {
+  margin-top: 3px;
+  color: var(--ink);
+}
+.pts li strong {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 21px;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ld-quote {
+  font-family: var(--serif);
+  font-size: 34px;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.sweep {
+  background: linear-gradient(#ffd93b, #ffd93b) no-repeat 0 0 / 100% 100%;
+  animation: sweep 6s linear infinite;
+}
+@keyframes sweep {
+  0%,
+  6% {
+    background-size: 0 100%;
+  }
+  40%,
+  100% {
+    background-size: 100% 100%;
+  }
+}
+.ld-src {
+  margin: 18px 0 0;
+  color: var(--muted);
+}
+@media (max-width: 1100px) {
+  .ld-wait {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 28px;
+    padding: 32px 24px;
+  }
+  .ld-cut {
+    display: none;
+  }
+  .ld-big {
+    position: static;
+    flex: none;
+    transform: none;
+    width: 150px;
+    height: 150px;
+    margin-left: -14px;
+  }
+  .ld-left h1 {
+    font-size: 46px;
+  }
+  .ld-quote {
+    font-size: 26px;
   }
 }
 
@@ -1261,9 +1732,18 @@ svg {
   box-shadow: inset 0 0 0 2px var(--fail);
 }
 .orb {
-  /* sized and placed inline; the global svg max-width would squash it off-centre */
-  max-width: none;
+  position: absolute;
+  inset: -13px;
+  border: 6px solid transparent;
+  border-top-color: var(--orange);
+  border-bottom-color: var(--ink);
+  border-radius: 50%;
   animation: orb 1.6s linear infinite;
+}
+.orb-s {
+  inset: -5px;
+  border-width: 4px;
+  border-bottom-color: transparent;
 }
 @keyframes orb {
   to {
@@ -2072,7 +2552,11 @@ svg {
 .sl .rs li {
   border-top-color: #3a364a;
 }
-.sl .rs li svg {
+.sl .mk-confirmed {
+  color: var(--ink);
+}
+.sl .mk-confirmed circle {
+  fill: #fff;
   stroke: #fff;
 }
 .sr .rs li svg {
@@ -2556,6 +3040,10 @@ svg {
 .doc-main {
   background: var(--panel);
   padding-bottom: 64px;
+}
+.doc-main:has(.pf) {
+  background: #fff;
+  padding: 0;
 }
 .doc-bar {
   display: flex;

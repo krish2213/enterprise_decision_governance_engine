@@ -2,21 +2,24 @@
 // icon and plain words the design uses. No invented values: everything shown comes from
 // the run's stored progress, events and results.
 
+import { ArrowLeftRight, BuildingComplex, CheckCheck, CircleQuestionMark, FileText, Flag, Inbox, ListFilter, Mail, Newspaper, Play, Search, ThumbsUp, TriangleExclamationPoint } from 'lucide-react'
+
+import { Confirmed, Failed, SentBack } from '../components/Status'
 import { siteName } from './format'
 import { answerWords, plainText } from './plain'
 
 // Graph nodes in the design's order. `stage` is the progress stage the node runs in.
 export const NODES = [
-  { key: 'company_analyst', name: 'Company Analyst', icon: 'building', stage: 'company_context' },
-  { key: 'client_collector', name: 'Client Collector', icon: 'collect', stage: 'client_collection' },
-  { key: 'client_synthesizer', name: 'Client Synthesizer', icon: 'filter', stage: 'client_synthesis' },
-  { key: 'scorer', name: 'Scorer', icon: 'swap', stage: 'need_matching' },
-  { key: 'advocate', name: 'Advocate', icon: 'up', stage: 'review' },
-  { key: 'skeptic', name: 'Skeptic', icon: 'help', stage: 'review' },
-  { key: 'cross_check', name: 'Second model', icon: 'checks', stage: 'cross_check' },
-  { key: 'researcher', name: 'Researcher', icon: 'search', stage: 'research' },
-  { key: 'reporter', name: 'Auditor and Reporter', icon: 'report', stage: 'report' },
-  { key: 'outreach_strategist', name: 'Outreach Strategist', icon: 'mail', stage: 'outreach' },
+  { key: 'company_analyst', name: 'Company Analyst', icon: BuildingComplex, stage: 'company_context' },
+  { key: 'client_collector', name: 'Client Collector', icon: Inbox, stage: 'client_collection' },
+  { key: 'client_synthesizer', name: 'Client Synthesizer', icon: ListFilter, stage: 'client_synthesis' },
+  { key: 'scorer', name: 'Scorer', icon: ArrowLeftRight, stage: 'need_matching' },
+  { key: 'advocate', name: 'Advocate', icon: ThumbsUp, stage: 'review' },
+  { key: 'skeptic', name: 'Skeptic', icon: CircleQuestionMark, stage: 'review' },
+  { key: 'cross_check', name: 'Second model', icon: CheckCheck, stage: 'cross_check' },
+  { key: 'researcher', name: 'Researcher', icon: Search, stage: 'research' },
+  { key: 'reporter', name: 'Auditor and Reporter', icon: FileText, stage: 'report' },
+  { key: 'outreach_strategist', name: 'Outreach Strategist', icon: Mail, stage: 'outreach' },
 ]
 
 export const AGENT_NAMES = {
@@ -34,17 +37,17 @@ export const AGENT_NAMES = {
 }
 
 export const AGENT_ICONS = {
-  company_analyst: 'building',
-  client_collector: 'collect',
-  client_synthesizer: 'filter',
-  scorer: 'swap',
-  advocate: 'up',
-  skeptic: 'help',
-  researcher: 'search',
-  auditor: 'report',
-  reporter: 'report',
-  outreach_strategist: 'mail',
-  cross_check: 'checks',
+  company_analyst: BuildingComplex,
+  client_collector: Inbox,
+  client_synthesizer: ListFilter,
+  scorer: ArrowLeftRight,
+  advocate: ThumbsUp,
+  skeptic: CircleQuestionMark,
+  researcher: Search,
+  auditor: FileText,
+  reporter: FileText,
+  outreach_strategist: Mail,
+  cross_check: CheckCheck,
 }
 
 // What the heading says while a stage runs. Names come from the run.
@@ -82,22 +85,22 @@ const DIRECTIONS = {
 // when the event has them; an old event without them stays a plain line. `run` gives the
 // names and stored statements that replace ids (lib/plain.js).
 export function researchWords(e, run) {
-  if (!e.action) return ['search', plainText(e.text, run), e.kind === 'stopped']
-  if (e.refused) return ['refused', `Stopped by a rule: ${e.reason ? plainText(e.reason, run) : 'no reason recorded'}`, true]
+  if (!e.action) return [Search, plainText(e.text, run), e.kind === 'stopped']
+  if (e.refused) return [SentBack, `Stopped by a rule: ${e.reason ? plainText(e.reason, run) : 'no reason recorded'}`, true]
   const check = e.answer ? `. Check: ${answerWords(e.answer).toLowerCase()}` : ''
   if (e.action === 'search') {
     const lead = DIRECTIONS[e.direction] || 'Searched'
-    return ['search', `${lead}${e.query ? ` \u201c${e.query}\u201d` : ''}${check}`, false]
+    return [Search, `${lead}${e.query ? ` \u201c${e.query}\u201d` : ''}${check}`, false]
   }
   if (e.action === 'read_page') {
     const site = siteName(e.url)
-    return ['article', `Read an article${site ? ` on ${site}` : ''}${check}`, false]
+    return [Newspaper, `Read an article${site ? ` on ${site}` : ''}${check}`, false]
   }
   if (e.action === 'read_docs') {
-    return ['doc', `Read your company documents${e.query ? ` for \u201c${e.query}\u201d` : ''}${check}`, false]
+    return [FileText, `Read your company documents${e.query ? ` for \u201c${e.query}\u201d` : ''}${check}`, false]
   }
-  if (e.action === 'finish') return ['flag', 'Finished its research', false]
-  return ['search', plainText(e.text, run), false]
+  if (e.action === 'finish') return [Flag, 'Finished its research', false]
+  return [Search, plainText(e.text, run), false]
 }
 
 // The stage names main.py writes in the timeline, in plain words.
@@ -124,7 +127,7 @@ export function eventWords(e, run) {
   if (e.kind === 'tool') {
     const [verb, ...rest] = String(e.text || '').split(': ')
     const tool = TOOLS[rest.join(': ')] || rest.join(': ')
-    const icon = tool === 'the news' ? 'article' : tool === 'the web' ? 'search' : 'doc'
+    const icon = tool === 'the news' ? Newspaper : tool === 'the web' ? Search : FileText
     const did = verb === 'Started' ? 'is searching' : 'searched'
     const read = tool.includes('documents')
     return {
@@ -138,12 +141,12 @@ export function eventWords(e, run) {
     const word = rest.join(': ') || 'started'
     const text = `${STAGES[name] || name} ${word.toLowerCase()}`
     return e.kind === 'failed'
-      ? { icon: 'x', text, tone: 'fail' }
-      : { icon: word.toLowerCase().startsWith('started') ? 'play' : 'tickCircle', text, tone: null }
+      ? { icon: Failed, text, tone: 'fail' }
+      : { icon: word.toLowerCase().startsWith('started') ? Play : Confirmed, text, tone: null }
   }
-  if (e.kind === 'warning') return { icon: 'errorDoc', text: plainText(e.text, run), tone: 'fail' }
+  if (e.kind === 'warning') return { icon: TriangleExclamationPoint, text: plainText(e.text, run), tone: 'fail' }
   if (e.agent === 'cross_check') {
-    return { icon: 'checks', text: plainText(String(e.text || '').replace(/^Cross-check:/, 'Second model:'), run), tone: null }
+    return { icon: CheckCheck, text: plainText(String(e.text || '').replace(/^Cross-check:/, 'Second model:'), run), tone: null }
   }
-  return { icon: 'tickCircle', text: plainText(e.text, run), tone: null }
+  return { icon: Confirmed, text: plainText(e.text, run), tone: null }
 }

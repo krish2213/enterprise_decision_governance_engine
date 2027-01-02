@@ -1,22 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { api } from './api'
+import { PAGE_MS, useLoaded } from './opening'
 
-// GET a path once (and again on reload()). Aborts on unmount or path change.
+// GET a path once (and again on reload()). Aborts on unmount or path change. What was
+// already loaded while the page was opening is used, not requested twice.
 export function useApi(path, { skip = false } = {}) {
-  const [state, setState] = useState({ data: null, error: null, loading: !skip })
+  const given = useLoaded(skip ? null : path)
+  const [first] = useState(given ? path : null)
+  const [state, setState] = useState(given ? { data: null, error: null, ...given, loading: false } : { data: null, error: null, loading: !skip })
   const [n, setN] = useState(0)
   useEffect(() => {
-    if (skip || !path) return undefined
+    if (skip || !path || (n === 0 && path === first)) return undefined
     const ctrl = new AbortController()
     setState((s) => ({ ...s, loading: true, error: null }))
-    api(path, { signal: ctrl.signal })
+    api(path, { signal: ctrl.signal, timeout: PAGE_MS })
       .then((data) => setState({ data, error: null, loading: false }))
       .catch((error) => {
         if (error?.name !== 'AbortError') setState({ data: null, error, loading: false })
       })
     return () => ctrl.abort()
-  }, [path, skip, n])
+  }, [path, skip, n, first])
   const reload = useCallback(() => setN((x) => x + 1), [])
   return { ...state, reload }
 }
