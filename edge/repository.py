@@ -198,13 +198,19 @@ class SqlRunRepository:
         if run_ids is not None and not run_ids:
             return []
         with self._session() as s:
-            q = select(Run.id, Run.org_name, Run.status, Run.created_at)
+            q = select(Run.id, Run.org_name, Run.principal_name, Run.status, Run.created_at)
             if run_ids is not None:
                 q = q.where(Run.id.in_(run_ids))
             rows = s.execute(q.order_by(Run.created_at.desc(), Run.id.desc())).all()
         return [
-            {"run_id": i, "org_name": o, "status": st, "created_at": _iso(c)}
-            for i, o, st, c in rows
+            {
+                "run_id": i,
+                "org_name": o,
+                "principal_name": p,
+                "status": st,
+                "created_at": _iso(c),
+            }
+            for i, o, p, st, c in rows
         ]
 
     def runs_by_ids(self, run_ids: list[str]) -> list[dict]:

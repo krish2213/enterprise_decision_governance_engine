@@ -7,8 +7,9 @@ const join = (base, offset, limit) => `${base}${base.includes('?') ? '&' : '?'}o
 
 // A list the server pages (offset, limit, next_offset). Keeps every loaded page in
 // `bodies`; more() appends the next one. `first` is how many to load at the start (to
-// restore a longer list after Back). Answers for an older `base` are dropped.
-export function usePaged(base, { first = 20, step = 20, skip = false } = {}) {
+// restore a longer list after Back). Answers for an older `base` are dropped. With `keep`,
+// the old pages stay on show until the new ones are there (sorting a list).
+export function usePaged(base, { first = 20, step = 20, skip = false, keep = false } = {}) {
   const [state, setState] = useState({ bodies: [], error: null, loading: !skip, loadingMore: false, moreError: null })
   const [n, setN] = useState(0)
   const gen = useRef(0)
@@ -19,7 +20,7 @@ export function usePaged(base, { first = 20, step = 20, skip = false } = {}) {
     if (skip || !base) return undefined
     const mine = ++gen.current
     const ctrl = new AbortController()
-    setState({ bodies: [], error: null, loading: true, loadingMore: false, moreError: null })
+    setState((s) => ({ bodies: keep ? s.bodies : [], error: null, loading: true, loadingMore: false, moreError: null }))
     api(join(base, 0, firstRef.current), { signal: ctrl.signal, timeout: PAGE_MS })
       .then((body) => {
         if (mine === gen.current) setState((s) => ({ ...s, bodies: [body], loading: false }))
@@ -28,7 +29,7 @@ export function usePaged(base, { first = 20, step = 20, skip = false } = {}) {
         if (error?.name !== 'AbortError' && mine === gen.current) setState((s) => ({ ...s, error, loading: false }))
       })
     return () => ctrl.abort()
-  }, [base, skip, n])
+  }, [base, skip, keep, n])
 
   const last = state.bodies[state.bodies.length - 1]
   const next = last?.next_offset ?? null

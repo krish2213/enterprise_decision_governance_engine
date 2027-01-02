@@ -12,14 +12,15 @@ from sqlalchemy import update
 
 from edge import run_list
 from edge.db import Run
+from edge.outcome import MEANINGS, OUTCOMES
 from tests.test_api_public import CODE, H, client  # noqa: F401
 
 T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 LONG = "Synthetic " + "Very Long Company Name Holdings International " * 4 + "Limited"
 
 
-def make(repo, org, minutes, status="completed", public=False):
-    rid = repo.create_run(org)
+def make(repo, org, minutes, status="completed", public=False, seller=""):
+    rid = repo.create_run(org, seller)
     repo.update_run(rid, status=status)
     with repo.engine.begin() as c:
         c.execute(
@@ -76,8 +77,8 @@ def test_one_run_keeps_the_old_fields(client, repo):  # noqa: F811
         assert field in row
     assert body["read_only"] is False
     assert body["prospects"] == [
-        {"name": "Acme Synthetic", "key": "acme synthetic", "run_count": 1,
-         "run_ids": [rid], "pinned": False}
+        {"name": "Acme Synthetic", "for": None, "key": "acme synthetic\n", "run_count": 1,
+         "latest_run_id": rid, "newer_run_id": None, "run_ids": [rid], "pinned": False}
     ]  # fmt: skip
     assert body["counts"] == {"waiting": 1, "decided": 0, "all": 1}
 
@@ -118,8 +119,8 @@ def test_one_prospect_with_30_runs(client, repo):  # noqa: F811
     ids = [make(repo, LONG, i) for i in range(30)]
     body = get(client, "/api/runs")
     [p] = body["prospects"]
-    assert p["run_count"] == 30 and p["run_ids"] == ids[::-1][:3]  # latest + two earlier
-    assert [r["run_id"] for r in body["runs"]] == ids[::-1][:3]
+    assert p["run_count"] == 30 and p["run_ids"] == [ids[-1]]  # only the latest
+    assert [r["run_id"] for r in body["runs"]] == [ids[-1]]
     page1 = get(client, f"/api/prospect-runs?name={LONG}")
     assert page1["total"] == 30 and len(page1["runs"]) == 20 and page1["next_offset"] == 20
     assert page1["latest_run_id"] == ids[-1] and page1["name"] == LONG
@@ -228,14 +229,127 @@ def test_wrong_code_is_a_visitor(client, repo):  # noqa: F811
 # ── the pure paging helpers ──
 
 
-def test_page_prospects_groups_case_insensitively():
-    heads = [
-        {"run_id": "b", "org_name": "ACME ", "status": "completed", "created_at": "2"},
-        {"run_id": "a", "org_name": "acme", "status": "failed", "created_at": "1"},
+def heads_of(*rows):
+    """Heads from (prospect, seller, status), newest first; the ids are a, b, c..."""
+    return [
+        {"run_id": "abcdef"[i], "org_name": o, "principal_name": s, "status": st}
+        for i, (o, s, st) in enumerate(rows)
     ]
-    pg = run_list.page_prospects(heads, "", "all", 0, 10)
-    [p] = pg["page"]
-    assert p["name"] == "ACME " and p["run_ids"] == ["b", "a"] and p["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "a, b, same",
+    [
+        (("Acme", "Shop"), ("Acme", "Shop"), True),
+        (("ACME ", "shop"), (" acme", "SHOP  "), True),
+        (("Acme  Foods", "My Shop"), ("Acme Foods", "My   Shop"), True),
+        (("Acme", "Shop"), ("Acme", "Other"), False),  # two sellers never mix
+        (("Acme", ""), ("Acme", None), True),  # no seller saved
+        (("Acme", ""), ("Acme", "Shop"), False),
+        (("Acme", "Shop"), ("Acme Ltd", "Shop"), False),  # another spelling
+    ],
+)
+def test_one_prospect_per_name_and_seller(a, b, same):
+    groups = run_list.group(heads_of((*a, "completed"), (*b, "completed")))
+    assert len(groups) == (1 if same else 2)
+    assert sum(g["run_count"] for g in groups) == 2
+
+
+@pytest.mark.parametrize(
+    "statuses, latest, newer, kind, count",
+    [
+        (["awaiting_approval", "completed"], "a", None, "waiting", 2),
+        (["running", "awaiting_approval"], "b", "a", "waiting", 2),
+        (["failed", "rejected"], "b", "a", "decided", 2),
+        (["queued", "failed", "approved"], "c", "a", "decided", 3),
+        (["completed", "failed"], "a", None, "decided", 2),
+        (["stopped", "completed"], "b", None, "decided", 1),
+        (["stopped", "failed", "awaiting_approval"], "c", "b", "waiting", 2),
+        (["failed"], None, "a", "none", 1),
+        (["running"], None, "a", "none", 1),
+    ],
+)
+def test_latest_is_the_newest_finished_analysis(statuses, latest, newer, kind, count):
+    [g] = run_list.group(heads_of(*[("Acme", "Shop", s) for s in statuses]))
+    assert (g["latest"] or {}).get("run_id") == latest
+    assert (g["newer"] or {}).get("run_id") == newer
+    assert g["kind"] == kind and g["run_count"] == count
+
+
+def test_a_prospect_with_only_stopped_analyses_is_not_listed(client, repo):  # noqa: F811
+    rid = make(repo, "Acme", 0, "stopped", seller="Shop")
+    assert get(client, "/api/runs")["counts"] == {"waiting": 0, "decided": 0, "all": 0}
+    assert client.get("/api/prospect-runs?name=Acme&for=Shop", headers=H).status_code == 404
+    assert [r["run_id"] for r in get(client, "/api/runs?by=run")["runs"]] == [rid]  # audit log
+
+
+def test_two_sellers_are_two_prospects_everywhere(client, repo):  # noqa: F811
+    a = make(repo, "Acme", 0, "awaiting_approval", seller="North Shop")
+    b = make(repo, "ACME", 1, "completed", seller="South Shop")
+    newer = make(repo, "Acme", 2, "running", seller="north  shop")
+    body = get(client, "/api/runs")
+    assert body["counts"] == {"waiting": 1, "decided": 1, "all": 2}
+    assert [(p["for"], p["latest_run_id"], p["newer_run_id"]) for p in body["prospects"]] == [
+        ("North Shop", a, newer),
+        ("South Shop", b, None),
+    ]
+    assert [p["for"] for p in get(client, "/api/runs?q=south")["prospects"]] == ["South Shop"]
+    # a waiting prospect with a newer running analysis is listed once, and not pinned
+    [w] = get(client, "/api/runs?filter=waiting")["prospects"]
+    assert w["latest_run_id"] == a and w["pinned"] is False
+    panel = get(client, "/api/prospect-runs?name=acme&for=NORTH%20shop")
+    assert panel["total"] == 2 and panel["latest_run_id"] == a and panel["for"] == "North Shop"
+    assert client.get("/api/prospect-runs?name=Acme", headers=H).status_code == 404
+
+
+def test_the_panel_sorts_across_pages(client, repo):  # noqa: F811
+    ids = [make(repo, "Acme", i, seller="Shop") for i in range(45)]
+    for order, want in (("newest", ids[::-1]), ("oldest", ids)):
+        got, offset = [], 0
+        while offset is not None:
+            body = get(
+                client, f"/api/prospect-runs?name=Acme&for=Shop&order={order}&offset={offset}"
+            )
+            assert body["total"] == 45 and body["latest_run_id"] == ids[-1]
+            got += [r["run_id"] for r in body["runs"]]
+            offset = body["next_offset"]
+        assert got == want
+    bad = client.get("/api/prospect-runs?name=Acme&for=Shop&order=up", headers=H)
+    assert bad.status_code == 400
+
+
+def test_a_row_says_what_its_outcome_means_and_what_zoho_did(client, repo):  # noqa: F811
+    assert set(MEANINGS) == set(OUTCOMES)
+    rid = make(repo, "Acme", 0)
+    pipeline = {"outcome": {"outcome": "Monitor"}, "crm": {"status": "success"}}
+    repo.save_artifact(rid, "pipeline", pipeline)
+    [row] = get(client, "/api/runs")["runs"]
+    assert row["outcome_meaning"] == "Good fit, better timing to come"
+    assert row["crm_action"] is None  # never guessed
+    repo.save_artifact(rid, "zoho", {"status": "success", "action": "updated"})
+    assert get(client, "/api/runs")["runs"][0]["crm_action"] == "updated"
+
+
+@pytest.mark.parametrize(
+    "env, models",
+    [
+        ({}, ["Google Gemini"]),
+        ({"GROQ_API_KEY": "k"}, ["Google Gemini"]),  # no model: the cross-check is off
+        (
+            {"GROQ_API_KEY": "k", "GROQ_MODEL": "openai/gpt-oss-120b"},
+            ["Google Gemini", "OpenAI GPT-OSS"],
+        ),
+    ],
+)
+def test_settings(client, monkeypatch, env, models):  # noqa: F811
+    for name in ("GROQ_API_KEY", "GROQ_MODEL", "EDGE_MAX_UPLOAD_MB"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EDGE_RETENTION_DAYS", "3")
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    assert get(client, "/api/settings") == {
+        "upload_mb": 5, "retention_days": 3, "models": models,
+    }  # fmt: skip
 
 
 def test_default_filter_is_waiting_only_when_any_wait(client, repo):  # noqa: F811

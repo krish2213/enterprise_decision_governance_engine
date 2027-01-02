@@ -73,7 +73,7 @@ def test_visitors_list_only_public_samples(client, repo):  # noqa: F811
     _public(client, shown)
     rows = client.get("/api/runs").get_json()["runs"]
     assert [r["run_id"] for r in rows] == [shown]
-    assert {r["run_id"] for r in client.get("/api/runs", headers=H).get_json()["runs"]} == {
+    assert {r["run_id"] for r in client.get("/api/runs?by=run", headers=H).get_json()["runs"]} == {
         hidden,
         shown,
     }

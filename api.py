@@ -25,6 +25,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import edge  # noqa: E402
+from config import models_in_use  # noqa: E402
 from edge import files as edge_files  # noqa: E402
 from edge import stop  # noqa: E402
 from edge.access import is_owner, proxy_info, require_access  # noqa: E402
@@ -215,6 +216,24 @@ def upload():
             "message": f'"{stored_name}" uploaded. It will be used by the analysis you start next.',
         }
     )
+
+
+@app.route("/api/settings", methods=["GET"])
+@require_access
+def settings():
+    """What the New analysis page tells a person about their documents: the size limit, the
+    days files are kept and the AI models in use, by name."""
+    return jsonify(
+        {
+            "upload_mb": _whole(edge_files.max_upload_mb()),
+            "retention_days": _whole(_retention_days()),
+            "models": models_in_use(),
+        }
+    )
+
+
+def _whole(n: float) -> float | int:
+    return int(n) if float(n).is_integer() else n
 
 
 # ── runs ────────────────────────────────────────────────────────────────────
@@ -593,7 +612,7 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
 
     ids = [r["run_id"] for r in runs]
     arts = repo.artifacts_for(
-        ids, ("pipeline", "need_matrix", "cross_check", "research", "outcome")
+        ids, ("pipeline", "need_matrix", "cross_check", "research", "outcome", "zoho")
     )
     states = repo.states_for(ids)
     rows = []
@@ -602,7 +621,9 @@ def _run_rows(repo, runs: list[dict], public: set[str]) -> list[dict]:
         a = arts.get(rid, {})
         if run["status"] == "stopped":
             a = without_result(a)
-        row = run_summary(run, a.get("pipeline"), repo.get_decision(rid), rid in public)
+        row = run_summary(
+            run, a.get("pipeline"), repo.get_decision(rid), rid in public, a.get("zoho")
+        )
         matrix, cc = a.get("need_matrix"), a.get("cross_check")
         claims = evidence_summary(matrix) if matrix else None
         row |= (
@@ -628,8 +649,9 @@ def _visible_heads(repo) -> tuple[list[dict], set[str]]:
 
 @app.route("/api/runs", methods=["GET"])
 def list_runs():
-    """Runs, paged by prospect (the latest run decides the order): each prospect's
-    latest run and up to two earlier ones. ?q= searches company names. ?filter=
+    """Runs, paged by prospect (one per prospect name and selling company): each one's
+    latest finished run, and a newer one that is running or failed. Stopped runs are left
+    out. ?q= searches prospects and selling companies. ?filter=
     waiting|decided|all|default (default all; "default" is waiting when any prospect
     is waiting, else all; the answer's `filter` says which). ?offset= and ?limit=
     count prospects (default 10). ?by=run lists single runs instead, newest first
@@ -642,7 +664,7 @@ def list_runs():
     q = str(request.args.get("q", ""))[:200]
     if request.args.get("by") == "run":
         offset, limit = run_list.page_args(request.args, run_list.RUN_PAGE)
-        found = [h for h in heads if run_list.matches(h["org_name"], q)]
+        found = [h for h in heads if run_list.matches(q, h["org_name"])]
         pg = run_list.page_runs(found, offset, limit)
         runs = repo.runs_by_ids([h["run_id"] for h in pg["page"]])
         return jsonify(
@@ -667,14 +689,18 @@ def list_runs():
     shown = [(p, True) for p in pg["pinned"]] + [(p, False) for p in pg["page"]]
     prospects, ids = [], []
     for p, pinned in shown:
-        first = p["run_ids"][: 1 + run_list.EARLIER_SHOWN]
-        ids += first
+        latest, newer = ((p[k] or {}).get("run_id") for k in ("latest", "newer"))
+        shown_ids = [i for i in (latest, newer) if i]
+        ids += shown_ids
         prospects.append(
             {
                 "name": p["name"],
+                "for": p["seller"],
                 "key": p["key"],
-                "run_count": len(p["run_ids"]),
-                "run_ids": first,
+                "run_count": p["run_count"],
+                "latest_run_id": latest,
+                "newer_run_id": newer,
+                "run_ids": shown_ids,
                 "pinned": pinned,
             }
         )
@@ -698,26 +724,38 @@ def list_runs():
 
 @app.route("/api/prospect-runs", methods=["GET"])
 def prospect_runs():
-    """One prospect's runs, newest first, paged (?name=, ?offset=, ?limit=, default 20).
-    Visitors see its public samples only; a prospect with none answers like a missing
+    """One prospect's runs for one selling company, paged (?name=, ?for=, ?offset=,
+    ?limit=, default 20; ?order=newest|oldest, default newest). Without ?for=, the runs
+    that have no selling company saved. Stopped runs are left out. Visitors see its public samples only; a prospect with none answers like a missing
     one (404)."""
     from edge import run_list
 
     repo = _repo()
     heads, public = _visible_heads(repo)
-    key = run_list.prospect_key(request.args.get("name", ""))
-    mine = [h for h in heads if key and run_list.prospect_key(h["org_name"]) == key]
+    order = request.args.get("order", "newest")
+    if order not in ("newest", "oldest"):
+        return jsonify({"success": False, "error": "order must be newest or oldest."}), 400
+    key = run_list.prospect_key(request.args.get("name"), request.args.get("for"))
+    mine = [
+        h
+        for h in run_list.listed(heads)
+        if run_list.prospect_key(h["org_name"], h["principal_name"]) == key
+    ]
     if not mine:
         return jsonify({"success": False, "error": "No runs for this company."}), 404
     offset, limit = run_list.page_args(request.args, run_list.RUN_PAGE)
-    pg = run_list.page_runs(mine, offset, limit)
+    latest = run_list.latest_finished(mine)
+    shown = latest or mine[0]
+    pg = run_list.page_runs(mine if order == "newest" else mine[::-1], offset, limit)
     runs = repo.runs_by_ids([h["run_id"] for h in pg["page"]])
     return jsonify(
         {
-            "name": mine[0]["org_name"],
+            "name": shown["org_name"],
+            "for": shown["principal_name"] or None,
             "key": key,
+            "order": order,
             "total": pg["total"],
-            "latest_run_id": mine[0]["run_id"],
+            "latest_run_id": latest["run_id"] if latest else None,
             "runs": _run_rows(repo, runs, public),
             "offset": offset,
             "limit": limit,

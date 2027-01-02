@@ -1,45 +1,32 @@
-// Plain words for one run in a list, from stored fields only.
+// Plain words for one analysis in a list, from stored fields only.
+import { reasonWords } from './plain'
 
 export const ACTIVE = ['queued', 'running']
+export const DECIDED = ['approved', 'completed', 'rejected']
+export const NOT_RECORDED = 'Not recorded'
 
-// Status after the outcome: who has to act, or what happened.
-export function runStatus(run, signedIn = true) {
-  switch (run.status) {
-    case 'queued':
-    case 'running':
-      return 'Running'
+// Why it has this outcome, or '' when no reason was saved.
+export const whyWords = (run) => (run.outcome_reason ? reasonWords(run.outcome_reason, run) : '')
+
+function zohoWords(run) {
+  if (run.status === 'rejected') return 'Not proceeded'
+  switch (run.crm_status) {
+    case 'success':
+      return run.crm_action === 'updated' ? 'Lead updated' : 'Lead created'
     case 'failed':
-      return 'Failed'
-    case 'stopped':
-      return 'Stopped'
-    case 'awaiting_approval':
-      return signedIn ? 'Waiting for you' : 'Waiting for a decision'
-    case 'approved':
-      return 'Approved'
-    case 'rejected':
-      return 'Rejected'
-    case 'completed':
-      if (run.crm_status === 'success') return 'Sent to Zoho'
-      if (run.crm_status === 'skipped' || run.crm_status === 'off') return 'Finished without sending'
-      return 'Approved'
+      return 'Sync failed'
+    case 'awaiting_crm_login':
+      return 'Pending'
+    case 'skipped':
+    case 'off':
+      return 'Not synced'
     default:
-      return ''
+      return run.status === 'approved' ? 'Pending' : ''
   }
 }
 
-// "December 2026" in the viewer's time zone (the month a run was made).
-export function monthOf(iso) {
-  const d = new Date(iso || '')
-  return Number.isNaN(d.getTime()) ? 'Date not recorded' : d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
-}
-
-// Runs (newest first) as [month, runs] groups, in order.
-export function byMonth(runs) {
-  const out = []
-  for (const r of runs) {
-    const m = monthOf(r.created_at)
-    if (!out.length || out[out.length - 1][0] !== m) out.push([m, []])
-    out[out.length - 1][1].push(r)
-  }
-  return out
+// The decision and what happened in Zoho: ["Approved", "Lead created"]; [] before one.
+export function decisionWords(run) {
+  if (!DECIDED.includes(run.status)) return []
+  return [run.status === 'rejected' ? 'Rejected' : 'Approved', zohoWords(run)].filter(Boolean)
 }

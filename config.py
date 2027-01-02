@@ -186,3 +186,16 @@ def groq_settings() -> GroqSettings | None:
     if s.max_output_tokens >= s.max_request_tokens:
         raise ConfigError("GROQ_MAX_OUTPUT_TOKENS must be below GROQ_MAX_REQUEST_TOKENS.")
     return s
+
+
+def models_in_use() -> list[str]:
+    """The AI models an analysis uses now, by name only: Gemini always, the cross-check's
+    when it is on. A model without a name here is shown by its id."""
+    names = ["Google Gemini"]
+    try:
+        groq = groq_settings()
+    except ConfigError:  # the cross-check cannot run with these settings
+        groq = None
+    if groq:
+        names.append("OpenAI GPT-OSS" if "gpt-oss" in groq.model else groq.model)
+    return names
